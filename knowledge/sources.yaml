@@ -1,0 +1,261 @@
+# The catalogue of outside services this MCP can ask for help.
+#
+# It is written for two readers: the code (adapter, kinds, params) and the AI using the MCP
+# (helps_with, good_for, not_for, returns). The list_sources tool shows it to the AI, so the AI
+# knows which helper to ask for what. Edit freely: turn sources on or off, tune what they are
+# searched for, or add notes about what you've seen them get right or wrong.
+#
+# Fields
+#   adapter     how the code talks to it: ols, mygene, mychem, mydisease, monarch, reactome,
+#               ncbi_taxonomy, pubtator, bioportal, or rest_json (a generic JSON API you
+#               describe entirely in params; see the uniprot entry below for a template)
+#   enabled     used automatically during grounding for the kinds listed
+#   kinds       which concept kinds it is asked about (see kind_ontologies in config.yaml)
+#   own_ids     ID prefixes this source is the authority for (verified against it, not OLS)
+#   key         if the service needs a key: the env var, whether it is required, how to get one.
+#               People store keys with:  description-to-ontology-plus-mcp keys set <id>
+#               (never paste a key into an AI chat)
+#   rate_limit  requests per second this client allows itself
+#   terms       licence / terms of use, in short; check the link before heavy use
+
+sources:
+  - id: ols
+    name: EMBL-EBI Ontology Lookup Service (OLS4)
+    adapter: ols
+    enabled: true
+    url: https://www.ebi.ac.uk/ols4
+    docs: https://www.ebi.ac.uk/ols4/help
+    helps_with: >-
+      The main source. Searches ~270 OBO ontologies (MONDO, DOID, HP, MP, GO, UBERON, CL, ChEBI,
+      NCBITaxon, BAO, OBI, ...) by label and synonym, and returns definitions, synonyms and
+      cross-references. Every non-gene ID is verified here.
+    good_for: [any ontology term, checking an ID exists, finding MONDO <-> DOID equivalents]
+    not_for: [genes (use mygene), Reactome pathway IDs]
+    kinds: [all]
+    returns: [any OBO CURIE]
+    rate_limit: 4
+    terms: Free, no key. Each ontology keeps its own licence.
+
+  - id: mygene
+    name: MyGene.info (BioThings)
+    adapter: mygene
+    enabled: true
+    url: https://mygene.info/v3
+    docs: https://docs.mygene.info
+    helps_with: >-
+      Genes by symbol, alias or name for the species in config.yaml (gene_species). Returns
+      NCBI Gene IDs with HGNC / MGI cross-references and a summary.
+    good_for: [gene symbols, old gene names and aliases (Nrf2 -> NFE2L2), mouse vs human genes]
+    not_for: [proteins described only by function with no gene name]
+    kinds: [gene]
+    returns: [NCBIGene]
+    own_ids: [NCBIGene]
+    rate_limit: 5
+    terms: Free, no key. BioThings (Scripps) terms of use; gene data keep their sources' licences.
+
+  - id: mydisease
+    name: MyDisease.info (BioThings)
+    adapter: mydisease
+    enabled: true
+    url: https://mydisease.info/v1
+    docs: https://docs.mydisease.info
+    helps_with: >-
+      Diseases. Returns MONDO IDs together with their DOID, OMIM and MeSH cross-references, so it
+      also bridges MeSH disease IDs (e.g. from PubTator) to MONDO.
+    good_for: [disease names, rare diseases, MeSH or OMIM -> MONDO]
+    not_for: [phenotypes / symptoms (use ols or monarch)]
+    kinds: [disease]
+    returns: [MONDO]
+    rate_limit: 5
+    terms: Free, no key. BioThings (Scripps) terms of use; aggregated data keep each source's licence.
+
+  - id: monarch
+    name: Monarch Initiative knowledge graph
+    adapter: monarch
+    enabled: true
+    url: https://api-v3.monarchinitiative.org/v3/api
+    docs: https://api-v3.monarchinitiative.org/v3/docs
+    helps_with: >-
+      A second opinion for diseases and phenotypes. Searches MONDO and the phenotype ontologies
+      (HP, MP, ZP, ...) with synonyms and cross-references in one call.
+    good_for: [phenotypes, diseases, cross-species phenotypes]
+    not_for: [chemicals, pathways]
+    kinds: [disease, phenotype]
+    returns: [MONDO, HP, MP, ZP, ...]
+    rate_limit: 4
+    terms: Free, no key. Software BSD-3-Clause; data keep each upstream source's licence.
+    params:
+      categories:
+        disease: biolink:Disease
+        phenotype: biolink:PhenotypicFeature
+        gene: biolink:Gene
+
+  - id: mychem
+    name: MyChem.info (BioThings)
+    adapter: mychem
+    enabled: true
+    url: https://mychem.info/v1
+    docs: https://docs.mychem.info
+    helps_with: >-
+      Chemicals and drugs. Aggregates ChEBI, PubChem, DrugBank, ChEMBL and UNII and returns ChEBI
+      IDs with PubChem / DrugBank cross-references. Handles drug and trade names that ChEBI's own
+      labels miss.
+    good_for: [drug names, common chemical names, test substances]
+    not_for: [chemical classes described only in words]
+    kinds: [chemical]
+    returns: [CHEBI]
+    rate_limit: 5
+    terms: Free, no key. BioThings (Scripps) terms of use; data keep each source's licence (DrugBank is restricted).
+
+  - id: reactome
+    name: Reactome Content Service
+    adapter: reactome
+    enabled: true
+    url: https://reactome.org/ContentService
+    docs: https://reactome.org/dev/content-service
+    helps_with: >-
+      Curated human pathways and reactions (R-HSA-... IDs), e.g. "KEAP1-NFE2L2 pathway" or
+      "thyroid hormone synthesis". Use alongside GO when the text describes a signalling or
+      metabolic pathway.
+    good_for: [signalling pathways, metabolic pathways, named cascades]
+    not_for: [diseases, single genes]
+    kinds: [pathway, biological_process]
+    returns: [Reactome (Reactome:R-HSA-...)]
+    own_ids: [Reactome]
+    rate_limit: 4
+    terms: Free, no key. Reactome data are CC0.
+    params:
+      species: Homo sapiens
+
+  - id: ncbi_taxonomy
+    name: NCBI Taxonomy (E-utilities)
+    adapter: ncbi_taxonomy
+    enabled: true
+    url: https://eutils.ncbi.nlm.nih.gov/entrez/eutils
+    docs: https://www.ncbi.nlm.nih.gov/books/NBK25501/
+    helps_with: >-
+      Organisms by scientific or common name ("bovine", "zebrafish", "rhesus monkey") to NCBI
+      Taxonomy IDs. Better than label search for common names.
+    good_for: [common organism names, adjectives like bovine / porcine / murine]
+    not_for: [cell lines, strains]
+    kinds: [organism]
+    returns: [NCBITaxon]
+    rate_limit: 3
+    key:
+      env: NCBI_API_KEY
+      required: false
+      how_to_get: Optional. A free NCBI account key (https://www.ncbi.nlm.nih.gov/account/settings/) raises the limit from 3 to 10 requests/second.
+    terms: Free. NCBI usage policy applies; taxonomy data are public domain.
+
+  - id: pubtator
+    name: NCBI PubTator3 entity lookup
+    adapter: pubtator
+    enabled: true
+    url: https://www.ncbi.nlm.nih.gov/research/pubtator3-api
+    docs: https://www.ncbi.nlm.nih.gov/research/pubtator3/api
+    helps_with: >-
+      How the biomedical literature normalises a name: genes to NCBI Gene, diseases to MeSH
+      (bridged to MONDO through MyDisease). Strong on gene aliases and on how diseases are
+      named in papers. Also the source of literature connections: relations mined from PubMed
+      (treat, cause, associate, inhibit, stimulate, interact, ...) between two entities, with
+      paper counts and example papers (find_literature_connections).
+    good_for: [gene aliases as used in papers, disease names as used in papers]
+    not_for: [organisms, cell types, assays]
+    kinds: [gene, disease]
+    returns: [NCBIGene, MONDO]
+    rate_limit: 3
+    terms: Free, no key. NCBI usage policy applies (max 3 requests/second).
+    params:
+      concepts:
+        gene: GENE
+        disease: DISEASE
+        chemical: CHEMICAL
+
+  - id: bioportal
+    name: NCBO BioPortal (search + text annotator)
+    adapter: bioportal
+    enabled: true          # stays inactive until someone stores a key
+    url: https://data.bioontology.org
+    docs: https://data.bioontology.org/documentation
+    helps_with: >-
+      Over 1,000 ontologies, including ones not in OLS. Its text annotator finds ontology terms
+      directly in a whole paragraph, which is a useful cross-check on what the reading step found.
+    good_for: [scanning a whole description for terms, ontologies missing from OLS]
+    not_for: [genes]
+    kinds: [disease, phenotype, anatomy, cell_type, assay]
+    returns: [OBO CURIEs from the listed ontologies]
+    rate_limit: 5
+    key:
+      env: BIOPORTAL_API_KEY
+      required: true
+      how_to_get: Free. Create an account at https://bioportal.bioontology.org/accounts/new, then copy the key from your account page.
+    terms: Free with an account. Each ontology keeps its own licence.
+    params:
+      ontologies: [MONDO, DOID, HP, MP, GO, UBERON, CL, CHEBI, BAO, OBI]
+
+  # A template for adding any JSON REST API without writing code. Disabled by default.
+  - id: uniprot
+    name: UniProtKB
+    adapter: rest_json
+    enabled: false
+    url: https://rest.uniprot.org
+    docs: https://www.uniprot.org/help/api
+    helps_with: >-
+      Proteins by name or function, with their gene names. Useful when a text names a protein
+      ("thyroid peroxidase") rather than a gene. Off by default because the main pipeline grounds
+      genes, not proteins; turn it on if you want UniProt accessions too.
+    good_for: [protein names, protein function text]
+    not_for: [diseases, phenotypes]
+    kinds: [gene]
+    returns: [UniProtKB]
+    own_ids: [UniProtKB]
+    rate_limit: 5
+    terms: Free, no key. CC BY 4.0.
+    params:
+      search_path: /uniprotkb/search
+      search_params: {query: "{query} AND reviewed:true", format: json, size: "{limit}", fields: "accession,protein_name,gene_names,organism_name"}
+      results: results
+      id: primaryAccession
+      id_prefix: UniProtKB
+      label: proteinDescription.recommendedName.fullName.value
+      synonyms: genes.0.geneName.value
+      get_path: /uniprotkb/{id}.json
+
+  - id: pubtator_text
+    name: NCBI PubTator3 text annotation (AIONER, GNorm2, tmVar3, NLM-Chem, TaggerOne)
+    adapter: pubtator_text
+    enabled: true
+    url: https://www.ncbi.nlm.nih.gov/CBBresearch/Lu/Demo/RESTful
+    docs: https://www.ncbi.nlm.nih.gov/research/pubtator3/api
+    helps_with: >-
+      Runs NCBI's literature taggers over your own text and returns the genes, species, diseases,
+      chemicals, variants and cell lines it finds, already normalised to NCBI Gene, NCBI Taxonomy,
+      MeSH (bridged to MONDO) and dbSNP. Free, no key. It is a queued service: results take about
+      1-2 minutes, so it runs in the background (scan_text_with_sources, get_scan_result).
+    good_for: [catching genes, variants and species the reading step missed, species-aware gene IDs]
+    not_for: [phenotypes, processes, anatomy, assays; anything needing an answer in seconds]
+    kinds: []
+    returns: [NCBIGene, NCBITaxon, MONDO (via MeSH), dbSNP, HGVS, Cellosaurus]
+    rate_limit: 2
+    terms: Free, no key. NCBI usage policy; at most 3 requests/second; not for clinical decisions.
+    params:
+      bioconcept: All
+      poll_seconds: 5
+      max_wait_seconds: 240
+
+  - id: myvariant
+    name: MyVariant.info (BioThings)
+    adapter: myvariant
+    enabled: true
+    url: https://myvariant.info/v1
+    docs: https://docs.myvariant.info
+    helps_with: >-
+      Variants. An rsID (or an HGVS ID) to the gene it sits in and ClinVar conditions and
+      significance, aggregating dbSNP, ClinVar, gnomAD and more. Used to resolve rsIDs written in a
+      text; ask it directly with ask_source('myvariant', 'rs113993960').
+    good_for: [rsIDs, HGVS genomic IDs, ClinVar conditions for a variant]
+    not_for: [protein-level names like F508del without a gene/ID]
+    kinds: []
+    returns: [dbSNP, HGVS]
+    rate_limit: 5
+    terms: Free, no key. BioThings (Scripps) terms of use; ClinVar and dbSNP data are public domain.

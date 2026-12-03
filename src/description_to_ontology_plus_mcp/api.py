@@ -1,0 +1,368 @@
+"""REST API (FastAPI). Same two routes as the MCP server: /analyze... and /refine/...
+
+Interactive docs at /docs once running.
+"""
+
+from __future__ import annotations
+
+import secrets
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .brain import BrainError
+from .config import Settings
+from .models import (
+    AnalysisResult,
+    Correction,
+    EntityKind,
+    Example,
+    ExpectedAnnotation,
+    Mention,
+    Relation,
+)
+from .mcp_server import ChosenAnnotation, TermQuery
+from .pipeline import BrainUnavailable, Engine
+
+
+class AnalyzeIn(BaseModel):
+    text: str = Field(min_length=1, max_length=60_000)
+    focus: str | None = None
+
+
+class GroundIn(BaseModel):
+    terms: list[TermQuery]
+    ontologies: list[str] | None = None
+
+
+class RecordIn(BaseModel):
+    text: str
+    summary: str
+    function: str
+    mechanism: str
+    why: str
+    annotations: list[ChosenAnnotation]
+    relations: list[Relation] = Field(default_factory=list)
+
+
+class FeedbackIn(BaseModel):
+    run_id: str | None = None
+    corrections: list[Correction]
+
+
+class PromoteIn(BaseModel):
+    title: str
+    notes: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class ExampleIn(BaseModel):
+    title: str
+    text: str
+    annotations: list[ExpectedAnnotation]
+    summary: str = ""
+    function: str = ""
+    mechanism: str = ""
+    why: str = ""
+    notes: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class GuidelineIn(BaseModel):
+    text: str
+    kinds: list[EntityKind] = Field(default_factory=list)
+
+
+class EvaluateIn(BaseModel):
+    example_ids: list[str] | None = None
+
+
+class LearnIn(BaseModel):
+    phrase: str
+    curie: str
+    kind: EntityKind | None = None
+    note: str = ""
+
+
+class AskIn(BaseModel):
+    query: str
+    kind: EntityKind = "other"
+    limit: int = 5
+
+
+class ScanIn(BaseModel):
+    text: str = Field(min_length=1, max_length=60_000)
+    wait_seconds: float = Field(default=45, ge=0, le=120)
+
+
+class TextIn(BaseModel):
+    text: str = Field(min_length=1, max_length=60_000)
+
+
+class ConnectionsIn(BaseModel):
+    run_id: str | None = None
+    curies: list[str] = Field(default_factory=list)
+
+
+class SourceUpdateIn(BaseModel):
+    enabled: bool | None = None
+    kinds: list[str] | None = None
+    notes: str | None = None
+    helps_with: str | None = None
+
+
+class ReviewIn(BaseModel):
+    phrase: str
+    curie: str
+    verdict: str = Field(description="'confirmed' or 'rejected'")
+    note: str = ""
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    state: dict[str, Engine] = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        state["engine"] = Engine(settings)
+        yield
+        await state["engine"].aclose()
+
+    app = FastAPI(
+        title="Description to Ontology",
+        version=__version__,
+        description="Describe biology in; function, mechanism, connection points and ontology IDs "
+        "(MONDO, DO, GO, HPO, MP, ...) out. Learns from editable examples and curator feedback.",
+        lifespan=lifespan,
+    )
+
+    def engine() -> Engine:
+        return state["engine"]
+
+    def require_admin(authorization: str | None = Header(default=None)) -> None:
+        if settings.admin_token is None:
+            return
+        expected = f"Bearer {settings.admin_token}"
+        if not authorization or not secrets.compare_digest(authorization, expected):
+            raise HTTPException(401, "refine endpoints need 'Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>'")
+
+    @app.get("/status", tags=["shared"])
+    def status() -> dict:
+        return engine().status()
+
+    # ================================================================ analyze route
+    if "analyze" in settings.routes:
+        r = APIRouter(tags=["analyze"])
+
+        @r.post("/analyze", response_model=AnalysisResult)
+        async def analyze(body: AnalyzeIn):
+            try:
+                return await engine().analyze(body.text, focus=body.focus)
+            except BrainUnavailable as exc:
+                raise HTTPException(503, str(exc))
+            except BrainError as exc:
+                raise HTTPException(502, str(exc))
+
+        @r.post("/refer")
+        async def refer(body: AnalyzeIn) -> dict:
+            """What disease / function / gene / tissue / chemical / code / ID does this description refer to?"""
+            try:
+                return await engine().what_does_this_refer_to(body.text, body.focus)
+            except BrainError as exc:
+                raise HTTPException(502, str(exc))
+
+        @r.post("/identify")
+        async def identify(body: TextIn) -> dict:
+            return await engine().identify(body.text)
+
+        @r.post("/connections")
+        async def connections(body: ConnectionsIn) -> dict:
+            if body.run_id:
+                try:
+                    return await engine().connect_run(body.run_id)
+                except KeyError:
+                    raise HTTPException(404, "run not found")
+            if not body.curies:
+                raise HTTPException(422, "give run_id or curies")
+            return await engine().literature_for_ids(body.curies)
+
+        @r.post("/context")
+        def context(body: AnalyzeIn) -> dict:
+            return engine().learning_context(body.text)
+
+        @r.post("/ground")
+        async def ground(body: GroundIn) -> dict:
+            mentions = [
+                Mention(text=t.text, kind=t.kind, query=t.query or t.text, alt_queries=t.alt_queries)
+                for t in body.terms
+            ]
+            return {"results": [g.model_dump() for g in await engine().ground(mentions, body.ontologies)]}
+
+        @r.get("/terms/{curie}")
+        async def term(curie: str) -> dict:
+            t = await engine().resolve(curie)
+            if t is None:
+                raise HTTPException(404, f"{curie} not found")
+            return t.model_dump()
+
+        @r.get("/crosswalk/{curie}")
+        async def crosswalk(curie: str, target: str = "DOID") -> dict:
+            return {"curie": curie, "target": target, "equivalents": await engine().ols.crosswalk(curie, target)}
+
+        @r.post("/runs", response_model=AnalysisResult)
+        async def record(body: RecordIn):
+            return await engine().record_client_analysis(
+                body.text,
+                body.summary,
+                body.function,
+                body.mechanism,
+                body.why,
+                body.relations,
+                [a.model_dump() for a in body.annotations],
+                brain="api-client",
+            )
+
+        @r.get("/runs")
+        def runs(status: str | None = None, limit: int = 20) -> dict:
+            return {"runs": engine().store.list_runs(status, limit)}
+
+        @r.get("/runs/{run_id}", response_model=AnalysisResult)
+        def run(run_id: str):
+            res = engine().store.get_run(run_id)
+            if res is None:
+                raise HTTPException(404, "run not found")
+            return res
+
+        @r.post("/learn")
+        async def learn(body: LearnIn) -> dict:
+            if not engine().store.config.get("learning", {}).get("auto_learn", True):
+                raise HTTPException(403, "learning is switched off in knowledge/config.yaml")
+            res = await engine().learn_term(body.phrase, body.curie, body.kind, body.note, "learned", "ai")
+            if "error" in res:
+                raise HTTPException(422, res["error"])
+            return res
+
+        @r.get("/dictionary/lookup")
+        def dictionary_lookup(phrase: str) -> dict:
+            return {"entries": [e.model_dump() for e in engine().store.entries_for_phrase(phrase)]}
+
+        @r.get("/sources")
+        def sources() -> dict:
+            return {"sources": engine().list_sources()}
+
+        @r.post("/sources/scan")
+        async def scan(body: ScanIn) -> dict:
+            return await engine().scan_text(body.text, body.wait_seconds)
+
+        @r.get("/sources/scan/{scan_id}")
+        async def scan_result(scan_id: str, wait_seconds: float = 0) -> dict:
+            res = await engine().scan_result(scan_id, min(max(wait_seconds, 0), 120))
+            if "error" in res and "status" not in res:
+                raise HTTPException(404, res["error"])
+            return res
+
+        @r.post("/sources/{source_id}/ask")
+        async def ask(source_id: str, body: AskIn) -> dict:
+            res = await engine().ask_source(source_id, body.query, body.kind, body.limit)
+            if "error" in res and "how_to_enable" not in res:
+                raise HTTPException(404 if "no source" in res["error"] else 502, res["error"])
+            return res
+
+        @r.get("/sources/{source_id}/key-help")
+        def key_help(source_id: str) -> dict:
+            return engine().key_help(source_id)
+
+        app.include_router(r)
+
+    # ================================================================ refine route
+    if "refine" in settings.routes:
+        f = APIRouter(prefix="/refine", tags=["refine"], dependencies=[Depends(require_admin)])
+
+        @f.post("/feedback")
+        async def feedback(body: FeedbackIn) -> dict:
+            try:
+                return await engine().feedback(body.run_id, body.corrections)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+
+        @f.post("/runs/{run_id}/confirm")
+        def confirm(run_id: str, note: str = "") -> dict:
+            try:
+                return engine().confirm_run(run_id, note)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+
+        @f.post("/runs/{run_id}/promote", response_model=Example)
+        def promote(run_id: str, body: PromoteIn):
+            try:
+                return engine().promote_run(run_id, body.title, body.notes, body.tags)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+
+        @f.get("/examples")
+        def list_examples() -> dict:
+            return {"examples": [e.model_dump() for e in engine().store.list_examples()]}
+
+        @f.post("/examples", response_model=Example)
+        def add_example(body: ExampleIn):
+            store = engine().store
+            return store.save_example(Example(id=store.new_example_id(body.title), **body.model_dump()))
+
+        @f.put("/examples/{example_id}", response_model=Example)
+        def put_example(example_id: str, body: ExampleIn):
+            store = engine().store
+            if store.get_example(example_id) is None:
+                raise HTTPException(404, "example not found")
+            return store.save_example(Example(id=example_id, **body.model_dump()))
+
+        @f.delete("/examples/{example_id}")
+        def delete_example(example_id: str) -> dict:
+            return {"deleted": engine().store.delete_example(example_id)}
+
+        @f.get("/guidelines")
+        def guidelines() -> dict:
+            return {"guidelines": [g.model_dump() for g in engine().store.list_guidelines()]}
+
+        @f.post("/guidelines")
+        def add_guideline(body: GuidelineIn) -> dict:
+            return engine().store.add_guideline(body.text, list(body.kinds)).model_dump()
+
+        @f.delete("/guidelines/{guideline_id}")
+        def remove_guideline(guideline_id: str) -> dict:
+            return {"removed": engine().store.remove_guideline(guideline_id)}
+
+        @f.get("/dictionary")
+        def dictionary(status: str | None = None) -> dict:
+            entries = sorted(engine().store.list_dictionary(status), key=lambda e: -e.count)
+            return {"entries": [e.model_dump() for e in entries]}
+
+        @f.post("/dictionary/review")
+        def review_entry(body: ReviewIn) -> dict:
+            res = engine().review_entry(body.phrase, body.curie, body.verdict, body.note)
+            if "error" in res:
+                raise HTTPException(404, res["error"])
+            return res
+
+        @f.delete("/dictionary")
+        def remove_entry(phrase: str, curie: str) -> dict:
+            return {"removed": engine().store.remove_entry(phrase, curie)}
+
+        @f.patch("/sources/{source_id}")
+        def update_source(source_id: str, body: SourceUpdateIn) -> dict:
+            updated = engine().store.update_source(source_id, body.model_dump())
+            if updated is None:
+                raise HTTPException(404, f"no source '{source_id}'")
+            return updated
+
+        @f.post("/evaluate")
+        async def evaluate(body: EvaluateIn) -> dict:
+            try:
+                return await engine().evaluate(body.example_ids)
+            except BrainUnavailable as exc:
+                raise HTTPException(503, str(exc))
+
+        app.include_router(f)
+
+    return app

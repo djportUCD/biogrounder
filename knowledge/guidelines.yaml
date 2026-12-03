@@ -1,0 +1,35 @@
+# Plain-language curation rules. Edit freely; the brain reads all of them.
+guidelines:
+- id: most-specific-supported
+  text: Choose the most specific term the text actually supports, and no more specific than that.
+  kinds: []
+- id: mouse-phenotypes-mp
+  text: When the text describes a mouse or other model organism, ground its phenotypes to MP (Mammalian
+    Phenotype), and ground human patient phenotypes to HP.
+  kinds: [phenotype]
+- id: prefer-mondo
+  text: Ground diseases to MONDO first; Disease Ontology equivalents are added automatically from cross-references.
+  kinds: [disease]
+- id: model-represents-disease
+  text: For an animal model, also ground the human disease the model is said to represent, marked as implied
+    if the text names it only indirectly.
+  kinds: [disease]
+- id: function-vs-process
+  text: An activity of a single gene product (binds, transports, catalyses) is a molecular_function; what
+    the cell or organism achieves with it is a biological_process. Ground both when the text supports both.
+  kinds: [molecular_function, biological_process]
+- id: gene-species
+  text: Ground a gene to the species the text is about (mouse symbol and mouse gene for mouse studies).
+  kinds: [gene]
+- id: test-methods
+  text: For a test method or assay description (including new approach methodologies, NAMs), ground the method
+    itself as an assay (BAO / OBI), what it measures as a biological_process or phenotype, the test system as
+    a cell_type, anatomy or organism, and the test substance as a chemical. Say in the summary which type of
+    method it is - in vitro, ex vivo, in chemico (reactivity of a chemical, e.g. DPRA), in silico (computer
+    models such as (Q)SAR) or in vivo with a lower organism - and what it is used for (e.g. skin sensitisation
+    hazard, regulatory screening).
+  kinds: []
+- id: pathways-go-and-reactome
+  text: When the text describes a named signalling or metabolic pathway, ground it in GO and, where a Reactome
+    pathway is offered, prefer the Reactome pathway for the pathway itself and GO for the process it achieves.
+  kinds: [pathway]

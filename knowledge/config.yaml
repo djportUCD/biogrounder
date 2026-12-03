@@ -1,0 +1,153 @@
+# Which ontologies are searched for each kind of concept, in order of preference.
+# Any ontology id served by EBI OLS works here (see https://www.ebi.ac.uk/ols4/ontologies).
+# "ncbigene" is special: genes are looked up through MyGene.info.
+# Outside helpers (MyDisease, Monarch, MyChem, Reactome, NCBI Taxonomy, PubTator, BioPortal, ...) are
+# configured separately in sources.yaml; they add candidates but only from the ontologies listed here
+# (or IDs they are the authority for, such as Reactome pathways).
+kind_ontologies:
+  disease: [mondo, doid]
+  phenotype: [hp, mp]
+  biological_process: [go]
+  molecular_function: [go]
+  cellular_component: [go]
+  pathway: [go]
+  anatomy: [uberon]
+  cell_type: [cl]
+  chemical: [chebi]
+  gene: [ncbigene]
+  organism: [ncbitaxon]
+  assay: [bao, obi]           # the test method itself: BioAssay Ontology, Ontology for Biomedical Investigations
+  other: [mondo, go, hp, uberon, chebi]
+
+# After a term is chosen, also report equivalent IDs in these ontologies
+# (keyed by the chosen term's ontology). Equivalents are read from the ontologies' own xrefs.
+crosswalk:
+  mondo: [DOID]
+  doid: [MONDO]
+
+# Annotations below this confidence put a run in the review queue.
+review_threshold: 0.6
+# How many similar worked examples are shown to the brain per request.
+examples_per_request: 3
+# How many ontology candidates per concept are shown to the brain.
+candidates_per_mention: 8
+# Species searched for genes (MyGene.info names or taxon ids).
+gene_species: human,mouse
+
+# The "plus": the learning dictionary (knowledge/dictionary.yaml).
+# auto_learn: add confident, exact, verified mappings of new phrasings from every saved analysis,
+#             and allow the learn_term tool. Set false on a server where you only want people to teach it.
+# min_confidence: how sure the brain must be before a mapping is learned.
+learning:
+  auto_learn: true
+  min_confidence: 0.85
+
+# Medical codes and other identifiers reported for every chosen term ("codes" in each annotation).
+# They are read from the chosen term's own cross-references (MONDO alone carries OMIM, Orphanet,
+# ICD-10/11, MeSH, UMLS, SNOMED CT, ...). Display name -> the xref prefixes that mean that system
+# (case-insensitive; a prefix also matches versioned forms such as SNOMEDCT_US_2025_09_01).
+code_systems:
+  MONDO: [MONDO]
+  Disease Ontology: [DOID]
+  OMIM: [OMIM, MIM]
+  Orphanet: [Orphanet, ORPHA, ORDO]
+  ICD-10-CM: [ICD10CM]
+  ICD-10 (WHO): [ICD10WHO, ICD10]
+  ICD-11: [icd11.foundation, ICD11]
+  ICD-9: [ICD9, ICD9CM]
+  MeSH: [MESH, MSH]
+  UMLS: [UMLS, UMLS_CUI]
+  SNOMED CT: [SCTID, SNOMEDCT_US, SNOMEDCT]
+  NCI Thesaurus: [NCIT, NCI]
+  MedDRA: [MedDRA]
+  MedGen: [MEDGEN]
+  GARD: [GARD]
+  HGNC: [HGNC]
+  MGI: [MGI]
+  Ensembl: [ENSEMBL]
+  UniProt: [UniProtKB]
+  CAS: [cas]
+  DrugBank: [drugbank]
+  PubChem: [PUBCHEM.COMPOUND]
+  KEGG: [kegg.compound, kegg.drug]
+  HMDB: [hmdb]
+  FMA: [FMA]
+  Reactome: [Reactome]
+
+# Identifiers that may already be written in a description (an OMIM number, an rsID, an ICD code,
+# a CAS number, an ontology ID ...). Each is found by `regex` ({1}, {2} = capture groups) and resolved
+# by the first `resolve` step that succeeds:
+#   curie          look the ID up directly (OLS, MyGene, or the source that owns the prefix)
+#   disease_xref   find the MONDO disease that cross-references it (MyDisease); ICD codes fall back
+#                  to their parent code (E84.0 -> E84)
+#   gene_query     a MyGene.info query, e.g. 'ensembl.gene:{1}'
+#   chemical_query a MyChem.info query, e.g. 'chebi.xrefs.cas:{1}'
+#   source         ask one source from sources.yaml (e.g. myvariant for rsIDs)
+#   none           just report it (e.g. a PubMed ID)
+identifier_patterns:
+  - system: ontology term
+    regex: '\b(MONDO|DOID|HP|MP|GO|UBERON|CL|CHEBI|NCBITaxon|BAO|OBI|EFO|PATO|SO|PR|ZP)[:_](\d{4,})\b'
+    curie: '{1}:{2}'
+    resolve: [{via: curie}]
+  - system: OMIM
+    regex: '\b(?:OMIM|MIM)\s*(?:#|no\.?|number)?\s*:?\s*\*?(\d{6})\b'
+    curie: 'OMIM:{1}'
+    resolve: [{via: disease_xref, db: omim}, {via: gene_query, q: 'MIM:{1}'}]
+  - system: Orphanet
+    regex: '\bORPHA(?:NET)?\s*[:#]?\s*(\d{1,7})\b'
+    curie: 'Orphanet:{1}'
+    resolve: [{via: disease_xref, db: orphanet}]
+  - system: ICD-10
+    regex: '\bICD-?10(?:-?CM)?\s*(?:code)?\s*:?\s*([A-TV-Z]\d{2}(?:\.\d{1,4}[A-Z]?)?)\b'
+    curie: 'ICD10CM:{1}'
+    resolve: [{via: disease_xref, db: icd10cm}, {via: disease_xref, db: icd10who}]
+  - system: MeSH
+    regex: '\bMe?SH\s*(?:ID)?\s*:?\s*(D\d{6})\b'
+    curie: 'MESH:{1}'
+    resolve: [{via: disease_xref, db: mesh}]
+  - system: UMLS CUI
+    regex: '\b(C\d{7})\b'
+    curie: 'UMLS:{1}'
+    resolve: [{via: disease_xref, db: umls}]
+  - system: dbSNP
+    regex: '\b(rs\d{3,})\b'
+    curie: 'dbSNP:{1}'
+    resolve: [{via: source, source: myvariant, kind: other}]
+  - system: NCBI Gene
+    regex: '\b(?:NCBIGene|Entrez\s*Gene(?:\s*ID)?|GeneID)\s*:?\s*(\d+)\b'
+    curie: 'NCBIGene:{1}'
+    resolve: [{via: curie}]
+  - system: HGNC
+    regex: '\bHGNC\s*:\s*(\d+)\b'
+    curie: 'HGNC:{1}'
+    resolve: [{via: gene_query, q: 'HGNC:{1}'}]
+  - system: Ensembl gene
+    regex: '\b(ENS[A-Z]*G\d{11})\b'
+    curie: 'ENSEMBL:{1}'
+    resolve: [{via: gene_query, q: 'ensembl.gene:{1}'}]
+  - system: UniProt
+    regex: '\bUniProt(?:KB)?\s*:?\s*([OPQ]\d[A-Z0-9]{3}\d|[A-NR-Z]\d(?:[A-Z][A-Z0-9]{2}\d){1,2})\b'
+    curie: 'UniProtKB:{1}'
+    resolve: [{via: gene_query, q: 'uniprot.Swiss-Prot:{1}'}]
+  - system: CAS
+    regex: '\b(\d{2,7}-\d{2}-\d)\b'
+    check: cas
+    curie: 'CAS:{1}'
+    resolve: [{via: chemical_query, q: 'chebi.xrefs.cas:{1}'}]
+  - system: Reactome
+    regex: '\b(R-[A-Z]{3}-\d+)\b'
+    curie: 'Reactome:{1}'
+    resolve: [{via: curie}]
+  - system: PubMed
+    regex: '\bPMID\s*:?\s*(\d{4,9})\b'
+    curie: 'PMID:{1}'
+    resolve: [{via: none}]
+
+# Connections in the literature (PubTator3 relations mined from PubMed) between the grounded genes,
+# diseases and chemicals: treat, cause, associate, inhibit, stimulate, interact, ...
+literature:
+  connections_in_analysis: true   # add them to every server-side analysis
+  max_entities: 8                 # pairs grow fast; PubTator asks for at most 3 requests/second
+  papers_for_top: 5               # fetch example papers for the strongest connections
+  papers_per_connection: 3
+  scan_wait_seconds: 120          # how long an analysis waits for slow text annotators (PubTator)

@@ -1,0 +1,866 @@
+"""Outside services the MCP can ask for help, described in knowledge/sources.yaml.
+
+Each source is an adapter (how to call it) plus a catalogue entry (what it is good for). Adapters
+turn a service's answer into Candidates: an ID, a label, synonyms and cross-references. Nothing a
+helper returns is trusted on its own: candidates are only kept if they belong to an ontology the
+concept kind allows, and every chosen ID is verified afterwards.
+
+Adapters only know each API's request and response shape. What to search, for which kinds, with
+which parameters, lives in the YAML.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from typing import Any, Callable
+
+import httpx
+from pydantic import BaseModel, Field
+
+from . import credentials
+from .genes import GeneClient
+from .knowledge import KnowledgeStore
+from .models import Candidate, Hint
+from .ols import OLSClient, TermDetail, curie_prefix
+from .textsim import jaccard, normalize
+
+_TAG = re.compile(r"<[^>]+>")
+_IRI_ID = re.compile(r"[/#]([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)$")
+
+
+class KeySpec(BaseModel):
+    env: str | None = None
+    required: bool = False
+    how_to_get: str = ""
+
+
+class SourceSpec(BaseModel):
+    id: str
+    name: str = ""
+    adapter: str
+    enabled: bool = True
+    url: str = ""
+    docs: str = ""
+    helps_with: str = ""
+    good_for: list[str] = Field(default_factory=list)
+    not_for: list[str] = Field(default_factory=list)
+    kinds: list[str] = Field(default_factory=list)
+    returns: list[str] = Field(default_factory=list)
+    own_ids: list[str] = Field(default_factory=list)
+    rate_limit: float = 3.0
+    key: KeySpec | None = None
+    terms: str = ""
+    notes: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+
+    def covers(self, kind: str) -> bool:
+        return "all" in self.kinds or kind in self.kinds
+
+    def owns(self, curie: str) -> bool:
+        p = curie_prefix(curie).lower()
+        return bool(p) and p in {o.lower() for o in self.own_ids}
+
+
+class SourceError(RuntimeError):
+    pass
+
+
+def _dig(obj: Any, path: str | None) -> Any:
+    """'a.b.0.c' -> obj['a']['b'][0]['c']; None if any step is missing."""
+    if not path:
+        return None
+    for part in path.split("."):
+        if obj is None:
+            return None
+        if isinstance(obj, list):
+            if part.isdigit() and int(part) < len(obj):
+                obj = obj[int(part)]
+            else:
+                return None
+        elif isinstance(obj, dict):
+            obj = obj.get(part)
+        else:
+            return None
+    return obj
+
+
+def _as_list(x: Any) -> list:
+    if x is None:
+        return []
+    return x if isinstance(x, list) else [x]
+
+
+def iri_to_curie(iri: str) -> str | None:
+    """http://purl.obolibrary.org/obo/MONDO_0010679 -> MONDO:0010679 (also ...bao#BAO_0002167)."""
+    m = _IRI_ID.search(iri or "")
+    return f"{m.group(1).upper()}:{m.group(2)}" if m else None
+
+
+# ====================================================================== adapters
+class Adapter:
+    """Shared plumbing: one HTTP client, a polite rate limit, retries and a cache."""
+
+    def __init__(self, spec: SourceSpec, timeout: float, key: str | None = None):
+        self.spec = spec
+        self.key = key
+        self.base = spec.url.rstrip("/")
+        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers={"Accept": "application/json"})
+        self._cache: dict[tuple, Any] = {}
+        self._lock = asyncio.Lock()
+        self._last = 0.0
+        self._interval = 1.0 / max(spec.rate_limit, 0.1)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _request(self, method: str, url: str, *, params: dict | None = None, data: dict | None = None,
+                       headers: dict | None = None, text: bool = False) -> Any:
+        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())))
+        if key in self._cache:
+            return self._cache[key]
+        result: Any = None
+        for attempt in range(3):
+            async with self._lock:  # space requests out to respect the service's rate limit
+                wait = self._last + self._interval - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                self._last = time.monotonic()
+            try:
+                r = await self._client.request(method, url, params=params, data=data, headers=headers)
+                if r.status_code == 404:
+                    result = None
+                    break
+                if r.status_code in (401, 403):
+                    raise SourceError(f"{self.spec.id}: access refused ({r.status_code}); check its API key")
+                r.raise_for_status()
+                result = r.text if text else r.json()
+                break
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", 0)
+                if attempt == 2 or (400 <= status < 500 and status != 429):
+                    raise SourceError(f"{self.spec.id}: {type(exc).__name__} {status or ''}".strip()) from exc
+                await asyncio.sleep(1.5 * (attempt + 1))
+        if len(self._cache) > 2000:
+            self._cache.clear()
+        self._cache[key] = result
+        return result
+
+    async def _get(self, path: str, params: dict | None = None, headers: dict | None = None) -> Any:
+        url = path if path.startswith("http") else f"{self.base}{path}"
+        return await self._request("GET", url, params=params, headers=headers)
+
+    # Subclasses implement what they support.
+    can_annotate = False
+    slow = False  # True: queued service, minutes not seconds (run in the background)
+
+    async def search(self, query: str, kind: str, limit: int = 5) -> list[Candidate]:
+        return []
+
+    async def get(self, curie: str) -> TermDetail | None:
+        return None
+
+    async def annotate(self, text: str) -> list[Hint]:
+        return []
+
+
+class OLSAdapter(Adapter):
+    """Wraps the existing OLS client so the AI can ask it directly through ask_source."""
+
+    def __init__(self, spec, timeout, ols: OLSClient, store: KnowledgeStore):
+        super().__init__(spec, timeout)
+        self.ols, self.store = ols, store
+
+    async def search(self, query, kind, limit=5):
+        ontos = [o for o in self.store.ontologies_for(kind) if o != "ncbigene"]
+        return await self.ols.search(query, ontos, rows=limit)
+
+    async def get(self, curie):
+        return await self.ols.get_term(curie)
+
+
+class MyGeneAdapter(Adapter):
+    def __init__(self, spec, timeout, genes: GeneClient, store: KnowledgeStore):
+        super().__init__(spec, timeout)
+        self.genes, self.store = genes, store
+
+    async def search(self, query, kind, limit=5):
+        return await self.genes.search(query, species=self.store.config.get("gene_species", "human,mouse"), rows=limit)
+
+    async def get(self, curie):
+        c = await self.genes.get(curie)
+        return TermDetail(**c.model_dump()) if c else None
+
+
+class MyDiseaseAdapter(Adapter):
+    FIELDS = "mondo.mondo,mondo.label,mondo.definition,mondo.synonym,mondo.xrefs"
+
+    @staticmethod
+    def _hit(h: dict, rank: int) -> Candidate | None:
+        m = h.get("mondo")
+        m = m[0] if isinstance(m, list) and m else m
+        if not isinstance(m, dict) or not str(m.get("mondo", "")).startswith("MONDO:"):
+            return None
+        syn = m.get("synonym") or []
+        if isinstance(syn, dict):
+            syn = [s for v in syn.values() for s in _as_list(v)]
+        xrefs = []
+        for db, ids in (m.get("xrefs") or {}).items():
+            for x in _as_list(ids):
+                x = str(x)
+                xrefs.append(x if ":" in x else f"{db.upper()}:{x}")
+        return Candidate(
+            curie=m["mondo"], label=m.get("label") or "", ontology="mondo",
+            definition=str(m.get("definition") or "")[:600], synonyms=[str(s) for s in syn][:12],
+            xrefs=xrefs[:20], score=1.0 / (1 + rank), source="mydisease",
+        )
+
+    async def search(self, query, kind, limit=5):
+        data = await self._get("/query", {"q": query, "fields": self.FIELDS, "size": limit})
+        return [c for i, h in enumerate((data or {}).get("hits", [])) if (c := self._hit(h, i))]
+
+    async def mondo_for_xref(self, db: str, ident: str) -> Candidate | None:
+        """Bridge another vocabulary's ID (e.g. MeSH D020388) to MONDO."""
+        data = await self._get("/query", {"q": f"mondo.xrefs.{db}:{ident}", "fields": self.FIELDS, "size": 1})
+        hits = (data or {}).get("hits", [])
+        return self._hit(hits[0], 0) if hits else None
+
+
+class MonarchAdapter(Adapter):
+    async def search(self, query, kind, limit=5):
+        params = {"q": query, "limit": limit}
+        category = (self.spec.params.get("categories") or {}).get(kind)
+        if category:
+            params["category"] = category
+        data = await self._get("/search", params)
+        out = []
+        for i, it in enumerate((data or {}).get("items", [])):
+            if not it.get("id"):
+                continue
+            out.append(Candidate(
+                curie=it["id"], label=it.get("name") or "", ontology=curie_prefix(it["id"]).lower(),
+                definition=str(it.get("description") or "")[:600], synonyms=_as_list(it.get("synonym"))[:12],
+                xrefs=_as_list(it.get("xref"))[:20], score=1.0 / (1 + i), source="monarch",
+            ))
+        return out
+
+
+class MyChemAdapter(Adapter):
+    FIELDS = "chebi.id,chebi.name,pubchem.cid,drugbank.id"
+
+    def _hits(self, data: Any, query: str) -> list[Candidate]:
+        out: list[Candidate] = []
+        seen: set[str] = set()
+        qn = normalize(query)
+        for i, h in enumerate((data or {}).get("hits", [])):
+            chebis = [c for c in _as_list(h.get("chebi")) if isinstance(c, dict) and c.get("id")]
+            if not chebis:
+                continue
+            # One compound can carry several ChEBI forms (neutral, zwitterion, ion): prefer the
+            # one named like the query, then a neutral-looking name.
+            best = max(chebis, key=lambda c: (
+                normalize(c.get("name", "")) == qn,
+                jaccard(c.get("name", ""), query),
+                not re.search(r"zwitterion|anion|cation|\(\d?[+-]\)", c.get("name", "")),
+            ))
+            if best["id"] in seen:
+                continue
+            seen.add(best["id"])
+            xrefs = [f"PUBCHEM.COMPOUND:{p['cid']}" for p in _as_list(h.get("pubchem")) if isinstance(p, dict) and p.get("cid")]
+            xrefs += [f"DRUGBANK:{d['id']}" for d in _as_list(h.get("drugbank")) if isinstance(d, dict) and d.get("id")]
+            others = [c.get("name", "") for c in chebis if c is not best and c.get("name")]
+            out.append(Candidate(
+                curie=best["id"], label=best.get("name", ""), ontology="chebi", synonyms=others[:6],
+                xrefs=xrefs[:10], score=1.0 / (1 + i), source="mychem",
+            ))
+        return out
+
+    async def search(self, query, kind, limit=5):
+        # A quoted phrase: unquoted, "L-tyrosine" matches L-alanine first.
+        data = await self._get("/query", {"q": f'"{query}"', "fields": self.FIELDS, "size": limit})
+        return self._hits(data, query)
+
+    async def by_identifier(self, ident: str) -> list[Candidate]:
+        data = await self._get("/query", {"q": ident, "fields": self.FIELDS, "size": 1})
+        return self._hits(data, ident)
+
+
+class ReactomeAdapter(Adapter):
+    @staticmethod
+    def _plain(s: Any) -> str:
+        return _TAG.sub("", str(s or "")).strip()
+
+    async def search(self, query, kind, limit=5):
+        params = {"query": query, "types": "Pathway", "cluster": "true"}
+        if self.spec.params.get("species"):
+            params["species"] = self.spec.params["species"]
+        data = await self._get("/search/query", params)
+        out = []
+        for group in (data or {}).get("results", []):
+            for e in group.get("entries", []):
+                if len(out) >= limit:
+                    break
+                st = e.get("stId") or e.get("id")
+                if not st:
+                    continue
+                out.append(Candidate(
+                    curie=f"Reactome:{st}", label=self._plain(e.get("name")), ontology="reactome",
+                    definition=self._plain(e.get("summation"))[:600], score=1.0 / (1 + len(out)), source="reactome",
+                ))
+        return out
+
+    async def get(self, curie):
+        st = curie.split(":", 1)[-1]
+        data = await self._get(f"/data/query/{st}")
+        if not data or not data.get("stId"):
+            return None
+        summ = _as_list(data.get("summation"))
+        text = summ[0].get("text", "") if summ and isinstance(summ[0], dict) else ""
+        return TermDetail(
+            curie=f"Reactome:{data['stId']}", label=data.get("displayName") or "", ontology="reactome",
+            definition=self._plain(text)[:800], synonyms=[n for n in _as_list(data.get("name")) if n != data.get("displayName")],
+            source="reactome", obsolete=False,
+        )
+
+
+class NCBITaxonomyAdapter(Adapter):
+    def _auth(self) -> dict:
+        return {"api_key": self.key} if self.key else {}
+
+    async def _records(self, ids: list[str]) -> list[Candidate]:
+        """Full taxonomy records: all common names ("bovine", "cow", ...) become synonyms."""
+        if not ids:
+            return []
+        import xml.etree.ElementTree as ET
+
+        xml = await self._request("GET", f"{self.base}/efetch.fcgi",
+                                  params={"db": "taxonomy", "id": ",".join(ids), **self._auth()}, text=True)
+        try:
+            root = ET.fromstring(xml or "<TaxaSet/>")
+        except ET.ParseError as exc:
+            raise SourceError(f"{self.spec.id}: unreadable answer") from exc
+        out = []
+        for i, t in enumerate(root.findall("./Taxon")):  # top level only; lineage has nested Taxon elements
+            tid = t.findtext("TaxId")
+            if not tid:
+                continue
+            names = t.find("OtherNames")
+            syn = [] if names is None else [
+                e.text for e in names if e.tag in ("GenbankCommonName", "CommonName", "Synonym", "EquivalentName") and e.text
+            ]
+            out.append(Candidate(
+                curie=f"NCBITaxon:{tid}", label=t.findtext("ScientificName") or "", ontology="ncbitaxon",
+                definition=", ".join(x for x in [t.findtext("Rank"), t.findtext("Division")] if x),
+                synonyms=list(dict.fromkeys(syn))[:12], score=1.0 / (1 + i), source="ncbi_taxonomy",
+            ))
+        return out
+
+    async def search(self, query, kind, limit=5):
+        data = await self._get("/esearch.fcgi", {"db": "taxonomy", "term": query, "retmode": "json", "retmax": limit, **self._auth()})
+        ids = ((data or {}).get("esearchresult") or {}).get("idlist", [])
+        return await self._records(ids[:limit])
+
+
+class PubTatorAdapter(Adapter):
+    """Literature normalisation. Gene hits are NCBI Gene IDs; disease and chemical hits are MeSH,
+    which are bridged to MONDO / ChEBI so the result is always an ID the pipeline can verify."""
+
+    def __init__(self, spec, timeout, genes: GeneClient, store: KnowledgeStore,
+                 bridge: Callable[[str], Adapter | None]):
+        super().__init__(spec, timeout)
+        self.genes, self.store, self.bridge = genes, store, bridge
+
+    async def search(self, query, kind, limit=5):
+        concept = (self.spec.params.get("concepts") or {}).get(kind)
+        if not concept:
+            return []
+        data = await self._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": limit})
+        species = {s.strip().lower() for s in str(self.store.config.get("gene_species", "")).split(",") if s.strip()}
+        out: list[Candidate] = []
+        for i, h in enumerate(data or []):
+            db, ident = h.get("db"), str(h.get("db_id") or "")
+            cand: Candidate | None = None
+            if db == "ncbi_gene" and ident.isdigit():
+                cand = await self.genes.get(f"NCBIGene:{ident}")
+                # Keep to the configured species: "(human)" / "(mouse)" in the label.
+                if cand and species and not any(f"({s})" in cand.label for s in species):
+                    cand = None
+            elif db == "ncbi_mesh" and ident:
+                if kind == "disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
+                    cand = await md.mondo_for_xref("mesh", ident)
+                elif kind == "chemical" and isinstance(mc := self.bridge("mychem"), MyChemAdapter):
+                    hits = await mc.by_identifier(ident)
+                    cand = hits[0] if hits else None
+                if cand:
+                    cand.xrefs = list(dict.fromkeys([*cand.xrefs, f"MESH:{ident}"]))
+            if cand:
+                cand = cand.model_copy(update={"score": 1.0 / (1 + i), "source": "pubtator"})
+                out.append(cand)
+        return out
+
+
+class MyVariantAdapter(Adapter):
+    """Variants: an rsID (or any MyVariant query) to the gene(s) it sits in and ClinVar conditions."""
+
+    FIELDS = "dbsnp.rsid,dbsnp.gene.symbol,clinvar.rcv.conditions.name,clinvar.rcv.clinical_significance"
+
+    async def search(self, query, kind, limit=5):
+        q = query.strip()
+        q = f"dbsnp.rsid:{q.lower()}" if re.fullmatch(r"(?i)rs\d+", q) else q
+        data = await self._get("/query", {"q": q, "fields": self.FIELDS, "size": limit})
+        out: list[Candidate] = []
+        seen: set[str] = set()
+        for i, h in enumerate((data or {}).get("hits", [])):
+            snp = h.get("dbsnp") or {}
+            rsid = snp.get("rsid")
+            curie = f"dbSNP:{rsid}" if rsid else f"HGVS:{h.get('_id')}"
+            genes = list(dict.fromkeys(g.get("symbol") for g in _as_list(snp.get("gene")) if isinstance(g, dict) and g.get("symbol")))
+            conditions, significance = [], []
+            for rcv in _as_list((h.get("clinvar") or {}).get("rcv")):
+                if not isinstance(rcv, dict):
+                    continue
+                conditions += [c.get("name") for c in _as_list(rcv.get("conditions")) if isinstance(c, dict) and c.get("name")]
+                if rcv.get("clinical_significance"):
+                    significance.append(rcv["clinical_significance"])
+            if curie in seen:
+                continue
+            seen.add(curie)
+            desc = [f"variant {h.get('_id')}"]
+            if genes:
+                desc.append("in " + ", ".join(genes))
+            if conditions:
+                desc.append("ClinVar: " + "; ".join(dict.fromkeys(conditions[:5])))
+            if significance:
+                desc.append("(" + ", ".join(dict.fromkeys(significance[:3])) + ")")
+            out.append(Candidate(
+                curie=curie, label=f"{rsid or h.get('_id')}" + (f" ({', '.join(genes)})" if genes else ""),
+                ontology="dbsnp" if rsid else "hgvs", definition=" ".join(desc)[:600], synonyms=genes,
+                score=1.0 / (1 + i), source="myvariant",
+            ))
+        return out
+
+
+class PubTatorLiterature:
+    """What the literature connects: PubTator3 relations mined from PubMed between two entities."""
+
+    CONCEPTS = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL", "phenotype": "DISEASE"}
+
+    def __init__(self, adapter: Adapter):
+        self.a = adapter
+
+    async def entity_id(self, term: dict) -> dict | None:
+        """Our grounded term -> PubTator's entity id (e.g. NCBIGene:4780 -> @GENE_NFE2L2)."""
+        concept = self.CONCEPTS.get(term.get("kind") or "")
+        label = term.get("label") or ""
+        if not concept or not label:
+            return None
+        gene_id = term.get("curie", "").split(":", 1)[-1] if term.get("ontology") == "ncbigene" else None
+        if gene_id:
+            queries = [label.split(" (")[0]]
+        else:  # the label, the label without a stereo prefix such as "(E)-", then a few synonyms
+            queries = [label, re.sub(r"^\([^)]{1,12}\)-", "", label)] + list(term.get("synonyms") or [])[:3]
+        mesh = set((term.get("codes") or {}).get("MeSH") or [])
+        for query in dict.fromkeys(q for q in queries if q):
+            hits = await self.a._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": 5}) or []
+            for h in hits:
+                db_id = str(h.get("db_id") or "")
+                if (gene_id and db_id == gene_id) or (mesh and db_id in mesh):
+                    return {"pubtator_id": h["_id"], "name": h.get("name", "")}
+            if gene_id:
+                continue
+            for h in hits:  # no shared ID to check: accept only the same name (or synonym) as asked
+                exact = f"<m>{query.lower()}</m>" in str(h.get("match", "")).lower()
+                if exact or jaccard(h.get("name", ""), query) >= 0.75:  # same words, maybe reordered
+                    return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "name"}
+        return None
+
+    async def relations(self, e1: str, e2: str) -> list[dict]:
+        return list(await self.a._get("/relations", {"e1": e1, "e2": e2}) or [])
+
+    async def papers(self, e1: str, e2: str, n: int = 3) -> dict:
+        data = await self.a._get("/search/", {"text": f"relations:ANY|{e1}|{e2}"}) or {}
+        return {
+            "count": data.get("count"),
+            "top": [{"pmid": r.get("pmid"), "title": r.get("title"), "journal": r.get("journal"),
+                     "year": str(r.get("date") or "")[:4]} for r in (data.get("results") or [])[:n]],
+        }
+
+
+class PubTatorTextAdapter(Adapter):
+    """PubTator's own taggers (GNorm2, tmVar3, NLM-Chem, ...) run over a free text.
+
+    The service queues the job; it often takes a minute or more. annotate() waits for it, so call it
+    through SourceRegistry.start_scan / scan_result, which run it in the background."""
+
+    can_annotate = True
+    slow = True
+    TYPES = {"Gene": "NCBIGene", "Species": "NCBITaxon", "Disease": "MESH", "Chemical": "MESH",
+             "SNP": "dbSNP", "DNAMutation": "HGVS", "ProteinMutation": "HGVS", "CellLine": "Cellosaurus"}
+
+    def __init__(self, spec, timeout, genes: GeneClient, bridge: Callable[[str], Adapter | None]):
+        super().__init__(spec, timeout)
+        self.genes, self.bridge = genes, bridge
+
+    async def _raw_post(self, path: str, data: dict) -> httpx.Response:
+        async with self._lock:
+            wait = self._last + self._interval - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last = time.monotonic()
+        return await self._client.post(f"{self.base}{path}", data=data)
+
+    async def annotate(self, text):
+        p = self.spec.params
+        r = await self._raw_post("/request.cgi", {"text": text[:20000], "bioconcept": p.get("bioconcept", "All")})
+        if r.status_code != 200:
+            raise SourceError(f"{self.spec.id}: submit failed ({r.status_code})")
+        try:
+            session = r.json()["id"]
+        except (ValueError, KeyError) as exc:
+            raise SourceError(f"{self.spec.id}: unexpected submit answer") from exc
+        deadline = time.monotonic() + float(p.get("max_wait_seconds", 240))
+        body, last = None, None
+        while time.monotonic() < deadline:
+            await asyncio.sleep(float(p.get("poll_seconds", 5)))
+            res = await self._raw_post("/retrieve.cgi", {"id": session})
+            last = res.status_code
+            if res.status_code == 200 and ("\t" in res.text or "|t|" in res.text):  # tagged, or done with nothing
+                body = res.text
+                break
+            if res.status_code in (401, 403):
+                raise SourceError(f"{self.spec.id}: retrieve refused ({res.status_code})")
+            # Anything else means "not ready yet": the service has answered that with 404, and with a
+            # 400 HTML page, while the job is still queued. Keep waiting until the deadline.
+        if body is None:
+            raise SourceError(f"{self.spec.id}: no result after {p.get('max_wait_seconds', 240)}s (last answer {last})")
+        return await self._parse(body)
+
+    async def _parse(self, body: str) -> list[Hint]:
+        hints: list[Hint] = []
+        for line in body.splitlines():
+            cols = line.split("\t")
+            if len(cols) < 6:
+                continue
+            _, start, end, span, typ, ident = cols[:6]
+            prefix = self.TYPES.get(typ, typ)
+            for one in [i for i in re.split(r"[;,]", ident) if i] or [""]:
+                one = one.split(":", 1)[-1] if one.upper().startswith(("MESH:", "TAXID:")) else one
+                curie = f"{prefix}:{one}" if one else f"{prefix}:?"
+                label, note = "", ""
+                if prefix == "NCBIGene" and one.isdigit():
+                    g = await self.genes.get(curie)
+                    label = g.label if g else ""
+                elif prefix == "MESH" and typ == "Disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
+                    c = await md.mondo_for_xref("mesh", one)
+                    if c:
+                        note, curie, label = f"MeSH {one}", c.curie, c.label
+                hints.append(Hint(text=span, curie=curie, label=label or note, source=self.spec.id,
+                                  start=int(start) if start.isdigit() else None, end=int(end) if end.isdigit() else None))
+        return hints
+
+
+class BioPortalAdapter(Adapter):
+    can_annotate = True
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"apikey token={self.key}"}
+
+    def _ontologies(self) -> str:
+        return ",".join(self.spec.params.get("ontologies") or [])
+
+    async def search(self, query, kind, limit=5):
+        params = {"q": query, "pagesize": limit, "include": "prefLabel,synonym,definition"}
+        if self._ontologies():
+            params["ontologies"] = self._ontologies()
+        data = await self._get("/search", params, headers=self._headers())
+        out = []
+        for i, c in enumerate((data or {}).get("collection", [])):
+            curie = iri_to_curie(c.get("@id", ""))
+            if not curie:
+                continue
+            out.append(Candidate(
+                curie=curie, label=c.get("prefLabel") or "", ontology=curie_prefix(curie).lower(),
+                definition=" ".join(_as_list(c.get("definition")))[:600], synonyms=_as_list(c.get("synonym"))[:12],
+                score=1.0 / (1 + i), source="bioportal",
+            ))
+        return out
+
+    async def annotate(self, text):
+        data = {"text": text[:20000], "longest_only": "true", "include": "prefLabel"}
+        if self._ontologies():
+            data["ontologies"] = self._ontologies()
+        res = await self._request("POST", f"{self.base}/annotator", data=data, headers=self._headers())
+        hints: list[Hint] = []
+        for a in res or []:
+            cls = a.get("annotatedClass") or {}
+            curie = iri_to_curie(cls.get("@id", ""))
+            if not curie:
+                continue
+            for span in a.get("annotations") or [{}]:
+                hints.append(Hint(
+                    text=span.get("text", "").strip() or cls.get("prefLabel", ""), curie=curie,
+                    label=cls.get("prefLabel") or "", source="bioportal",
+                    start=span.get("from"), end=span.get("to"),
+                ))
+        return hints
+
+
+class RestJsonAdapter(Adapter):
+    """Any JSON search API, described in YAML params (see the uniprot entry in sources.yaml)."""
+
+    def _fill(self, template: Any, **values) -> Any:
+        if isinstance(template, str):
+            return template.format(**values)
+        if isinstance(template, dict):
+            return {k: self._fill(v, **values) for k, v in template.items()}
+        return template
+
+    def _candidate(self, item: dict, rank: int) -> Candidate | None:
+        p = self.spec.params
+        ident = _dig(item, p.get("id"))
+        if not ident:
+            return None
+        prefix = p.get("id_prefix") or self.spec.id
+        curie = str(ident) if ":" in str(ident) else f"{prefix}:{ident}"
+        return Candidate(
+            curie=curie, label=str(_dig(item, p.get("label")) or ""), ontology=prefix.lower(),
+            definition=str(_dig(item, p.get("definition")) or "")[:600],
+            synonyms=[str(s) for s in _as_list(_dig(item, p.get("synonyms")))][:12],
+            score=1.0 / (1 + rank), source=self.spec.id,
+        )
+
+    async def search(self, query, kind, limit=5):
+        p = self.spec.params
+        if not p.get("search_path"):
+            return []
+        data = await self._get(p["search_path"], self._fill(p.get("search_params") or {}, query=query, limit=limit))
+        items = _dig(data, p.get("results")) if p.get("results") else data
+        return [c for i, it in enumerate(_as_list(items)[:limit]) if isinstance(it, dict) and (c := self._candidate(it, i))]
+
+    async def get(self, curie):
+        p = self.spec.params
+        if not p.get("get_path"):
+            return None
+        data = await self._get(self._fill(p["get_path"], id=curie.split(":", 1)[-1]))
+        item = _dig(data, p.get("get_result")) if p.get("get_result") else data
+        c = self._candidate(item, 0) if isinstance(item, dict) else None
+        return TermDetail(**c.model_dump()) if c else None
+
+
+ADAPTERS = {
+    "mydisease": MyDiseaseAdapter,
+    "monarch": MonarchAdapter,
+    "mychem": MyChemAdapter,
+    "reactome": ReactomeAdapter,
+    "ncbi_taxonomy": NCBITaxonomyAdapter,
+    "bioportal": BioPortalAdapter,
+    "myvariant": MyVariantAdapter,
+    "rest_json": RestJsonAdapter,
+}
+CORE = {"ols", "mygene"}  # always searched through kind_ontologies; listed so the AI sees them
+
+
+# ====================================================================== registry
+class SourceRegistry:
+    def __init__(self, store: KnowledgeStore, ols: OLSClient, genes: GeneClient, timeout: float = 30.0):
+        self.store, self.ols, self.genes, self.timeout = store, ols, genes, timeout
+        self._adapters: dict[str, tuple[str, Adapter]] = {}
+        self._scans: dict[str, tuple[float, asyncio.Task]] = {}
+
+    async def aclose(self) -> None:
+        await asyncio.gather(*(a.aclose() for _, a in self._adapters.values()), return_exceptions=True)
+        self._adapters.clear()
+
+    # ------------------------------------------------------------ catalogue
+    def specs(self) -> list[SourceSpec]:
+        out = []
+        for raw in self.store.list_sources_raw():
+            try:
+                out.append(SourceSpec(**raw))
+            except Exception:
+                continue  # a malformed entry is skipped, not fatal
+        return out
+
+    def spec(self, source_id: str) -> SourceSpec | None:
+        return next((s for s in self.specs() if s.id == source_id), None)
+
+    def _key(self, spec: SourceSpec) -> tuple[str | None, str | None]:
+        if not spec.key:
+            return None, None
+        return credentials.get_key(spec.id, spec.key.env)
+
+    def state(self, spec: SourceSpec) -> dict:
+        """Is it usable right now, and if not, why and how to fix it."""
+        known = spec.adapter in ADAPTERS or spec.adapter in CORE or spec.adapter in ("pubtator", "pubtator_text")
+        key, where = self._key(spec)
+        if not known:
+            return {"active": False, "reason": f"unknown adapter '{spec.adapter}'"}
+        if not spec.enabled:
+            return {"active": False, "reason": "disabled in sources.yaml"}
+        if spec.key and spec.key.required and not key:
+            return {"active": False, "reason": "needs an API key", "how_to_enable": key_help(spec)}
+        st = {"active": True}
+        if spec.key:
+            st["key"] = f"found ({where})" if key else "none (optional)"
+        return st
+
+    def catalogue(self, brief: bool = False) -> list[dict]:
+        out = []
+        for s in self.specs():
+            st = self.state(s)
+            if brief:
+                out.append({"id": s.id, "helps_with": s.helps_with, "kinds": s.kinds, "active": st["active"]})
+                continue
+            d = s.model_dump(exclude={"params", "key", "adapter", "url"}, exclude_defaults=True)
+            d.update(st)
+            if s.key:
+                d["key_required"] = s.key.required
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------ adapters
+    def adapter(self, source_id: str) -> Adapter | None:
+        spec = self.spec(source_id)
+        if spec is None or not self.state(spec)["active"]:
+            return None
+        key, _ = self._key(spec)
+        fingerprint = f"{spec.model_dump_json()}|{bool(key)}|{hash(key)}"
+        cached = self._adapters.get(spec.id)
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+        if spec.adapter == "ols":
+            a: Adapter = OLSAdapter(spec, self.timeout, self.ols, self.store)
+        elif spec.adapter == "mygene":
+            a = MyGeneAdapter(spec, self.timeout, self.genes, self.store)
+        elif spec.adapter == "pubtator":
+            a = PubTatorAdapter(spec, self.timeout, self.genes, self.store, self.adapter)
+        elif spec.adapter == "pubtator_text":
+            a = PubTatorTextAdapter(spec, self.timeout, self.genes, self.adapter)
+        else:
+            a = ADAPTERS[spec.adapter](spec, self.timeout, key)
+        if cached:
+            try:
+                asyncio.get_running_loop().create_task(cached[1].aclose())
+            except RuntimeError:
+                pass
+        self._adapters[spec.id] = (fingerprint, a)
+        return a
+
+    def helpers_for(self, kind: str) -> list[SourceSpec]:
+        """Active outside helpers (not the core OLS/MyGene search) that cover this kind."""
+        return [s for s in self.specs() if s.id not in CORE and s.adapter not in CORE and s.covers(kind)
+                and self.state(s)["active"]]
+
+    def owner_of(self, curie: str) -> SourceSpec | None:
+        return next((s for s in self.specs() if s.owns(curie) and self.state(s)["active"]), None)
+
+    # ------------------------------------------------------------ operations
+    async def ask(self, source_id: str, query: str, kind: str = "other", limit: int = 5) -> dict:
+        spec = self.spec(source_id)
+        if spec is None:
+            return {"error": f"no source '{source_id}'", "sources": [s.id for s in self.specs()]}
+        st = self.state(spec)
+        if not st["active"]:
+            return {"error": f"{source_id} is not active: {st['reason']}", **({"how_to_enable": st["how_to_enable"]} if "how_to_enable" in st else {})}
+        try:
+            cands = await self.adapter(source_id).search(query, kind, limit=max(1, min(limit, 20)))
+        except SourceError as exc:
+            return {"error": str(exc)}
+        return {"source": source_id, "query": query, "kind": kind, "candidates": [c.model_dump(exclude={"prior", "prior_note"}) for c in cands],
+                "note": "Outside answers are suggestions: IDs are verified again when an analysis is recorded."}
+
+    async def resolve(self, curie: str) -> TermDetail | None:
+        """Look one ID up in the service that is the authority for it (OLS unless a source owns the prefix)."""
+        if curie.startswith("NCBIGene:"):
+            c = await self.genes.get(curie)
+            return TermDetail(**c.model_dump()) if c else None
+        owner = self.owner_of(curie)
+        if owner is not None and owner.adapter not in CORE:
+            a = self.adapter(owner.id)
+            return await a.get(curie) if a else None
+        return await self.ols.get_term(curie)
+
+    def _annotators(self) -> list[tuple[str, Adapter]]:
+        out = []
+        for s in self.specs():
+            a = self.adapter(s.id) if s.id not in CORE else None
+            if a is not None and a.can_annotate:
+                out.append((s.id, a))
+        return out
+
+    def annotators_active(self) -> bool:
+        return bool(self._annotators())
+
+    async def annotate(self, text: str, fast_only: bool = False, slow_only: bool = False) -> dict:
+        """Run the active text annotators over the text, in parallel, and wait for them."""
+        hints: list[Hint] = []
+        notes: list[str] = []
+        annotators = [(sid, a) for sid, a in self._annotators()
+                      if not (fast_only and a.slow) and not (slow_only and not a.slow)]
+        used = [sid for sid, _ in annotators]
+        results = await asyncio.gather(*(a.annotate(text) for _, a in annotators), return_exceptions=True)
+        for (sid, _), res in zip(annotators, results):
+            if isinstance(res, BaseException):
+                notes.append(str(res) if isinstance(res, SourceError) else f"{sid}: {type(res).__name__}")
+            else:
+                hints += res
+        inactive = [s.id for s in self.specs() if s.key and s.key.required and not self.state(s)["active"]]
+        out: dict = {"annotators": used, "hints": [h.model_dump() for h in hints]}
+        if notes:
+            out["warnings"] = notes
+        if not used and not (fast_only or slow_only):
+            out["note"] = "No text annotator is active." + (
+                f" {', '.join(inactive)} needs an API key: ask a person to run "
+                f"`description-to-ontology-plus-mcp keys set {inactive[0]}` in a terminal." if inactive else "")
+        return out
+
+
+    # ------------------------------------------------------------ background scans (slow annotators)
+    def start_scan(self, text: str) -> str:
+        import uuid
+
+        now = time.monotonic()
+        for sid, (t0, task) in list(self._scans.items()):  # forget scans older than an hour
+            if now - t0 > 3600:
+                task.cancel()
+                del self._scans[sid]
+        scan_id = uuid.uuid4().hex[:12]
+        self._scans[scan_id] = (now, asyncio.get_running_loop().create_task(self.annotate(text)))
+        return scan_id
+
+    async def scan_result(self, scan_id: str, wait_seconds: float = 0) -> dict:
+        entry = self._scans.get(scan_id)
+        if entry is None:
+            return {"error": f"no scan '{scan_id}' (scans are kept for an hour, in this server process)"}
+        t0, task = entry
+        if not task.done() and wait_seconds > 0:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait_seconds)
+            except asyncio.TimeoutError:
+                pass
+        if not task.done():
+            return {"scan_id": scan_id, "status": "running", "elapsed_seconds": round(time.monotonic() - t0),
+                    "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-2 minutes)"}
+        try:
+            return {"scan_id": scan_id, "status": "done", **task.result()}
+        except Exception as exc:
+            return {"scan_id": scan_id, "status": "failed", "error": str(exc)}
+
+    # ------------------------------------------------------------ literature connections
+    def literature(self) -> PubTatorLiterature | None:
+        a = self.adapter("pubtator")
+        return PubTatorLiterature(a) if a is not None else None
+
+
+def key_help(spec: SourceSpec) -> dict:
+    """What to tell a person so they can enable a source that needs a key. Never asks for the key itself."""
+    k = spec.key or KeySpec()
+    return {
+        "source": spec.id,
+        "how_to_get_a_key": k.how_to_get or spec.docs,
+        "store_it": f"description-to-ontology-plus-mcp keys set {spec.id}",
+        "or_set_env": k.env,
+        "important": "Run the command in a terminal; it asks for the key with hidden input and keeps it in the "
+                     "system credential store. Do not paste API keys into the chat.",
+    }

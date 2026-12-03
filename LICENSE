@@ -1,0 +1,66 @@
+description-to-ontology-plus-mcp
+Academic Research and Education Use Licence, version 1.0
+
+Copyright (c) 2026 the description-to-ontology-plus-mcp contributors. All rights reserved
+except as granted below.
+
+1. Definitions
+
+   "Software" means the source code, documentation, knowledge files (including the files in
+   knowledge/) and any other material in this repository.
+
+   "Academic Use" means use by an individual or by a non-profit academic or research
+   institution (a university, college, school, teaching hospital, or publicly funded or
+   non-profit research institute), for non-commercial research, teaching, coursework or
+   scholarly publication.
+
+   "Commercial Use" means any use that is not Academic Use, including: use by or on behalf of a
+   for-profit company; use to provide a paid product or service, or to support one; use in
+   contract research or consulting for a third party; and selling, licensing or renting the
+   Software or access to it.
+
+2. Grant
+
+   Subject to the conditions below, you may, free of charge, use, copy, modify and run the
+   Software, and share copies of it or of modified versions, for Academic Use only.
+
+3. Conditions
+
+   a. Keep this licence and the copyright notice with every copy and every substantial portion
+      of the Software, and state clearly in any modified version that you changed it.
+   b. Anyone you share the Software with receives it under this licence, and only for Academic
+      Use. You may not offer it under different terms.
+   c. When you publish work that used the Software, cite this repository, and cite the outside
+      sources you used as listed in the README ("Sources and citations").
+   d. The Software contacts third-party services and passes on their data (ontologies, gene,
+      disease, chemical, variant and literature records, and medical codes). This licence does
+      not grant any rights to that data. You must follow each source's own licence and terms of
+      use. Some, such as SNOMED CT, UMLS, ICD, MedDRA and DrugBank, need a separate licence for
+      some uses.
+
+4. Commercial Use
+
+   Commercial Use is not permitted under this licence. For Commercial Use, ask the copyright
+   holders for separate written permission (open an issue in the repository).
+
+5. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+   PURPOSE, ACCURACY AND NON-INFRINGEMENT. ITS OUTPUT IS MACHINE-GENERATED AND MAY BE WRONG. IT
+   IS NOT A MEDICAL DEVICE AND MUST NOT BE USED FOR DIAGNOSIS, TREATMENT OR ANY OTHER CLINICAL
+   DECISION.
+
+6. Limitation of liability
+
+   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+7. Termination
+
+   If you breach this licence, your rights under it end automatically. They are restored if you
+   correct the breach within 30 days of becoming aware of it.
+
+This licence is not an open-source licence as defined by the Open Source Initiative, because
+it restricts the field of use.

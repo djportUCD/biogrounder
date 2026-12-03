@@ -1,0 +1,328 @@
+"""Offline fixtures: a temp copy of knowledge/, a fake OLS + MyGene (respx), a fake Anthropic API."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import respx
+from httpx import Response
+
+REPO = Path(__file__).resolve().parents[1]
+
+# A miniature ontology service: enough terms for the tests, in OLS4's response shapes.
+TERMS = {
+    "MONDO:0010679": {
+        "label": "Duchenne muscular dystrophy",
+        "onto": "mondo",
+        "syn": ["DMD", "muscular dystrophy, Duchenne type"],
+        "desc": "A neuromuscular disease with rapidly progressive muscle weakness.",
+        "xrefs": ["DOID:11723", "MESH:D020388", "OMIM:310200", "Orphanet:98896", "ICD10CM:G71.01",
+                  "UMLS:C0013264", "SCTID:76670001", "NCIT:C75489"],
+    },
+    "MONDO:1010199": {
+        "label": "muscular dystrophy, Duchenne type, non-human animal",
+        "onto": "mondo",
+        "syn": [],
+        "desc": "Duchenne type in non-human animals.",
+        "xrefs": [],
+    },
+    "DOID:11723": {"label": "Duchenne muscular dystrophy", "onto": "doid", "syn": [], "desc": "A muscular dystrophy.", "xrefs": []},
+    "GO:0042383": {"label": "sarcolemma", "onto": "go", "syn": [], "desc": "The outer membrane of a muscle cell.", "xrefs": []},
+    "HP:0001324": {"label": "Muscle weakness", "onto": "hp", "syn": ["Muscular weakness"], "desc": "Reduced strength.", "xrefs": []},
+    "MP:0001261": {"label": "obese", "onto": "mp", "syn": ["obesity"], "desc": "Excess body fat.", "xrefs": []},
+    "HP:0001513": {"label": "Obesity", "onto": "hp", "syn": [], "desc": "Excess body fat.", "xrefs": []},
+}
+
+SEARCH = {
+    "duchenne muscular dystrophy": ["MONDO:0010679", "DOID:11723", "MONDO:1010199"],
+    "sarcolemma": ["GO:0042383"],
+    "muscle weakness": ["HP:0001324"],
+    "obesity": ["HP:0001513", "MP:0001261"],
+}
+
+
+def _doc(curie: str) -> dict:
+    t = TERMS[curie]
+    return {
+        "obo_id": curie,
+        "label": t["label"],
+        "ontology_name": t["onto"],
+        "synonym": t["syn"],
+        "description": [t["desc"]],
+        "short_form": curie.replace(":", "_"),
+        "type": "class",
+    }
+
+
+def _term_payload(curie: str) -> dict:
+    t = TERMS[curie]
+    return {
+        "_embedded": {
+            "terms": [
+                {
+                    "obo_id": curie,
+                    "label": t["label"],
+                    "ontology_name": t["onto"],
+                    "synonyms": t["syn"],
+                    "description": [t["desc"]],
+                    "annotation": {"database_cross_reference": t["xrefs"]},
+                    "obo_xref": [],
+                    "is_obsolete": False,
+                    "is_defining_ontology": True,
+                    "iri": f"http://purl.obolibrary.org/obo/{curie.replace(':', '_')}",
+                }
+            ]
+        }
+    }
+
+
+def ols_search(request):
+    q = request.url.params.get("q", "").lower()
+    allowed = set(request.url.params.get("ontology", "").split(","))
+    ids = [c for c in SEARCH.get(q, []) if TERMS[c]["onto"] in allowed]
+    return Response(200, json={"response": {"docs": [_doc(c) for c in ids], "numFound": len(ids)}})
+
+
+def ols_term(request):
+    curie = request.url.params.get("obo_id", "")
+    if curie not in TERMS:
+        return Response(200, json={"page": {"totalElements": 0}})
+    return Response(200, json=_term_payload(curie))
+
+
+def mygene(request):
+    q = request.url.params.get("q", "")
+    if "DMD" in q.upper() or "HGNC:2928" in q or "ENSG00000198947" in q:
+        hits = [{"_id": "1756", "entrezgene": "1756", "symbol": "DMD", "name": "dystrophin", "taxid": 9606, "HGNC": "2928"}]
+    else:
+        hits = []
+    return Response(200, json={"hits": hits})
+
+
+def mygene_by_id(request):
+    if request.url.path.endswith("/1756"):
+        return Response(200, json={"_id": "1756", "entrezgene": "1756", "symbol": "DMD", "name": "dystrophin", "taxid": 9606, "HGNC": "2928"})
+    return Response(404, json={"success": False})
+
+
+# ---------------------------------------------------------------- miniature outside services
+def mydisease(request):
+    q = request.url.params.get("q", "").lower()
+    dmd = {"_id": "MONDO:0010679", "mondo": {"mondo": "MONDO:0010679", "label": "Duchenne muscular dystrophy",
+                                              "xrefs": {"doid": ["DOID:11723"], "mesh": ["D020388"]}}}
+    hits = [dmd] if ("duchenne" in q or "d020388" in q or q.endswith("omim:310200")
+                     or q.endswith("icd10cm:g71")) else []  # G71.01 itself is not listed: the parent is
+    return Response(200, json={"hits": hits})
+
+
+def monarch(request):
+    q = request.url.params.get("q", "").lower()
+    items = []
+    if "duchenne" in q:
+        items = [{"id": "MONDO:0010679", "name": "Duchenne muscular dystrophy", "synonym": ["DMD"], "xref": ["DOID:11723"]}]
+    if "muscle weakness" in q:  # a zebrafish phenotype: not an ontology the phenotype kind allows
+        items = [{"id": "ZP:0001511", "name": "muscle decreased strength, abnormal", "synonym": ["muscle weakness"]}]
+    return Response(200, json={"items": items})
+
+
+def mychem(request):
+    if "60-18-4" in request.url.params.get("q", ""):
+        return Response(200, json={"hits": [{"chebi": [{"id": "CHEBI:17895", "name": "L-tyrosine"},
+                                                       {"id": "CHEBI:58315", "name": "L-tyrosine zwitterion"}],
+                                             "pubchem": {"cid": 6057}}]})
+    return Response(200, json={"hits": []})
+
+
+def reactome_search(request):
+    q = request.url.params.get("query", "").lower()
+    entries = []
+    if "thyroid" in q:
+        entries = [{"stId": "R-HSA-209968", "name": "<span class=\"highlighting\">Thyroxine</span> biosynthesis",
+                    "summation": "Thyroid hormones are made by iodination of tyrosines."}]
+    return Response(200, json={"results": [{"entries": entries}]})
+
+
+def reactome_get(request):
+    if request.url.path.endswith("/R-HSA-209968"):
+        return Response(200, json={"stId": "R-HSA-209968", "displayName": "Thyroxine biosynthesis", "name": ["Thyroxine biosynthesis"]})
+    return Response(404, json={"code": 404})
+
+
+def eutils(request):
+    if request.url.path.endswith("esearch.fcgi"):
+        ids = ["9913"] if request.url.params.get("term", "").lower() == "bovine" else []
+        return Response(200, json={"esearchresult": {"idlist": ids}})
+    ids = request.url.params.get("id", "").split(",")
+    taxa = "".join(
+        "<Taxon><TaxId>9913</TaxId><ScientificName>Bos taurus</ScientificName><OtherNames>"
+        "<GenbankCommonName>domestic cattle</GenbankCommonName><CommonName>bovine</CommonName></OtherNames>"
+        "<Rank>species</Rank><LineageEx><Taxon><TaxId>9903</TaxId><ScientificName>Bos</ScientificName></Taxon></LineageEx></Taxon>"
+        for i in ids if i == "9913"
+    )
+    return Response(200, text=f"<?xml version='1.0'?><TaxaSet>{taxa}</TaxaSet>")
+
+
+def pubtator(request):
+    q, concept = request.url.params.get("query", "").lower(), request.url.params.get("concept")
+    if concept == "DISEASE" and "duchenne" in q:
+        return Response(200, json=[{"_id": "@DISEASE_Muscular_Dystrophy_Duchenne", "db": "ncbi_mesh", "db_id": "D020388",
+                                    "name": "Muscular Dystrophy, Duchenne"}])
+    if concept == "GENE" and q == "dmd":
+        return Response(200, json=[{"_id": "@GENE_DMD", "db": "ncbi_gene", "db_id": "1756", "name": "DMD"}])
+    return Response(200, json=[])
+
+
+class PubTatorText:
+    """Queued like the real service: the first retrieve says 'not ready' (404)."""
+
+    def __init__(self):
+        self.polls = 0
+        self.texts: list[str] = []
+
+    def request(self, request):
+        from urllib.parse import parse_qs
+
+        self.texts.append(parse_qs(request.content.decode())["text"][0])
+        return Response(200, json={"id": "SESSION1"})
+
+    def retrieve(self, request):
+        self.polls += 1
+        if self.polls == 1:
+            return Response(404, text="[Warning] : The Result is not ready")
+        if self.polls == 2:  # the live service has also said "not ready" with a 400 HTML page
+            return Response(400, text="<!DOCTYPE html><html></html>")
+        tab, nl = chr(9), chr(10)
+        lines = ["00000|t|x", "00000|a|-NoAbstract-",
+                 tab.join(["00000", "0", "3", "DMD", "Gene", "1756"]),
+                 tab.join(["00000", "10", "37", "Duchenne muscular dystrophy", "Disease", "MESH:D020388"]),
+                 tab.join(["00000", "45", "56", "rs123456789", "SNP", "rs123456789"])]
+        return Response(200, text=nl.join(lines) + nl)
+
+
+def myvariant(request):
+    q = request.url.params.get("q", "")
+    if "rs113993960" in q:
+        return Response(200, json={"hits": [{"_id": "chr7:g.117199646_117199648del", "dbsnp": {"rsid": "rs113993960", "gene": [{"symbol": "CFTR"}]},
+                                             "clinvar": {"rcv": [{"conditions": {"name": "Cystic fibrosis"}, "clinical_significance": "Pathogenic"}]}}]})
+    return Response(200, json={"hits": []})
+
+
+def pubtator_relations(request):
+    e1, e2 = request.url.params.get("e1"), request.url.params.get("e2")
+    if {e1, e2} == {"@GENE_DMD", "@DISEASE_Muscular_Dystrophy_Duchenne"}:
+        return Response(200, json=[{"type": "cause", "source": "@GENE_DMD", "target": "@DISEASE_Muscular_Dystrophy_Duchenne", "publications": 812}])
+    return Response(200, json=[])
+
+
+def pubtator_search(request):
+    return Response(200, json={"count": 812, "results": [{"pmid": 1, "title": "Dystrophin and DMD", "journal": "J", "date": "1990-01-01"}]})
+
+
+class BioPortal:
+    """Records the Authorization header so tests can check the key is sent (and only there)."""
+
+    def __init__(self):
+        self.auth: list[str] = []
+
+    def annotator(self, request):
+        self.auth.append(request.headers.get("Authorization", ""))
+        return Response(200, json=[{
+            "annotatedClass": {"@id": "http://purl.obolibrary.org/obo/MONDO_0010679", "prefLabel": "Duchenne muscular dystrophy"},
+            "annotations": [{"from": 10, "to": 35, "text": "DUCHENNE MUSCULAR DYSTROPHY"}],
+        }])
+
+    def search(self, request):
+        self.auth.append(request.headers.get("Authorization", ""))
+        return Response(200, json={"collection": []})
+
+
+@pytest.fixture(autouse=True)
+def isolated_keys(tmp_path, monkeypatch):
+    """Never read or write the real credential store or key env vars during tests."""
+    from description_to_ontology_plus_mcp import credentials
+
+    monkeypatch.setattr(credentials, "KEY_FILE", tmp_path / "keys.json")
+    monkeypatch.setattr(credentials, "_keyring", lambda: None)
+    for var in ("BIOPORTAL_API_KEY", "NCBI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    return tmp_path / "keys.json"
+
+
+@pytest.fixture
+def knowledge_dir(tmp_path, monkeypatch) -> Path:
+    dest = tmp_path / "knowledge"
+    shutil.copytree(REPO / "knowledge", dest, ignore=shutil.ignore_patterns("runs"))
+    src = (dest / "sources.yaml").read_text(encoding="utf-8")  # don't wait seconds between fake polls
+    (dest / "sources.yaml").write_text(src.replace("poll_seconds: 5", "poll_seconds: 0.01"), encoding="utf-8")
+    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR", str(dest))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", "client")
+    return dest
+
+
+@pytest.fixture
+def fake_services():
+    with respx.mock(assert_all_called=False) as router:
+        router.get(url__regex=r"https://www\.ebi\.ac\.uk/ols4/api/search.*").mock(side_effect=ols_search)
+        router.get(url__regex=r"https://www\.ebi\.ac\.uk/ols4/api/(ontologies/[a-z]+/)?terms.*").mock(side_effect=ols_term)
+        router.get(url__regex=r"https://mygene\.info/v3/query.*").mock(side_effect=mygene)
+        router.get(url__regex=r"https://mygene\.info/v3/gene/.*").mock(side_effect=mygene_by_id)
+        router.get(url__regex=r"https://mydisease\.info/v1/query.*").mock(side_effect=mydisease)
+        router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/search.*").mock(side_effect=monarch)
+        router.get(url__regex=r"https://mychem\.info/v1/query.*").mock(side_effect=mychem)
+        router.get(url__regex=r"https://reactome\.org/ContentService/search/query.*").mock(side_effect=reactome_search)
+        router.get(url__regex=r"https://reactome\.org/ContentService/data/query/.*").mock(side_effect=reactome_get)
+        router.get(url__regex=r"https://eutils\.ncbi\.nlm\.nih\.gov/entrez/eutils/.*").mock(side_effect=eutils)
+        router.get(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/research/pubtator3-api/entity/autocomplete/.*").mock(side_effect=pubtator)
+        router.get(url__regex=r"https://myvariant\.info/v1/query.*").mock(side_effect=myvariant)
+        router.get(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/research/pubtator3-api/relations.*").mock(side_effect=pubtator_relations)
+        router.get(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/research/pubtator3-api/search/.*").mock(side_effect=pubtator_search)
+        pt = PubTatorText()
+        router.post(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/CBBresearch/Lu/Demo/RESTful/request\.cgi").mock(side_effect=pt.request)
+        router.post(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/CBBresearch/Lu/Demo/RESTful/retrieve\.cgi").mock(side_effect=pt.retrieve)
+        router.pubtator_text = pt
+        bp = BioPortal()
+        router.post(url__regex=r"https://data\.bioontology\.org/annotator.*").mock(side_effect=bp.annotator)
+        router.get(url__regex=r"https://data\.bioontology\.org/search.*").mock(side_effect=bp.search)
+        router.bioportal = bp
+        yield router
+
+
+class FakeAnthropic:
+    """Answers Messages API calls with queued JSON payloads, and records the request bodies."""
+
+    def __init__(self, answers: list[dict]):
+        self.answers = list(answers)
+        self.requests: list[dict] = []
+
+    def handler(self, request):
+        import httpx2
+
+        self.requests.append(json.loads(request.content))
+        payload = self.answers.pop(0)
+        return httpx2.Response(
+            200,
+            json={
+                "id": f"msg_{len(self.requests)}",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": json.dumps(payload)}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+            },
+        )
+
+    def client(self):
+        import anthropic
+        import httpx2
+
+        return anthropic.AsyncAnthropic(
+            api_key="test-key",
+            http_client=anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(self.handler)),
+        )

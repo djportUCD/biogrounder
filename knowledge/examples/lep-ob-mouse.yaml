@@ -1,0 +1,29 @@
+id: lep-ob-mouse
+title: Lep ob/ob mouse model of monogenic obesity
+text: >-
+  Lep ob/ob mice carry a nonsense mutation in the leptin gene and make no functional leptin, the
+  adipocyte hormone that signals energy stores to the hypothalamus. Without this satiety signal the
+  mice overeat from weaning, become severely obese, and develop hyperglycemia and insulin resistance,
+  making them a model of congenital leptin deficiency and type 2 diabetes-like metabolic disease.
+summary: A mouse strain lacking leptin that models monogenic obesity and insulin resistance.
+function: Leptin is a hormone that reports fat stores to the brain and suppresses appetite.
+mechanism: >-
+  Adipocytes secrete leptin in proportion to fat mass; it acts on hypothalamic neurons to reduce food
+  intake. A nonsense mutation abolishes the protein, so the brain senses starvation regardless of fat mass.
+why: >-
+  Matches food intake to energy stores; without it the animal overeats continuously, causing obesity
+  and secondary metabolic disease.
+annotations:
+- {mention: leptin gene, curie: NCBIGene:16846, label: 'Lep (mouse): leptin', kind: gene}
+- {mention: adipocyte hormone, curie: GO:0005179, label: hormone activity, kind: molecular_function}
+- {mention: satiety signal, curie: GO:0032099, label: negative regulation of appetite, kind: biological_process}
+- {mention: hypothalamus, curie: UBERON:0001898, label: hypothalamus, kind: anatomy}
+- {mention: overeat, curie: MP:0001433, label: polyphagia, kind: phenotype}
+- {mention: severely obese, curie: MP:0001261, label: obese, kind: phenotype}
+- {mention: hyperglycemia, curie: MP:0001559, label: hyperglycemia, kind: phenotype}
+- {mention: insulin resistance, curie: MP:0005331, label: insulin resistance, kind: phenotype}
+- {mention: congenital leptin deficiency, curie: MONDO:0013991, label: obesity due to congenital leptin deficiency, kind: disease}
+notes: >-
+  Mouse model: phenotypes go to MP, not HP, and the gene is the mouse ortholog. The human disease the
+  model represents is still grounded in MONDO.
+tags: [mouse, model-organism, metabolism, mmrrc]

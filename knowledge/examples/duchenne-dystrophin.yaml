@@ -1,0 +1,29 @@
+# A worked example. Edit any field. `annotations` lists the key terms a good answer should
+# contain (not necessarily every possible term). IDs were checked against OLS.
+id: duchenne-dystrophin
+title: Dystrophin loss in Duchenne muscular dystrophy
+text: >-
+  Dystrophin (DMD) is a large cytoskeletal protein that links the actin cytoskeleton of muscle fibers
+  to the extracellular matrix through the dystrophin-associated glycoprotein complex at the
+  sarcolemma. This link stabilizes the membrane during contraction. Loss-of-function mutations in DMD
+  leave the sarcolemma fragile, so fibers tear, degenerate and are replaced by fat and fibrous tissue,
+  producing progressive muscle weakness in boys with Duchenne muscular dystrophy.
+summary: Dystrophin is a structural muscle protein whose loss causes Duchenne muscular dystrophy.
+function: Mechanically anchors the muscle-fiber cytoskeleton to the extracellular matrix.
+mechanism: >-
+  Binds actin inside the fiber and the dystrophin-associated glycoprotein complex in the sarcolemma,
+  which in turn binds the extracellular matrix, forming a load-bearing bridge across the membrane.
+why: >-
+  Spreads the force of contraction so the sarcolemma does not tear; without it fibers are damaged
+  with every contraction and progressively lost.
+annotations:
+- {mention: Duchenne muscular dystrophy, curie: MONDO:0010679, label: Duchenne muscular dystrophy, kind: disease}
+- {mention: DMD, curie: NCBIGene:1756, label: 'DMD (human): dystrophin', kind: gene}
+- {mention: sarcolemma, curie: GO:0042383, label: sarcolemma, kind: cellular_component}
+- {mention: dystrophin-associated glycoprotein complex, curie: GO:0016010, label: dystrophin-associated glycoprotein complex, kind: cellular_component}
+- {mention: links the actin cytoskeleton, curie: GO:0003779, label: actin binding, kind: molecular_function}
+- {mention: progressive muscle weakness, curie: HP:0001324, label: Muscle weakness, kind: phenotype}
+notes: >-
+  'links the actin cytoskeleton' is grounded as an implied molecular function (actin binding).
+  The disease is a human disease, so MONDO is preferred; DOID:11723 is added automatically as an equivalent.
+tags: [human, muscle, structural-protein]

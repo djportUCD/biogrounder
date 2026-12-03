@@ -1,0 +1,172 @@
+"""Client for EBI's Ontology Lookup Service (OLS4): the live source of ontology terms.
+
+No terms are stored in this project. Every label, synonym, definition and cross-reference
+comes from OLS at query time, so the service tracks MONDO / DO / GO / HPO releases on its own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import httpx
+
+from .models import Candidate
+
+_SEARCH_FIELDS = "iri,label,obo_id,ontology_name,ontology_prefix,description,synonym,type,is_obsolete"
+
+
+def curie_prefix(curie: str) -> str:
+    return curie.split(":", 1)[0] if ":" in curie else ""
+
+
+def ontology_for_curie(curie: str) -> str:
+    """MONDO:0005015 -> 'mondo'. OLS ontology ids are the lower-cased OBO prefix."""
+    return curie_prefix(curie).lower()
+
+
+class TermDetail(Candidate):
+    obsolete: bool = False
+    replaced_by: str | None = None
+    iri: str = ""
+
+
+class OLSClient:
+    def __init__(self, base_url: str = "https://www.ebi.ac.uk/ols4", timeout: float = 30.0):
+        self.base = base_url.rstrip("/")
+        self._client = httpx.AsyncClient(timeout=timeout, headers={"Accept": "application/json"})
+        self._cache: dict[tuple, Any] = {}
+        self._sem = asyncio.Semaphore(4)  # be polite to a free public service
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _get(self, path: str, params: dict[str, Any]) -> Any:
+        key = (path, tuple(sorted(params.items())))
+        if key in self._cache:
+            return self._cache[key]
+        async with self._sem:
+            for attempt in range(3):
+                try:
+                    r = await self._client.get(f"{self.base}{path}", params=params)
+                    if r.status_code == 404:
+                        data = None
+                        break
+                    r.raise_for_status()
+                    data = r.json()
+                    break
+                except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                    status = getattr(getattr(exc, "response", None), "status_code", 0)
+                    if attempt == 2 or (400 <= status < 500 and status != 429):
+                        raise
+                    await asyncio.sleep(1.5 * (attempt + 1))
+        if len(self._cache) > 5000:
+            self._cache.clear()
+        self._cache[key] = data
+        return data
+
+    @staticmethod
+    def _doc_to_candidate(doc: dict) -> Candidate | None:
+        curie = doc.get("obo_id") or ""
+        if not curie:
+            short = doc.get("short_form", "")
+            curie = short.replace("_", ":", 1) if "_" in short else ""
+        if not curie:
+            return None
+        desc = doc.get("description") or []
+        if isinstance(desc, str):
+            desc = [desc]
+        # DO prefixes some definitions with provenance notes like "OMIM mapping confirmed by DO."
+        desc = [d for d in desc if "mapping confirmed" not in d] or desc
+        return Candidate(
+            curie=curie,
+            label=doc.get("label") or "",
+            ontology=doc.get("ontology_name") or ontology_for_curie(curie),
+            definition=(desc[0] if desc else "")[:600],
+            synonyms=list(dict.fromkeys(doc.get("synonym") or []))[:12],
+        )
+
+    async def search(self, query: str, ontologies: list[str], rows: int = 10) -> list[Candidate]:
+        """Search labels and synonyms first; fall back to all fields if that finds nothing."""
+        if not query.strip() or not ontologies:
+            return []
+        base = {
+            "q": query,
+            "ontology": ",".join(ontologies),
+            "rows": rows,
+            "type": "class",
+            "local": "true",
+            "obsoletes": "false",
+            "fieldList": _SEARCH_FIELDS,
+        }
+        data = await self._get("/api/search", {**base, "queryFields": "label,synonym"})
+        docs = (data or {}).get("response", {}).get("docs", [])
+        if not docs:
+            data = await self._get("/api/search", base)
+            docs = (data or {}).get("response", {}).get("docs", [])
+        out: list[Candidate] = []
+        seen: set[str] = set()
+        for rank, doc in enumerate(docs):
+            cand = self._doc_to_candidate(doc)
+            if cand and cand.curie not in seen:
+                seen.add(cand.curie)
+                cand.score = 1.0 / (1 + rank)
+                out.append(cand)
+        return out
+
+    async def get_term(self, curie: str) -> TermDetail | None:
+        """Look up one term by CURIE in its defining ontology, with cross-references."""
+        onto = ontology_for_curie(curie)
+        if not onto:
+            return None
+        data = await self._get(f"/api/ontologies/{onto}/terms", {"obo_id": curie})
+        terms = (data or {}).get("_embedded", {}).get("terms", [])
+        if not terms:
+            # Some ontologies' OLS ids differ from their prefix; try the global endpoint.
+            data = await self._get("/api/terms", {"obo_id": curie})
+            terms = (data or {}).get("_embedded", {}).get("terms", [])
+        if not terms:
+            return None
+        term = next((t for t in terms if t.get("is_defining_ontology")), terms[0])
+        ann = term.get("annotation") or {}
+        xrefs = list(ann.get("database_cross_reference") or [])
+        for x in term.get("obo_xref") or []:
+            if x.get("database") and x.get("id"):
+                cx = f"{x['database']}:{x['id']}" if not str(x["id"]).startswith(x["database"]) else str(x["id"])
+                if cx not in xrefs:
+                    xrefs.append(cx)
+        desc = term.get("description") or []
+        replaced = term.get("term_replaced_by")
+        return TermDetail(
+            curie=term.get("obo_id") or curie,
+            label=term.get("label") or "",
+            ontology=term.get("ontology_name") or onto,
+            definition=(desc[0] if desc else "")[:800],
+            synonyms=list(dict.fromkeys(term.get("synonyms") or []))[:20],
+            xrefs=xrefs,
+            obsolete=bool(term.get("is_obsolete")),
+            replaced_by=replaced if isinstance(replaced, str) else None,
+            iri=term.get("iri") or "",
+        )
+
+    async def crosswalk(self, curie: str, target_prefix: str) -> list[str]:
+        """Equivalent IDs in another ontology, e.g. MONDO:0010679 -> ['DOID:11723'].
+
+        Direct: read the term's own cross-references. Reverse (e.g. DOID -> MONDO, where DO does
+        not cross-reference MONDO): search the target ontology by label and keep only hits whose
+        own cross-references point back at the source ID.
+        """
+        target = target_prefix.upper().rstrip(":")
+        term = await self.get_term(curie)
+        if term is None:
+            return []
+        direct = [x for x in term.xrefs if curie_prefix(x).upper() == target]
+        if direct:
+            return direct
+        hits = await self.search(term.label, [target.lower()], rows=5)
+        verified: list[str] = []
+        for hit in hits:
+            other = await self.get_term(hit.curie)
+            if other and curie in other.xrefs:
+                verified.append(other.curie)
+        return verified

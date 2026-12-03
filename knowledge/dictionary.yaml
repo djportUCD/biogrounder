@@ -1,0 +1,7 @@
+# The learning dictionary: phrase -> ontology ID, grown by using the MCP.
+#   confirmed = a person said so (strong prior)
+#   learned   = picked up automatically from confident analyses or added by an AI
+#               (weak prior that grows with `count`, until a person confirms or rejects it)
+#   rejected  = a person said this phrase does NOT mean this ID
+# Edit, confirm, reject or delete entries freely. Terms themselves always come live from OLS.
+entries: []

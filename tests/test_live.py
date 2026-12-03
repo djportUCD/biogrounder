@@ -1,0 +1,103 @@
+"""Hits the real EBI OLS and MyGene.info services. Run with: pytest -m live"""
+
+import asyncio
+
+import pytest
+
+from description_to_ontology_plus_mcp.genes import GeneClient
+from description_to_ontology_plus_mcp.ols import OLSClient
+
+pytestmark = pytest.mark.live
+
+
+def test_live_ols_and_crosswalk():
+    async def go():
+        ols = OLSClient()
+        hits = await ols.search("Duchenne muscular dystrophy", ["mondo"])
+        assert hits[0].curie == "MONDO:0010679"
+        assert "DOID:11723" in await ols.crosswalk("MONDO:0010679", "DOID")
+        await ols.aclose()
+
+    asyncio.run(go())
+
+
+def test_live_seed_example_ids_exist():
+    """Every ID in the bundled examples must still exist and not be obsolete."""
+    from pathlib import Path
+
+    from description_to_ontology_plus_mcp.knowledge import KnowledgeStore
+
+    store = KnowledgeStore(Path(__file__).resolve().parents[1] / "knowledge")
+
+    async def go():
+        ols, genes = OLSClient(), GeneClient()
+        bad = []
+        for ex in store.list_examples():
+            for a in ex.annotations:
+                if a.curie.startswith("NCBIGene:"):
+                    continue
+                t = await ols.get_term(a.curie)
+                if t is None or t.obsolete:
+                    bad.append(f"{ex.id}: {a.curie}")
+        await ols.aclose()
+        await genes.aclose()
+        return bad
+
+    assert asyncio.run(go()) == []
+
+
+def test_live_outside_sources_answer_as_expected():
+    """Each outside helper still answers in the shape its adapter expects (catches API changes)."""
+    from pathlib import Path
+
+    from description_to_ontology_plus_mcp.config import Settings
+    from description_to_ontology_plus_mcp.pipeline import Engine
+
+    s = Settings()
+    s.knowledge_dir = Path(__file__).resolve().parents[1] / "knowledge"
+
+    async def go():
+        e = Engine(s)
+        checks = {
+            ("mydisease", "Duchenne muscular dystrophy", "disease"): "MONDO:0010679",
+            ("monarch", "Duchenne muscular dystrophy", "disease"): "MONDO:0010679",
+            ("mychem", "L-tyrosine", "chemical"): "CHEBI:17895",
+            ("ncbi_taxonomy", "bovine", "organism"): "NCBITaxon:9913",
+            ("pubtator", "Nrf2", "gene"): "NCBIGene:4780",
+        }
+        bad = []
+        for (src, q, kind), want in checks.items():
+            res = await e.ask_source(src, q, kind)
+            got = [c["curie"] for c in res.get("candidates", [])]
+            if want not in got[:3]:
+                bad.append(f"{src} '{q}': wanted {want}, got {got[:3]} {res.get('error', '')}")
+        r = await e.ask_source("reactome", "KEAP1 NFE2L2 pathway", "pathway")
+        if not any(c["curie"].startswith("Reactome:R-HSA-") for c in r.get("candidates", [])):
+            bad.append(f"reactome: {r}")
+        elif (await e.resolve(r["candidates"][0]["curie"])) is None:
+            bad.append("reactome: could not verify its own ID")
+        await e.aclose()
+        return bad
+
+    assert asyncio.run(go()) == []
+
+
+def test_live_identifiers_and_literature_connections():
+    """Real IDs written in a text resolve; PubTator3 connects a skin sensitiser, NRF2 and the disease."""
+    from description_to_ontology_plus_mcp.config import Settings
+    from description_to_ontology_plus_mcp.pipeline import Engine
+
+    async def go():
+        e = Engine(Settings())
+        ids = {i["id"]: (i.get("refers_to") or {}).get("curie") for i in (await e.identify(
+            "Cystic fibrosis (OMIM 219700; ICD-10 E84.0) from CFTR (HGNC:1884); tyrosine CAS 60-18-4."))["identifiers"]}
+        lit = await e.literature_for_ids(["NCBIGene:4780", "MONDO:0006525", "CHEBI:16731"])
+        await e.aclose()
+        return ids, lit
+
+    ids, lit = asyncio.run(go())
+    assert ids["OMIM:219700"] == "MONDO:0009061" and ids["ICD10CM:E84.0"] == "MONDO:0009061"
+    assert ids["HGNC:1884"] == "NCBIGene:1080" and ids["CAS:60-18-4"] == "CHEBI:17895"
+    assert not lit["not_mapped"]
+    pairs = {(c["subject_id"], c["relation"], c["object_id"]) for c in lit["connections"]}
+    assert ("CHEBI:16731", "cause", "MONDO:0006525") in pairs

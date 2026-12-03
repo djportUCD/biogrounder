@@ -1,0 +1,27 @@
+id: cftr-f508del
+title: CFTR F508del and cystic fibrosis
+text: >-
+  CFTR is an ATP-gated anion channel in the apical membrane of epithelial cells that conducts chloride
+  and bicarbonate. The common F508del variant misfolds and is degraded by ER-associated degradation
+  before reaching the membrane, so airway surface liquid becomes dehydrated, mucus thickens, and
+  recurrent bacterial lung infections follow, as seen in cystic fibrosis.
+summary: CFTR is an epithelial anion channel; the F508del variant causes cystic fibrosis.
+function: Moves chloride and bicarbonate out of epithelial cells to keep secretions hydrated.
+mechanism: >-
+  ATP binding opens the channel in the apical membrane. F508del misfolds, is caught by ER quality
+  control and degraded, so little channel reaches the cell surface.
+why: >-
+  Ion flow drives water onto the airway surface; without it mucus is thick and cannot be cleared,
+  so bacteria persist and cause chronic infection.
+annotations:
+- {mention: cystic fibrosis, curie: MONDO:0009061, label: cystic fibrosis, kind: disease}
+- {mention: CFTR, curie: NCBIGene:1080, label: 'CFTR (human): CF transmembrane conductance regulator', kind: gene}
+- {mention: ATP-gated anion channel ... conducts chloride, curie: GO:0005260, label: intracellularly ATP-gated chloride channel activity, kind: molecular_function}
+- {mention: bicarbonate, curie: GO:0015701, label: bicarbonate transport, kind: biological_process}
+- {mention: apical membrane, curie: GO:0016324, label: apical plasma membrane, kind: cellular_component}
+- {mention: ER-associated degradation, curie: GO:0036503, label: ERAD pathway, kind: biological_process}
+- {mention: recurrent bacterial lung infections, curie: HP:0002205, label: Recurrent respiratory infections, kind: phenotype}
+notes: >-
+  Prefer the most specific GO function the text supports: it says ATP-gated, so the ATP-gated chloride
+  channel term beats the generic 'chloride channel activity'.
+tags: [human, ion-channel, variant]

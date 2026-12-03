@@ -1,0 +1,246 @@
+"""Data shapes shared by the pipeline, the MCP server and the REST API."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+# Entity kinds are a small, fixed vocabulary of *categories*; which ontologies each kind is
+# searched in lives in knowledge/config.yaml so it can be edited without touching code.
+EntityKind = Literal[
+    "disease",
+    "phenotype",
+    "biological_process",
+    "molecular_function",
+    "cellular_component",
+    "pathway",
+    "anatomy",
+    "cell_type",
+    "chemical",
+    "gene",
+    "organism",
+    "assay",
+    "other",
+]
+
+MatchType = Literal["exact", "broader", "narrower", "related", "none"]
+
+
+# ---------------------------------------------------------------- LLM step 1: reading
+class Mention(BaseModel):
+    """A concept found in the text, or implied by it."""
+
+    text: str = Field(description="The words as they appear in the text (or a short phrase for an implied concept).")
+    kind: EntityKind
+    query: str = Field(description="Best search string for an ontology lookup: expanded, no abbreviations.")
+    alt_queries: list[str] = Field(default_factory=list, description="Up to 3 synonyms or rephrasings to also search.")
+    evidence: str = Field(default="", description="Short quote from the text that supports this concept.")
+    implied: bool = Field(default=False, description="True if the concept is inferred rather than named in the text.")
+
+
+class Relation(BaseModel):
+    """A connection point: subject -predicate-> object."""
+
+    subject: str
+    predicate: str
+    object: str
+    evidence: str = ""
+
+
+class Reading(BaseModel):
+    """What the brain understood from the text before looking anything up."""
+
+    summary: str = Field(description="One or two sentences: what this is.")
+    function: str = Field(description="What it does (the biological function or role).")
+    mechanism: str = Field(description="How it does it (molecular / cellular mechanism).")
+    why: str = Field(description="Why it does it, or why it matters (biological purpose, consequence of loss).")
+    mentions: list[Mention]
+    relations: list[Relation] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------- grounding
+class Candidate(BaseModel):
+    curie: str
+    label: str
+    ontology: str
+    definition: str = ""
+    synonyms: list[str] = Field(default_factory=list)
+    xrefs: list[str] = Field(default_factory=list)
+    score: float = 0.0
+    prior: Literal["confirmed", "learned", "rejected"] | None = None
+    prior_note: str = ""
+    source: str = "ols"
+
+
+class Grounding(BaseModel):
+    mention: Mention
+    candidates: list[Candidate]
+    warnings: list[str] = Field(default_factory=list, description="Lookups that failed; empty means the search was complete.")
+    helper_notes: list[str] = Field(
+        default_factory=list, description="Outside helpers that could not answer (does not flag the run: the core search still ran)."
+    )
+
+
+class Hint(BaseModel):
+    """A term an outside text annotator found in the text: a cross-check on the reading step."""
+
+    text: str
+    curie: str
+    label: str = ""
+    source: str = ""
+    start: int | None = None
+    end: int | None = None
+
+
+# ---------------------------------------------------------------- LLM step 2: choosing
+class Decision(BaseModel):
+    mention_index: int = Field(description="Index into the numbered mention list.")
+    curie: str | None = Field(description="Chosen candidate CURIE, copied exactly from that mention's candidate list; null if none fits.")
+    match_type: MatchType
+    confidence: float = Field(description="0.0 to 1.0")
+    rationale: str
+
+
+class Adjudication(BaseModel):
+    decisions: list[Decision]
+    notes: str = ""
+
+
+# ---------------------------------------------------------------- results
+class Annotation(BaseModel):
+    mention: str
+    kind: EntityKind
+    implied: bool = False
+    curie: str | None = None
+    label: str | None = None
+    ontology: str | None = None
+    match_type: MatchType = "none"
+    confidence: float = 0.0
+    rationale: str = ""
+    evidence: str = ""
+    xrefs: list[str] = Field(default_factory=list, description="Equivalent IDs in other ontologies (e.g. MONDO -> DOID).")
+    codes: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Medical codes and other identifiers for this term, by system (OMIM, ICD-10-CM, MeSH, UMLS, SNOMED CT, ...).",
+    )
+    alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
+    sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
+
+
+class AnalysisResult(BaseModel):
+    run_id: str
+    created: str
+    text: str
+    summary: str = ""
+    function: str = ""
+    mechanism: str = ""
+    why: str = ""
+    relations: list[Relation] = Field(default_factory=list)
+    annotations: list[Annotation] = Field(default_factory=list)
+    status: Literal["needs_review", "auto", "reviewed"] = "auto"
+    review_reasons: list[str] = Field(default_factory=list)
+    brain: str = ""
+    examples_used: list[str] = Field(default_factory=list)
+    learned: list[str] = Field(default_factory=list, description="Dictionary entries added or reinforced by this run.")
+    identifiers_in_text: list[dict] = Field(
+        default_factory=list, description="IDs and codes already written in the text (OMIM, rsID, ICD, CAS, ...), and what each refers to."
+    )
+    outside_annotations: list[dict] = Field(
+        default_factory=list, description="Terms outside text annotators (BioPortal, PubTator) found in the text."
+    )
+    possibly_missed: list[dict] = Field(
+        default_factory=list, description="Outside annotations whose IDs are not among the chosen terms: worth a look."
+    )
+    literature_connections: list[dict] = Field(
+        default_factory=list, description="How the grounded genes/diseases/chemicals are connected in PubMed (PubTator3), with paper counts."
+    )
+
+    def references(self) -> dict[str, list[dict]]:
+        """The answer to 'what does this description refer to?', grouped by category."""
+        groups = {
+            "diseases": {"disease"}, "phenotypes": {"phenotype"}, "genes": {"gene"},
+            "functions and processes": {"molecular_function", "biological_process"}, "pathways": {"pathway"},
+            "cell locations": {"cellular_component"}, "tissues and anatomy": {"anatomy"}, "cell types": {"cell_type"},
+            "chemicals": {"chemical"}, "organisms": {"organism"}, "assays and methods": {"assay"}, "other": {"other"},
+        }
+        out: dict[str, list[dict]] = {}
+        for a in self.annotations:
+            if not a.curie:
+                continue
+            cat = next((g for g, kinds in groups.items() if a.kind in kinds), "other")
+            out.setdefault(cat, []).append({
+                "mention": a.mention, "id": a.curie, "label": a.label, "implied": a.implied,
+                "equivalents": a.xrefs, "codes": a.codes, "confidence": a.confidence,
+            })
+        if self.identifiers_in_text:
+            out["identifiers written in the text"] = [
+                {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")} for i in self.identifiers_in_text
+            ]
+        return out
+
+
+# ---------------------------------------------------------------- learning store
+class ExpectedAnnotation(BaseModel):
+    mention: str
+    curie: str
+    label: str = ""
+    kind: EntityKind | None = None
+
+
+class Example(BaseModel):
+    """A worked example: an input and what a good answer looks like. Stored as editable YAML."""
+
+    id: str
+    title: str
+    text: str
+    summary: str = ""
+    function: str = ""
+    mechanism: str = ""
+    why: str = ""
+    annotations: list[ExpectedAnnotation] = Field(default_factory=list)
+    notes: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class Guideline(BaseModel):
+    """A plain-language curation rule, e.g. 'prefer the most specific MONDO subtype the text supports'."""
+
+    id: str
+    text: str
+    kinds: list[str] = Field(default_factory=list, description="Entity kinds it applies to; empty = all.")
+
+
+DictionaryStatus = Literal["confirmed", "learned", "rejected"]
+DictionarySource = Literal["curator", "usage", "ai"]
+
+
+class DictionaryEntry(BaseModel):
+    """One line of the learning dictionary: 'this phrase means (or does not mean) this ID'.
+
+    status   confirmed - a person said so; strong prior
+             learned   - picked up automatically while the MCP was being used; weak prior that
+                         grows each time it recurs, until a person confirms or rejects it
+             rejected  - a person said this phrase does NOT mean this ID; penalty
+    source   curator (a person), usage (a confident analysis), ai (an AI added it with learn_term)
+
+    Entries steer ranking and are shown to the brain as precedent; they never bypass the text.
+    """
+
+    phrase: str
+    curie: str
+    status: DictionaryStatus
+    source: DictionarySource = "curator"
+    kind: str | None = None
+    label: str = ""
+    note: str = ""
+    count: int = 1
+    updated: str = ""
+
+
+class Correction(BaseModel):
+    mention: str = Field(description="The mention text the correction is about.")
+    correct_curie: str | None = Field(default=None, description="The right ID, if known.")
+    wrong_curie: str | None = Field(default=None, description="The ID that was wrong, if any.")
+    kind: EntityKind | None = None
+    note: str = ""

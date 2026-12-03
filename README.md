@@ -315,7 +315,7 @@ beyond your own Claude subscription**.
 
 ## Quick start
 
-Requires Python 3.10+.
+Requires Python 3.15 or newer (the current stable release).
 
 ```bash
 git clone https://github.com/djportUCD/description-to-ontology-plus-mcp.git
@@ -382,12 +382,19 @@ curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"cur
 DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
-### Docker
+### Podman (container)
+
+The repository ships a `Containerfile`. It works with [Podman](https://podman.io/) (no daemon, rootless by default):
 
 ```bash
-docker build -t description-to-ontology-plus-mcp .
-docker run -p 8000:8000 -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
+podman build -t description-to-ontology-plus-mcp .
+podman run --rm -p 8000:8000 -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
+podman run --rm -p 8765:8765 description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
+
+On Windows and macOS, run `podman machine init` and `podman machine start` once first. To keep
+learned dictionary entries and saved runs between containers, mount a folder over the knowledge
+directory: `-v ./knowledge:/app/knowledge:Z`.
 
 ## Configuration
 

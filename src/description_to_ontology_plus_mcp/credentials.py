@@ -6,7 +6,7 @@ Keys are never typed into an AI chat and never stored in the repository. A perso
 
 which asks for the key without echoing it. Where a key is looked up, in order:
 
-  1. the environment variable named in knowledge/sources.yaml (for servers, CI and Docker)
+  1. the environment variable named in knowledge/sources.yaml (for servers, CI and containers)
   2. the operating system's credential store (Windows Credential Manager, macOS Keychain,
      Secret Service on Linux) when the optional `keyring` package is installed
   3. a private file, ~/.description-to-ontology-plus-mcp/keys.json (readable only by you)

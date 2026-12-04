@@ -20,8 +20,9 @@ real source:
 | "HaCaT keratinocytes", "bovine cells" | **cell type** CL · **organism** NCBITaxon:9913 *Bos taurus* |
 | "cinnamaldehyde", "CAS 60-18-4" | **chemical** CHEBI:16731 (E)-cinnamaldehyde · CHEBI:17895 L-tyrosine |
 | "a cell viability assay", "genotoxicity testing" | **assay / method** BAO:0003009 · BAO:0002167 |
+| "enzyme replacement therapy", "homozygous", "22q11.2" | **medical action** MAXO:0000933 · **genotype** GENO:0000136 · **chromosome region** CHR:9606-chr22q11.2 |
 | "OMIM 219700", "ICD-10 E84.0", "ORPHA:586", "rs113993960" | **IDs already in the text, resolved**: cystic fibrosis (MONDO:0009061); rs113993960 sits in CFTR |
-| any disease it finds | its **MONDO ID and medical codes**: MONDO, OMIM, ICD-10-CM, ICD-10 (WHO), ICD-11, ICD-9, MeSH, UMLS, SNOMED CT, Orphanet, NCI Thesaurus, MedDRA, MedGen, GARD, NANDO, Disease Ontology; and the genes that cause it (Monarch) |
+| any disease it finds | its **MONDO ID and medical codes**: MONDO, OMIM, ICD-10-CM, ICD-10 (WHO), ICD-11, ICD-9, MeSH, UMLS, SNOMED CT, Orphanet, NCI Thesaurus, MedDRA, MedGen, GARD, NANDO, Disease Ontology; the genes that cause it (Monarch); curated treatments (MAxO annotations); and its mechanism page (DisMech) |
 | any gene it finds | NCBI Gene, HGNC / MGI, OMIM, Ensembl, UniProt; and the **MONDO diseases it causes** (Monarch) |
 | the whole set | **how they connect in the literature**: "cinnamaldehyde *cause* allergic contact dermatitis (12 papers)", "cinnamaldehyde *positive_correlate* NFE2L2 (34 papers)", with example PubMed IDs |
 
@@ -29,7 +30,13 @@ It also works out **what the thing does, how and why**: its function, mechanism 
 the subject → predicate → object relations between the concepts. It **never makes up an ID**. Every ID
 comes from a live search and is verified before you see it.
 
-It runs as an **MCP server** (Claude Desktop, Claude Code or any MCP client) and as a **REST API**.
+It runs as an **MCP server** (Claude Desktop, Claude Code or any MCP client; also a one-line
+[Claude Code plugin](#use-it-from-claude-code)) and as a **REST API**, which serves MCP at `/mcp` too.
+
+**It checks its own answers, both ways.** Forward, every ID is verified at its source. Backward,
+each chosen term's definition is read against the text, and the terms are checked against each
+other with curated knowledge (do these phenotypes belong to this disease? is this gene annotated to
+this function?). See [Checking an answer](#checking-an-answer-both-ways).
 
 **The "plus":** AIs don't only *use* it, they *teach* it. Every confident mapping an AI makes (and
 anything it adds on purpose with `learn_term`) goes into a **learning dictionary**, a plain YAML
@@ -309,7 +316,45 @@ environment variable named in `sources.yaml` instead (for example `BIOPORTAL_API
 precedence. Keys never go in the repository. Each key is sent only to its own service. No key is
 ever logged or returned from a tool.
 
+## Checking an answer, both ways
+
+Running a description forward (text → IDs) and then backward (IDs → what they mean) is a useful check,
+but rewriting the whole text from the IDs and comparing would mostly measure writing style. So the
+backward check is done **per term**, with evidence you can read:
+
+| Check | What it asks | Tool / REST / CLI |
+|---|---|---|
+| **The ID exists** | Every ID is looked up at its source. Obsolete IDs are swapped for their `term_replaced_by` successor, and anything that can't be verified is dropped. Each annotation carries `id_check`. | automatic |
+| **The text supports it** | Is the term's label, a synonym or the quoted evidence actually in the text, or was it implied? Each annotation carries `text_support` (`label` / `synonym` / `quote` / `implied` / `none`); `none` goes to the review queue. | automatic |
+| **The definition fits** | Each chosen term's definition, synonyms and parents are read back against the text, and every quote a verdict cites must appear word for word. | `check_support` · `POST /check/support` · `check` |
+| **The terms agree with each other** | The chosen phenotypes against the chosen disease's (or gene's) **curated phenotype profile** in Monarch, by semantic similarity over PHENIO. Each gene against each chosen GO function (QuickGO, including curators' "NOT"). Each treatment against the disease's MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
+| **Against a gold answer** | Precision, recall, F1 and Jaccard against the worked examples. Each example lists acceptable alternatives and **forbidden** answers, so absence is tested as well as presence. A parent or child of the right term earns half credit, and near misses are named (`broader`, `narrower`, `sibling`, or `similar` across species). | `refine_evaluate` (server model) or `get_test_cases` + `score_answer` (any AI) |
+| **The knowledge files are sound** | The schema, file names, contradictions, and every ID in every file (exists, not obsolete, label matches). Runs in CI on every pull request that touches `knowledge/`, and weekly. | `validate_knowledge` · `GET /check/knowledge` · `validate` |
+
+For example, for Duchenne muscular dystrophy with proximal muscle weakness, skeletal muscle atrophy,
+motor delay and obesity, `check_consistency` reports that 3 of the 4 phenotypes are among the 39
+that Monarch has curated for the disease (exact matches). Obesity matches nothing close, which
+is worth a second look. It reports the same for the gene, DMD.
+Missing curation is not evidence against: it may simply not be curated yet.
+
+**Tests anyone can read and improve.** The tests are published in [`tests/`](tests/) and explained
+in [TESTING.md](TESTING.md). An AI connected to this server can read them too (`list_tests`,
+`read_test`, `run_tests`). When it finds a problem it can **propose a change** with
+`propose_change`. That saves the proposal and returns a link to a pre-filled GitHub issue, which
+the person opens and submits for everyone to review. The server holds no GitHub credentials, so
+nothing reaches the repository without a person and a review. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Export as a knowledge graph.** `export_run_kgx` (`GET /runs/{id}/kgx`, CLI `export RUN`) writes a
+run as [KGX](https://github.com/biolink/kgx) nodes and edges in the
+[Biolink Model](https://biolink.github.io/biolink-model/). Every edge records its provenance:
+`knowledge_level`, `agent_type` and `primary_knowledge_source`. Curated Monarch and MAxO edges are
+marked as knowledge assertions, PubTator3 edges as text mining, and relations the model read from
+the text as predictions, flagged `ai_generated`.
+
 ## All tools
+
+Every MCP tool is annotated as read-only, recording or destructive, and as local or calling outside
+services, so an MCP client can approve lookups automatically and ask before anything is deleted.
 
 **Route 1: analyze** (use it)
 
@@ -333,6 +378,12 @@ ever logged or returned from a tool.
 | `request_api_key` | `GET /sources/{id}/key-help` | How a person enables a source that needs a key |
 | `learn_term` | `POST /learn` | Teach it: "*this phrase* means *this ID*" (verified, stored as `learned`) |
 | `lookup_dictionary` | `GET /dictionary/lookup?phrase=…` | What the dictionary already knows about a phrase |
+| `check_support` | `POST /check/support` | Backward check: does each chosen term's definition fit the text? |
+| `check_consistency` | `POST /check/consistency` | Do the terms agree: phenotypes vs disease or gene, gene vs GO function, disease vs treatment |
+| `get_test_cases`, `score_answer` | `GET /check/cases`, `POST /check/score` | Answer the worked examples yourself and get scored |
+| `validate_knowledge` | `GET /check/knowledge` | Check the knowledge files and every ID in them |
+| `list_tests`, `read_test` | – | Read the published test suite |
+| `export_run_kgx` | `GET /runs/{id}/kgx` | A run as KGX / Biolink nodes and edges, with provenance |
 
 **Route 2: refine** (make it better)
 
@@ -348,6 +399,11 @@ ever logged or returned from a tool.
 | `refine_remove_entry` | `DELETE /refine/dictionary` | Forget an entry |
 | `refine_update_source` | `PATCH /refine/sources/{id}` | Turn a helper on/off, change its kinds, note what it is good or bad at |
 | `refine_evaluate` | `POST /refine/evaluate` | Re-run every example (hidden from itself) and report precision / recall |
+| `run_tests` | – | Run the offline test suite (or named tests) and return the results |
+| `propose_change`, `list_proposals` | – | Save a proposed fix and get a pre-filled GitHub issue link for people to review |
+
+MCP prompts: `curate` (the full client-side workflow, including the backward check), `diagnose`
+(find out why an answer was wrong and propose a fix) and `review_queue` (work through flagged runs).
 
 The learning loop: **analyze (the dictionary grows by itself) → review the queue and the learned
 entries → feedback / confirm / reject → promote good runs to examples → evaluate.**
@@ -403,12 +459,19 @@ tools that need the model say so.
 Built for **Linux**: CI runs on Ubuntu and the container image is Debian. It needs Python 3.15 or
 newer (the current stable release). It also runs on macOS and Windows.
 
+With [uv](https://docs.astral.sh/uv/), nothing to install first:
+
+```bash
+uvx --from git+https://github.com/djportUCD/description-to-ontology-plus-mcp description-to-ontology-plus-mcp status
+```
+
+Or from a checkout (`uv sync` installs the exact versions in `uv.lock`; `pip install -e .` also works):
+
 ```bash
 git clone https://github.com/djportUCD/description-to-ontology-plus-mcp.git
 cd description-to-ontology-plus-mcp
-python -m venv .venv
+uv sync
 . .venv/bin/activate
-pip install -e .
 description-to-ontology-plus-mcp status
 description-to-ontology-plus-mcp identify "OMIM 310200, ICD-10 G71.0, rs113993960"
 description-to-ontology-plus-mcp ground "Duchenne muscular dystrophy" --kind disease
@@ -418,8 +481,18 @@ description-to-ontology-plus-mcp refer "CFTR is an ATP-gated chloride channel ..
 
 ### Use it from Claude Code
 
+As a plugin, which brings the MCP server plus the `ontology-grounding` skill (when to use which
+tool, and how to check an answer before giving it). It needs uv:
+
+```text
+/plugin marketplace add djportUCD/description-to-ontology-plus-mcp
+/plugin install description-to-ontology@description-to-ontology
+```
+
+Or just the MCP server:
+
 ```bash
-claude mcp add description-to-ontology-plus-mcp -- /full/path/to/description-to-ontology-plus-mcp/.venv/bin/description-to-ontology-plus-mcp mcp
+claude mcp add description-to-ontology -- uvx --from git+https://github.com/djportUCD/description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp
 ```
 
 ### Use it from Claude Desktop
@@ -465,9 +538,17 @@ curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"cur
 
 ### MCP over HTTP (for a shared server)
 
+The REST API also serves MCP (streamable HTTP) at `/mcp`, so one process does both:
+`description-to-ontology-plus-mcp api` → MCP clients connect to `http://localhost:8000/mcp`. To
+serve MCP on its own:
+
 ```bash
 DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
+
+Either way, the endpoint only answers requests addressed to an allowed host name (protection against
+DNS rebinding). The default is localhost. Add your server's name with
+`DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS`.
 
 ### Linux container (Podman)
 
@@ -505,7 +586,8 @@ CI builds this image with Podman on Linux and checks that the API answers inside
 | `DESCRIPTION_TO_ONTOLOGY_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
 | `DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR` | `./knowledge` | Where examples, guidelines, the dictionary and runs live |
 | `DESCRIPTION_TO_ONTOLOGY_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
-| `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` | – | If set, REST `/refine/*` needs `Authorization: Bearer <token>` |
+| `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` | – | If set, REST `/refine/*` and the API's `/mcp` need `Authorization: Bearer <token>` |
+| `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` (any port) | Host names the HTTP MCP endpoint answers, comma-separated (`name` or `name:*` for any port) |
 | `DESCRIPTION_TO_ONTOLOGY_OLS_URL` | EBI OLS4 | Point at a local OLS instance if you run one |
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
@@ -513,8 +595,8 @@ CI builds this image with Podman on Linux and checks that the API answers inside
 
 **Running it publicly:** the refine route writes files, and so does learning. On a shared server,
 either expose only `analyze` or set `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN`, and consider
-`auto_learn: false`. The MCP HTTP transport has no built-in auth, so put it behind a reverse
-proxy that adds auth. The outside sources are free public services, so don't hammer them. Each
+`auto_learn: false`. The API's `/mcp` uses the same admin token. The stand-alone
+`mcp --transport streamable-http` has no auth of its own, so put it behind a reverse proxy that adds auth. The outside sources are free public services, so don't hammer them. Each
 source has its own rate limit in `sources.yaml`. The client caches results, limits concurrency and
 retries with backoff. A lookup that still fails is reported as a warning and the run is flagged for
 review, so a failure never looks like "no such term".
@@ -526,10 +608,13 @@ The quickest way to help is a pull request that adds a worked example to
 identifier pattern to `config.yaml`, or a source to `sources.yaml`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-pip install -e ".[dev]"
-pytest -m "not live"      # offline: every outside service and Claude are faked
-pytest -m live            # hits the real services
+uv sync                          # or: pip install -e . --group dev
+uv run pytest -m "not live"      # offline: every outside service and Claude are faked
+uv run pytest -m live            # hits the real services
+uv run ruff check && uv run ruff format --check
 ```
+
+[TESTING.md](TESTING.md) explains what each test checks and how to add one.
 
 ## Limitations
 
@@ -574,6 +659,10 @@ summarised here; the source's own page is authoritative.
 | **BAO** (BioAssay Ontology) | assays and test methods | Glenny-Pescov J et al. (2026) *J Biomed Semantics* 17(1):6. [doi:10.1186/s13326-025-00342-5](https://doi.org/10.1186/s13326-025-00342-5); Abeyruwan S et al. (2014) *J Biomed Semantics* 5(Suppl 1):S5. [doi:10.1186/2041-1480-5-S1-S5](https://doi.org/10.1186/2041-1480-5-S1-S5) | CC BY 4.0 |
 | **OBI** (Ontology for Biomedical Investigations) | assays, methods, instruments | Bandrowski A et al. (2016) *PLoS One* 11(4):e0154556. [doi:10.1371/journal.pone.0154556](https://doi.org/10.1371/journal.pone.0154556) | CC BY 4.0 |
 
+| **MAxO** (Medical Action Ontology) | treatments, procedures, diagnostic actions | Carmody LC et al. (2023) *Med* 4(12):913–927.e3. [doi:10.1016/j.medj.2023.10.003](https://doi.org/10.1016/j.medj.2023.10.003) | CC BY 4.0 |
+| **GENO** (Genotype Ontology) | zygosity, genotypes, allele types | [github.com/monarch-initiative/GENO-ontology](https://github.com/monarch-initiative/GENO-ontology) (Monarch Initiative) | See the repository |
+| **CHR** (chromosome and band ontology) | chromosome regions such as 22q11.2 | [OLS: chr](https://www.ebi.ac.uk/ols4/ontologies/chr) (Monarch Initiative) | See the OLS page |
+
 Any other ontology you add in `config.yaml` keeps its own citation and licence.
 
 ### Services and databases queried
@@ -585,7 +674,11 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **NCBI Gene** (via MyGene.info) | gene IDs | Brown GR et al. (2015) *Nucleic Acids Res* 43(D1):D36–D42. [doi:10.1093/nar/gku1055](https://doi.org/10.1093/nar/gku1055) | Public domain |
 | **dbSNP** (via MyVariant.info) | rsIDs | Sherry ST et al. (2001) *Nucleic Acids Res* 29(1):308–311. [doi:10.1093/nar/29.1.308](https://doi.org/10.1093/nar/29.1.308) | Public domain |
 | **ClinVar** (via MyVariant.info) | variant–condition links | Landrum MJ et al. (2018) *Nucleic Acids Res* 46(D1):D1062–D1067. [doi:10.1093/nar/gkx1153](https://doi.org/10.1093/nar/gkx1153) | Public domain |
-| **Monarch Initiative** | diseases and phenotypes (second opinion); extra disease and gene codes; gene–disease causal links | Putman TE et al. (2024) *Nucleic Acids Res* 52(D1):D938–D949. [doi:10.1093/nar/gkad1082](https://doi.org/10.1093/nar/gkad1082) | Software BSD-3-Clause; data under each source's licence |
+| **Monarch Initiative** | diseases and phenotypes (second opinion); extra disease and gene codes; gene–disease causal links; curated phenotype profiles of diseases and genes | Putman TE et al. (2024) *Nucleic Acids Res* 52(D1):D938–D949. [doi:10.1093/nar/gkad1082](https://doi.org/10.1093/nar/gkad1082) | Software BSD-3-Clause; data under each source's licence |
+| **Monarch semantic similarity** (semsimian over PHENIO, served by the Monarch API) | near misses across species; phenotypes vs a disease's or gene's curated profile | [semsimian](https://github.com/monarch-initiative/semsimian), [PHENIO](https://github.com/monarch-initiative/phenio); with Putman TE et al. (2024) above | Software BSD-3-Clause; data under each source's licence |
+| **QuickGO** (GO annotations) | is this gene annotated to this function, including curators' "NOT" | Binns D et al. (2009) *Bioinformatics* 25(22):3045–3046. [doi:10.1093/bioinformatics/btp536](https://doi.org/10.1093/bioinformatics/btp536); GO citations above | Annotations CC BY 4.0; [EMBL-EBI terms of use](https://www.ebi.ac.uk/about/terms-of-use) |
+| **maxo-annotations** | curated treatments of a disease's phenotypes, with PMIDs | [github.com/monarch-initiative/maxo-annotations](https://github.com/monarch-initiative/maxo-annotations); Carmody LC et al. (2023) above | CC BY 4.0 |
+| **DisMech** | links from a disease to its mechanism page and cited papers | [dismech.monarchinitiative.org](https://dismech.monarchinitiative.org), [github.com/monarch-initiative/dismech](https://github.com/monarch-initiative/dismech). Entries are drafted by AI agents and reviewed by people; not medical advice | Repository BSD-3-Clause; parts contain LOINC content under LOINC's terms. Only links, summaries and PMIDs are shown |
 | **Reactome** | pathways | Ragueneau E et al. (2026) *Nucleic Acids Res* 54(D1):D673–D681. [doi:10.1093/nar/gkaf1223](https://doi.org/10.1093/nar/gkaf1223) | CC0 |
 | **NCBI E-utilities** | NCBI Taxonomy queries | Entrez Programming Utilities Help, NCBI, [ncbi.nlm.nih.gov/books/NBK25497](https://www.ncbi.nlm.nih.gov/books/NBK25497/); Sayers EW et al. (2026) Database resources of the NCBI, *Nucleic Acids Res* 54(D1):D20–D27. [doi:10.1093/nar/gkaf1060](https://doi.org/10.1093/nar/gkaf1060) | Public domain; [NCBI usage policies](https://www.ncbi.nlm.nih.gov/home/about/policies/) |
 | **PubTator3** | entity names, literature relations, example papers, text annotation | Wei CH et al. (2024) *Nucleic Acids Res* 52(W1):W540–W546. [doi:10.1093/nar/gkae235](https://doi.org/10.1093/nar/gkae235) | Public domain; at most 3 requests/second |
@@ -631,7 +724,12 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
   `test-methods` guideline and the `assay` concept kind. No RE-Place content is copied or scraped.
 - [OntoGPT / SPIRES](https://github.com/monarch-initiative/ontogpt) and
   [CurateGPT](https://github.com/monarch-initiative/curategpt) (Monarch Initiative), as prior work on
-  LLM-assisted, ontology-grounded curation.
+  LLM-assisted, ontology-grounded curation. The ID statuses and the check that each term is
+  supported by the text follow OntoGPT's approach.
+- **Biolink Model**, the schema of the KGX export: Unni DR et al. (2022) *Clin Transl Sci*
+  15(8):1848–1855. [doi:10.1111/cts.13302](https://doi.org/10.1111/cts.13302). **KGX**
+  ([github.com/biolink/kgx](https://github.com/biolink/kgx)), the exchange format; the Monarch
+  Initiative's practice of flagging model-inferred edges as `ai_generated`.
 
 ### Software
 
@@ -640,7 +738,8 @@ the [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) (
 [FastAPI](https://fastapi.tiangolo.com/) (MIT), [Uvicorn](https://www.uvicorn.org/) (BSD-3-Clause),
 [HTTPX](https://www.python-httpx.org/) (BSD-3-Clause), [Pydantic](https://docs.pydantic.dev/) (MIT),
 [PyYAML](https://pyyaml.org/) (MIT) and [keyring](https://github.com/jaraco/keyring) (MIT); tested with
-[pytest](https://pytest.org/) (MIT) and [RESPX](https://lundberg.github.io/respx/) (BSD-3-Clause).
+[pytest](https://pytest.org/) (MIT) and [RESPX](https://lundberg.github.io/respx/) (BSD-3-Clause); linted and
+formatted with [Ruff](https://docs.astral.sh/ruff/) (MIT) and locked with [uv](https://docs.astral.sh/uv/) (MIT / Apache-2.0).
 
 ### Data licences
 

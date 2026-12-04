@@ -1,0 +1,113 @@
+name: Upstream watch
+# Weekly: do the outside services still answer the way the code expects, do the files we download still
+# parse, do the links in the docs still work, and are the pinned versions (CRAFT, uv image) current?
+#   - What can be fixed mechanically (a link that moved permanently, a newer pinned release) is fixed on the
+#     branch upstream/auto-fix, checked with the offline tests, and offered as a pull request for review.
+#   - Anything else (a source that changed its answers or file format, a broken link) opens or updates one
+#     issue labelled "upstream", naming the failing test or link, for a person (or an AI drafting a fix).
+# Scheduled and manual runs only: no pull-request trigger, so nothing untrusted runs with these permissions.
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # to push the upstream/auto-fix branch (never main)
+      pull-requests: write   # to offer it as a pull request
+      issues: write          # to report what a person needs to fix
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (setup-uv publishes no major tag)
+      - run: uv sync --locked
+
+      - name: Live tests (every outside source, the downloaded files, the benchmark corpora; no keys)
+        id: live
+        continue-on-error: true
+        env:
+          BIOGROUNDER_KNOWLEDGE_DIR: ${{ runner.temp }}/knowledge
+          BIOGROUNDER_BENCHMARK_DIR: ${{ runner.temp }}/benchmarks
+        run: |
+          set -o pipefail
+          cp -r knowledge "$BIOGROUNDER_KNOWLEDGE_DIR"
+          uv run pytest -m live -q -rs 2>&1 | tee live.txt
+
+      - name: Links and pinned versions; fix what can be fixed mechanically
+        id: links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          uv run python scripts/check_upstream.py --fix --report links-report.md || true
+          cat links-report.md >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "^### Broken links" links-report.md; then echo "broken=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Offer the fixes as a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then echo "Nothing to fix."; exit 0; fi
+          uv run pytest -m "not live" -q
+          uv run ruff check
+          branch=upstream/auto-fix
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git commit -qam "Upstream watch: update moved links and pinned versions"
+          git push --force origin "$branch"
+          {
+            cat links-report.md
+            echo
+            echo "The offline tests passed on this branch before it was pushed. CI does not start by itself on a"
+            echo "pull request opened by a workflow: close and reopen it (or push to it) to run CI before merging."
+          } > pr.md
+          if gh pr view "$branch" --json state -q .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$branch" --body-file pr.md
+          elif ! gh pr create --head "$branch" --title "Upstream watch: moved links and newer pinned versions" --body-file pr.md; then
+            # A repository can forbid workflows to open pull requests; then a person opens it in one click.
+            echo "Open the pull request from ${{ github.server_url }}/${{ github.repository }}/compare/main...$branch?expand=1" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Report what a person needs to fix
+        if: steps.live.outcome == 'failure' || steps.links.outputs.broken == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIVE: ${{ steps.live.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The weekly upstream watch found something a person needs to look at ([run]($RUN))."
+            if [ "$LIVE" = failure ]; then
+              echo
+              echo "### Live tests"
+              echo
+              echo "A failing live test usually means an outside service changed its answers or its file format; the"
+              echo "test names the source. Fix the adapter in \`src/biogrounder/sources.py\` (or the parser in"
+              echo "\`benchmarks.py\`) and its mocked test, then open a pull request."
+              echo
+              echo '```'
+              grep -E "^(FAILED|ERROR)|^E  " live.txt | head -n 40 || true
+              echo '```'
+            fi
+            if grep -q "^### Broken links" links-report.md; then
+              echo
+              sed -n '/^### Broken links/,/^### /p' links-report.md | sed '$ { /^### /d }'
+            fi
+          } > issue.md
+          gh label create upstream --color FBCA04 --description "An outside source or link changed" 2>/dev/null || true
+          number="$(gh issue list --label upstream --state open --json number -q '.[0].number')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file issue.md
+          else
+            gh issue create --title "Upstream watch: an outside source or link changed" --label upstream --body-file issue.md
+          fi

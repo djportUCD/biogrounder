@@ -1,0 +1,24 @@
+# Weekly pull requests that update the locked Python packages (uv.lock) and the pinned GitHub Actions.
+# CI runs on each one; a maintainer merges it. The CRAFT corpus and uv image pins are watched by
+# .github/workflows/upstream.yml instead.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      python-packages:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]

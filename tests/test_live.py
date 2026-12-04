@@ -149,3 +149,42 @@ def test_live_mondo_and_monarch_codes(knowledge_dir):
     assert ("caused by", "HGNC:1884") in {(r["relation"], r["id"]) for r in cf.related}
     assert dmd.codes["MONDO"] == ["0010679"]  # grounded to DOID, still gets its MONDO code
     assert "MONDO:0009061" in {r["id"] for r in cftr.related} and cftr.codes["NCBI Gene"] == ["1080"]
+
+
+def test_live_downloaded_sources_still_parse():
+    """The files downloaded whole (MAxO annotations, DisMech, NAMO) still download and still parse:
+    catches a moved file, a renamed column or a restructured schema."""
+    from biogrounder.config import Settings
+    from biogrounder.pipeline import Engine
+
+    async def go():
+        e = Engine(Settings())
+        sizes = {
+            sid: len(await e.sources.adapter(sid)._ensure_index()) for sid in ("maxo_annotations", "dismech", "namo")
+        }
+        namo = [c.curie for c in await e.sources.adapter("namo").search("organ-on-a-chip", "assay")]
+        await e.aclose()
+        return sizes, namo
+
+    sizes, namo = asyncio.run(go())
+    minimum = {"maxo_annotations": 100, "dismech": 1000, "namo": 10}  # about half of today's counts
+    assert all(sizes[k] >= n for k, n in minimum.items()), sizes
+    assert "namo:OrganOnChip" in namo
+
+
+def test_live_benchmark_corpora_still_parse(tmp_path, monkeypatch):
+    """BC5CDR and the pinned CRAFT release still download and parse into documents with gold mentions."""
+    import httpx
+
+    from biogrounder.benchmarks import CRAFT_ONTOLOGIES, load_bc5cdr, load_craft
+
+    monkeypatch.setenv("BIOGROUNDER_BENCHMARK_DIR", str(tmp_path))
+
+    async def go():
+        async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+            return await load_bc5cdr(client, "test"), await load_craft(client, "test", docs=1)
+
+    bc5, craft = asyncio.run(go())
+    assert len(bc5) == 500 and sum(len(d.mentions) for d in bc5) > 9000
+    kinds = {m.kind for m in craft[0].mentions}
+    assert len(craft) == 1 and len(kinds) >= 5 and kinds <= {k for k, *_ in CRAFT_ONTOLOGIES.values()}, kinds

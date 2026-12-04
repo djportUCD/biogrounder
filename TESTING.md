@@ -34,7 +34,7 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_exports.py` | Phenopacket and OMOP exports, including filling OMOP concept IDs from an Athena download. |
 | `test_namo.py` | The NAMO source: model systems found, abstract classes not offered, answers verified. |
 | `test_benchmarks.py` | Reading BC5CDR and CRAFT (both annotation formats) and scoring against the experts' IDs, from miniature copies; spelling variants and exact-synonym search. |
-| `test_live.py` | The same against the real services. |
+| `test_live.py` | The same against the real services, plus the downloaded files (MAxO annotations, DisMech, NAMO) and the benchmark corpora still parsing. Run weekly by the upstream watch, which opens an `upstream` issue when one fails. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,
 `read_test("test_core.py::test_name")` shows its source, and `run_tests` runs them from a source

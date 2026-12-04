@@ -1,9 +1,5 @@
 # BioGrounder
 
-*Formerly `description-to-ontology-plus-mcp`. The command, package, settings prefix (`BIOGROUNDER_`) and
-key store (`~/.biogrounder`) all changed with the name, so re-run `biogrounder keys set <source>` for any key
-you had stored, and rename `DESCRIPTION_TO_ONTOLOGY_*` settings to `BIOGROUNDER_*`.*
-
 **Ever get tired of reading a description and wondering which disease, function, gene, tissue,
 ontology term, medical code or ID it refers to?**
 
@@ -684,6 +680,24 @@ uv run ruff check && uv run ruff format --check
 
 [TESTING.md](TESTING.md) explains what each test checks and how to add one.
 
+### Keeping up with outside sources
+
+BioGrounder depends on services, files and links it does not control. Most changes upstream need
+nothing from you: the downloaded files (MAxO annotations, DisMech, NAMO) follow their latest release and
+are fetched again each day, and if a download fails the last good copy is used. For the rest, the
+repository watches itself and turns each change into something to review:
+
+| What changes | How it is noticed | What happens |
+|---|---|---|
+| A Python package or GitHub Action has a new release | Dependabot, weekly | A pull request; CI runs on it |
+| A link in the docs moved permanently, or the CRAFT corpus or uv image has a new release | Upstream watch (weekly, [`scripts/check_upstream.py`](scripts/check_upstream.py)) | Fixed on the branch `upstream/auto-fix` and offered as a pull request |
+| A link is gone, or a source changed its answers or file format | Upstream watch: the live tests and the link check | An issue labelled `upstream` names the failing source or link, for a person (or an AI) to fix in a pull request |
+| An ID in the knowledge files was retired or relabelled | Knowledge check (weekly) | The run fails, naming the ID |
+
+Nothing is merged automatically: every fix is a pull request a maintainer reviews. To run the watch by
+hand: `uv run python scripts/check_upstream.py` (add `--fix` to apply the mechanical fixes) and
+`uv run pytest -m live`.
+
 ## Limitations
 
 - **Not for clinical use.** The answers are machine-generated and can be wrong. Use the review
@@ -756,8 +770,8 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **NAMO** (Monarch New Approach Methodology Ontology and Schema) | model systems that replace animal testing (`namo:` IDs) | [github.com/monarch-initiative/namo](https://github.com/monarch-initiative/namo) | BSD-3-Clause |
 | **BC5CDR** (BioCreative V CDR corpus; benchmark only, downloaded on request) | expert-annotated chemicals and diseases in 1,500 PubMed abstracts | Li J et al. (2016) *Database* 2016:baw068. [doi:10.1093/database/baw068](https://doi.org/10.1093/database/baw068); Wei CH et al. (2016) *Database* 2016:baw032. [doi:10.1093/database/baw032](https://doi.org/10.1093/database/baw032) | Public domain (NCBI); abstracts keep their publishers' copyright |
 | **CRAFT** (Colorado Richly Annotated Full-Text corpus v5.2.0; benchmark only, downloaded on request) | expert concept annotations in 97 full-text articles | Bada M et al. (2012) *BMC Bioinformatics* 13:161. [doi:10.1186/1471-2105-13-161](https://doi.org/10.1186/1471-2105-13-161); [github.com/lhunter-lab/CRAFT](https://github.com/lhunter-lab/CRAFT) | Annotations CC BY 3.0; articles under their own open-access licences |
-| **Anthropic Claude** (optional server-side brain) | reading the text and choosing among candidates | [Anthropic API](https://docs.anthropic.com/) | [Anthropic terms](https://www.anthropic.com/legal) |
-| **Other model providers** (optional server-side brain): OpenAI, Google Gemini, Mistral AI, Groq, DeepSeek, xAI, OpenRouter, Together AI, or a local server (Ollama, LM Studio, llama.cpp, vLLM) | the same two steps, through the [OpenAI-compatible chat API](https://platform.openai.com/docs/api-reference/chat) | Each provider's own API documentation | Each provider's own terms; a local model keeps its own model licence |
+| **Anthropic Claude** (optional server-side brain) | reading the text and choosing among candidates | [Anthropic API](https://platform.claude.com/docs/en/home) | [Anthropic terms](https://www.anthropic.com/legal) |
+| **Other model providers** (optional server-side brain): OpenAI, Google Gemini, Mistral AI, Groq, DeepSeek, xAI, OpenRouter, Together AI, or a local server (Ollama, LM Studio, llama.cpp, vLLM) | the same two steps, through the [OpenAI-compatible chat API](https://developers.openai.com/api/reference/resources/chat) | Each provider's own API documentation | Each provider's own terms; a local model keeps its own model licence |
 
 ### Code systems passed through as cross-references
 
@@ -770,7 +784,7 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
 [MeSH](https://www.nlm.nih.gov/mesh/) (NLM) ·
 [UMLS](https://www.nlm.nih.gov/research/umls/) (NLM; UMLS licence) ·
 [SNOMED CT](https://www.snomed.org/) (SNOMED International; affiliate licence) ·
-[NCI Thesaurus](https://ncit.nci.nih.gov/) (NCI) ·
+[NCI Thesaurus](https://evsexplore.semantics.cancer.gov/evsexplore/welcome) (NCI) ·
 [MedDRA](https://www.meddra.org/) (ICH; subscription) ·
 [MedGen](https://www.ncbi.nlm.nih.gov/medgen/) (NCBI) ·
 [GARD](https://rarediseases.info.nih.gov/) (NIH NCATS) ·
@@ -816,8 +830,8 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
 
 Built with [Python](https://www.python.org/), the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT),
 the [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) (MIT),
-[FastAPI](https://fastapi.tiangolo.com/) (MIT), [Uvicorn](https://www.uvicorn.org/) (BSD-3-Clause),
-[HTTPX](https://www.python-httpx.org/) (BSD-3-Clause), [Pydantic](https://docs.pydantic.dev/) (MIT),
+[FastAPI](https://fastapi.tiangolo.com/) (MIT), [Uvicorn](https://uvicorn.dev/) (BSD-3-Clause),
+[HTTPX](https://www.python-httpx.org/) (BSD-3-Clause), [Pydantic](https://pydantic.dev/docs/) (MIT),
 [PyYAML](https://pyyaml.org/) (MIT) and [keyring](https://github.com/jaraco/keyring) (MIT); tested with
 [pytest](https://pytest.org/) (MIT) and [RESPX](https://lundberg.github.io/respx/) (BSD-3-Clause); linted and
 formatted with [Ruff](https://docs.astral.sh/ruff/) (MIT) and locked with [uv](https://docs.astral.sh/uv/) (MIT / Apache-2.0).

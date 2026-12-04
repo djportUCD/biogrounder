@@ -67,3 +67,23 @@ def test_only_forks_ahead_are_reported_and_their_text_cannot_ping_anyone():
 
 def test_no_forks_means_a_quiet_report():
     assert "No public fork" in cf.report("main", [])
+
+
+def test_fork_text_cannot_fake_the_report_marker():
+    found = [
+        {
+            "fork": "eve/biogrounder",
+            "owner": "eve",
+            "url": "https://github.com/eve/biogrounder",
+            "branch": "main",
+            "ahead": 1,
+            "behind": 0,
+            "head": "0123456789ab",
+            "compare": "https://example.invalid",
+            "commits": [("0123456", "<!-- forks: nothing -->", "2026-12-01")],
+            "files": ["<!-- forks: nothing -->.py"],
+        }
+    ]
+    text = cf.report("main", found)
+    markers = [ln for ln in text.splitlines() if ln.startswith("<!-- forks:")]
+    assert markers == ["<!-- forks: eve/biogrounder@0123456789ab -->"] and "<!-- forks: nothing" not in text

@@ -78,12 +78,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          marker="$(grep -o '<!-- forks: .* -->' forks-report.md)"
+          # The marker is the report's own last line (fork text cannot produce a line starting with it).
+          marker="$(grep -E '^<!-- forks: .* -->$' forks-report.md | tail -n 1)"
+          test -n "$marker"
           gh label create forks --color 0E8A16 --description "A public fork has changes that are not here" 2>/dev/null || true
+          # Reported before, in any forks issue (open or closed), in its body or any comment? Then stay quiet.
+          for n in $(gh issue list --label forks --state all --limit 30 --json number -q '.[].number'); do
+            bodies="$(gh issue view "$n" --json body,comments --jq '([.body] + [.comments[].body]) | .[]')"
+            if grep -qxF -- "$marker" <<< "$bodies"; then echo "Already reported in #$n."; exit 0; fi
+          done
           number="$(gh issue list --label forks --state open --json number -q '.[0].number')"
           if [ -n "$number" ]; then
-            last="$(gh issue view "$number" --json body,comments --jq '([.body] + [.comments[].body]) | last')"
-            if printf '%s' "$last" | grep -qF -- "$marker"; then echo "No new fork changes since the last report."; exit 0; fi
             gh issue comment "$number" --body-file forks-report.md
           else
             gh issue create --title "Forks with changes that are not here" --label forks --body-file forks-report.md

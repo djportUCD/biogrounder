@@ -13,6 +13,7 @@ REPO_KNOWLEDGE = PACKAGE_DIR.parent.parent / "knowledge"
 # Wheel install: knowledge/ is shipped as biogrounder/_seed_knowledge
 SEED_KNOWLEDGE = PACKAGE_DIR / "_seed_knowledge"
 USER_KNOWLEDGE = Path.home() / ".biogrounder" / "knowledge"
+SHIPPED = ".shipped"  # inside a seeded knowledge folder: the files as the package first shipped them
 
 
 def resolve_knowledge_dir() -> Path:
@@ -33,6 +34,9 @@ def resolve_knowledge_dir() -> Path:
         return REPO_KNOWLEDGE
     if not (USER_KNOWLEDGE / "config.yaml").exists() and SEED_KNOWLEDGE.exists():
         shutil.copytree(SEED_KNOWLEDGE, USER_KNOWLEDGE, dirs_exist_ok=True)
+        # What was shipped, as it was: so a later release that changes these files is not mistaken for the
+        # person's own improvements (share_improvements compares with both).
+        shutil.copytree(SEED_KNOWLEDGE, USER_KNOWLEDGE / SHIPPED, dirs_exist_ok=True)
     USER_KNOWLEDGE.mkdir(parents=True, exist_ok=True)
     return USER_KNOWLEDGE
 

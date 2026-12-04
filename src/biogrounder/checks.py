@@ -450,6 +450,9 @@ def list_proposals(root: Path) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ sharing what was improved locally
+LEDGER = ".shared.json"  # in proposals/: fingerprints of what share_improvements already drafted
+
+
 def shared_baseline(root: Path) -> Path | None:
     """The shared knowledge to compare a knowledge folder with: the copy shipped in the installed package, or
     the repository's knowledge/ when a checkout runs with a separate folder. None when `root` is the
@@ -465,24 +468,72 @@ def shared_baseline(root: Path) -> Path | None:
     return None
 
 
-def local_improvements(root: Path, baseline: Path) -> dict[str, list]:
-    """What this knowledge folder has that the shared copy does not: dictionary entries a person confirmed or
-    rejected (and learned ones seen at least twice), new or changed worked examples, and new guidelines."""
+def _fingerprint(kind: str, item: Any) -> str:
+    """What identifies a dictionary entry, example or guideline when remembering what was drafted."""
+    import hashlib
+    import json
+
+    from .textsim import normalize
+
+    if kind == "dictionary":
+        return f"{normalize(item.phrase)}|{item.curie}|{item.status}"
+    if kind == "examples":
+        body = json.dumps(item.model_dump(), sort_keys=True, default=str).encode()
+        return f"{item.id}|{hashlib.sha256(body).hexdigest()[:16]}"
+    return normalize(item.text)
+
+
+def _ledger(root: Path) -> dict[str, set[str]]:
+    import json
+
+    p = root / "proposals" / LEDGER
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except ValueError:
+        data = {}
+    return {k: set(data.get(k) or []) for k in ("dictionary", "examples", "guidelines")}
+
+
+def _remember(root: Path, found: dict[str, list]) -> None:
+    import json
+
+    seen = _ledger(root)
+    for k, v in found.items():
+        seen[k] |= {_fingerprint(k, x) for x in v}
+    p = root / "proposals" / LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(json.dumps({k: sorted(v) for k, v in seen.items()}, indent=1).encode("utf-8"))
+
+
+def local_improvements(root: Path, baseline: Path, include_drafted: bool = False) -> dict[str, list]:
+    """What this knowledge folder has that the shared knowledge does not: dictionary entries a person
+    confirmed or rejected (and learned ones seen at least twice), new or changed worked examples, and new
+    guidelines. Compared with the current shared copy AND with the files as they were first installed
+    (`.shipped`), so a newer release changing a shipped file is not mistaken for a local improvement. Items
+    already drafted by share_improvements are left out unless include_drafted."""
+    from .config import SHIPPED
     from .knowledge import KnowledgeStore
     from .textsim import normalize
 
-    mine, shared = KnowledgeStore(root), KnowledgeStore(baseline)
-    known = {(normalize(e.phrase), e.curie, e.status) for e in shared.list_dictionary()}
+    mine = KnowledgeStore(root)
+    shared = [KnowledgeStore(baseline)]
+    if (Path(root) / SHIPPED / "config.yaml").exists():
+        shared.append(KnowledgeStore(Path(root) / SHIPPED))
+    known = {(normalize(e.phrase), e.curie, e.status) for s in shared for e in s.list_dictionary()}
     entries = [
         e
         for e in mine.list_dictionary()
         if (normalize(e.phrase), e.curie, e.status) not in known and (e.status != "learned" or e.count >= 2)
     ]
-    theirs = {ex.id: ex.model_dump() for ex in shared.list_examples()}
-    examples = [ex for ex in mine.list_examples() if theirs.get(ex.id) != ex.model_dump()]
-    rules = {normalize(g.text) for g in shared.list_guidelines()}
+    theirs = [{ex.id: ex.model_dump() for ex in s.list_examples()} for s in shared]
+    examples = [ex for ex in mine.list_examples() if all(t.get(ex.id) != ex.model_dump() for t in theirs)]
+    rules = {normalize(g.text) for s in shared for g in s.list_guidelines()}
     guidelines = [g for g in mine.list_guidelines() if normalize(g.text) not in rules]
-    return {"dictionary": entries, "examples": examples, "guidelines": guidelines}
+    found = {"dictionary": entries, "examples": examples, "guidelines": guidelines}
+    if include_drafted:
+        return found
+    drafted = _ledger(Path(root))
+    return {k: [x for x in v if _fingerprint(k, x) not in drafted[k]] for k, v in found.items()}
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -490,11 +541,15 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def share_hint(root: Path) -> str | None:
-    """One line saying how many local improvements could be shared, or None when there are none."""
-    baseline = shared_baseline(root)
-    if baseline is None:
+    """One line saying how many local improvements could be shared, or None. Never raises: a hint must not
+    turn a tool's successful answer into an error (an unreadable file is reported by validate_knowledge)."""
+    try:
+        baseline = shared_baseline(root)
+        if baseline is None:
+            return None
+        n = sum(len(v) for v in local_improvements(root, baseline).values())
+    except Exception:
         return None
-    n = sum(len(v) for v in local_improvements(root, baseline).values())
     if not n:
         return None
     return (
@@ -505,9 +560,10 @@ def share_hint(root: Path) -> str | None:
 
 
 def share_improvements(
-    root: Path, repository: str = DEFAULT_REPOSITORY, by: str = "", version: str = ""
+    root: Path, repository: str = DEFAULT_REPOSITORY, by: str = "", version: str = "", again: bool = False
 ) -> dict[str, Any]:
-    """Draft one proposal from everything improved locally and not yet shared, saved like propose_change."""
+    """Draft one proposal from everything improved locally and not yet shared (or drafted), saved like
+    propose_change. again=True drafts it all again, including what was drafted before."""
     baseline = shared_baseline(root)
     if baseline is None:
         return {
@@ -515,10 +571,23 @@ def share_improvements(
             "note": "This is the repository's own knowledge folder, so your changes are already in git: commit "
             "them on a branch and open a pull request (`git diff knowledge/` shows them).",
         }
-    found = local_improvements(root, baseline)
+    try:
+        found = local_improvements(root, baseline, include_drafted=again)
+    except Exception as exc:  # a knowledge file that does not parse: say which, do not draft half of it
+        return {"error": f"could not read the knowledge files ({exc}); run validate_knowledge to find the problem"}
     counts = {k: len(v) for k, v in found.items()}
     if not any(counts.values()):
-        return {"counts": counts, "note": "Nothing to share: everything here is already in the shared knowledge."}
+        drafted = any(_ledger(Path(root)).values())
+        return {
+            "counts": counts,
+            "note": "Nothing new to share."
+            + (
+                " Earlier drafts are in proposals/ (list_proposals); submit them, or call again with again=True "
+                "to draft everything again."
+                if drafted
+                else ""
+            ),
+        }
 
     entries = [e.model_dump(exclude={"updated"}) for e in found["dictionary"]]
     rules = [g.model_dump() for g in found["guidelines"]]
@@ -556,9 +625,10 @@ def share_improvements(
         by=by,
     )
     out = propose_change(root, proposal, repository)
+    _remember(Path(root), found)
     out["counts"] = counts
     out["review_first"] = (
-        "Read it with the person before they submit it: the phrases come from texts analysed on this machine."
+        "Read it with the person before they submit it: the phrases and notes come from work on this machine."
         + (
             " Worked examples include their full text: submit them only if that text may be published."
             if examples

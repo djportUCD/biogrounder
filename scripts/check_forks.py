@@ -31,7 +31,8 @@ MAX_FORKS = 300
 def _safe(text: str, limit: int = 100) -> str:
     """One line of untrusted text, safe to show in an issue: a code span with no way out, no mentions."""
     line = (text or "").splitlines()[0] if text else ""
-    line = line.replace("`", "'").replace("@", "@​")
+    # No backticks (cannot leave the code span), no live @mentions, no HTML comments (cannot fake the marker).
+    line = line.replace("`", "'").replace("@", "@\u200b").replace("<", "\u2039").replace(">", "\u203a")
     return "`" + (line[: limit - 1] + "…" if len(line) > limit else line) + "`"
 
 

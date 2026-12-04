@@ -112,3 +112,19 @@ Or with pip 25.1+: `pip install -e . --group dev`. CI runs the same lint, format
 After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`.
 
 Keep biology out of the code. Anything domain-specific belongs in `knowledge/`.
+
+## Releasing (maintainers)
+
+A release publishes the package to [PyPI](https://pypi.org/project/biogrounder/) and the server to the
+[MCP Registry](https://registry.modelcontextprotocol.io/), from `.github/workflows/release.yml`. No tokens
+are stored: PyPI and the registry both trust this repository's GitHub Actions identity (OIDC).
+
+1. Set the new version in `src/biogrounder/__init__.py`, `server.json` (both `version` fields) and
+   `.claude-plugin/plugin.json`. The workflow refuses a tag that does not match all of them.
+2. Merge to `main`, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
+3. The workflow runs the offline tests, builds the package, checks it installs and starts, publishes to
+   PyPI, creates a GitHub release, and registers the version in the MCP Registry.
+
+One-time setup, done once by the PyPI project owner: on pypi.org, add a trusted publisher (a "pending
+publisher" before the first release) for project `biogrounder`, owner `djportUCD`, repository
+`biogrounder`, workflow `release.yml`, environment `pypi`.

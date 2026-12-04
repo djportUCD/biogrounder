@@ -1,5 +1,7 @@
 # BioGrounder
 
+<!-- mcp-name: io.github.djportUCD/biogrounder -->
+
 **Ever get tired of reading a description and wondering which disease, function, gene, tissue,
 ontology term, medical code or ID it refers to?**
 
@@ -497,11 +499,18 @@ tools that need the model say so.
 Built for **Linux**: CI runs on Ubuntu and the container image is Debian. It needs Python 3.15 or
 newer (the current stable release). It also runs on macOS and Windows.
 
-With [uv](https://docs.astral.sh/uv/), nothing to install first:
+With [uv](https://docs.astral.sh/uv/), nothing to install first. It is on
+[PyPI](https://pypi.org/project/biogrounder/) and listed in the
+[MCP Registry](https://registry.modelcontextprotocol.io/) as `io.github.djportUCD/biogrounder`, so MCP
+clients that browse the registry (including GitHub's) can find and install it:
 
 ```bash
-uvx --from git+https://github.com/djportUCD/biogrounder biogrounder status
+uvx biogrounder status                                                  # the latest release
+uvx --from git+https://github.com/djportUCD/biogrounder biogrounder status   # or the latest code on main
 ```
+
+On first use it copies its starter knowledge (examples, guidelines, dictionary, sources) to
+`~/.biogrounder/knowledge`, where your saved runs and learned terms are kept too.
 
 Or from a checkout (`uv sync` installs the exact versions in `uv.lock`; `pip install -e .` also works):
 
@@ -530,7 +539,7 @@ tool, and how to check an answer before giving it). It needs uv:
 Or just the MCP server:
 
 ```bash
-claude mcp add biogrounder -- uvx --from git+https://github.com/djportUCD/biogrounder biogrounder mcp
+claude mcp add biogrounder -- uvx biogrounder mcp
 ```
 
 ### Use it from Claude Desktop
@@ -541,13 +550,16 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
 {
   "mcpServers": {
     "biogrounder": {
-      "command": "/full/path/to/biogrounder/.venv/bin/biogrounder",
-      "args": ["mcp"],
-      "env": { "BIOGROUNDER_KNOWLEDGE_DIR": "/full/path/to/biogrounder/knowledge" }
+      "command": "uvx",
+      "args": ["biogrounder", "mcp"]
     }
   }
 }
 ```
+
+If Claude Desktop cannot find `uvx`, give its full path (`which uvx`, or `where uvx` on Windows). To use a
+checkout instead, point `command` at `.venv/bin/biogrounder` in it and add
+`"env": { "BIOGROUNDER_KNOWLEDGE_DIR": "/full/path/to/biogrounder/knowledge" }`.
 
 That uses Claude Desktop itself (your subscription) to reason. To have the server use its own model
 instead, add for example `"BIOGROUNDER_BRAIN": "ollama"` to `env`, or a provider whose key

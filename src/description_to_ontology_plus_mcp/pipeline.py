@@ -38,10 +38,20 @@ def _replacement_curie(replaced_by: str | None) -> str | None:
     return tail.replace("_", ":", 1) if "_" in tail else None
 
 
+_BACKGROUND: set[asyncio.Task] = set()  # the event loop keeps only weak references to tasks
+
+
 def _background(coro) -> None:
     """Start a coroutine without waiting for it; its errors are swallowed (a later call retries)."""
     task = asyncio.ensure_future(coro)
-    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    _BACKGROUND.add(task)
+    task.add_done_callback(_finished)
+
+
+def _finished(task: asyncio.Task) -> None:
+    _BACKGROUND.discard(task)
+    if not task.cancelled():
+        task.exception()  # retrieved, so it is not reported as never retrieved
 
 
 class BrainUnavailable(RuntimeError):
@@ -173,11 +183,16 @@ class Engine:
         # Fast annotators (e.g. BioPortal) inform the reading; slow ones (PubTator) run alongside it.
         fast = await self.sources.annotate(text, fast_only=True)
         slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True))
-        reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
-        mentions = _dedupe_mentions(reading.mentions)
-        groundings = await self.grounder.ground_many(mentions)
-        ontologies = [self.store.ontologies_for(m.kind) for m in mentions]
-        adjudication = await self.brain.choose(text, reading, groundings, ontologies, examples, guidelines)
+        try:
+            reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
+            mentions = _dedupe_mentions(reading.mentions)
+            groundings = await self.grounder.ground_many(mentions)
+            ontologies = [self.store.ontologies_for(m.kind) for m in mentions]
+            adjudication = await self.brain.choose(text, reading, groundings, ontologies, examples, guidelines)
+        except BaseException:
+            if slow is not None:
+                slow.cancel()
+            raise
 
         by_index = {d.mention_index: d for d in adjudication.decisions}
         picks = []
@@ -195,18 +210,23 @@ class Engine:
                     "rationale": d.rationale if d else "no decision returned",
                 }
             )
-        result = await self._finalize(
-            text=text,
-            summary=reading.summary,
-            function=reading.function,
-            mechanism=reading.mechanism,
-            why=reading.why,
-            relations=reading.relations,
-            picks=picks,
-            groundings=groundings,
-            brain=self.brain.name,
-            examples_used=[e.id for e in examples],
-        )
+        try:
+            result = await self._finalize(
+                text=text,
+                summary=reading.summary,
+                function=reading.function,
+                mechanism=reading.mechanism,
+                why=reading.why,
+                relations=reading.relations,
+                picks=picks,
+                groundings=groundings,
+                brain=self.brain.name,
+                examples_used=[e.id for e in examples],
+            )
+        except BaseException:
+            if slow is not None:
+                slow.cancel()
+            raise
         for g in groundings:
             for w in g.warnings:
                 result.review_reasons.append(f"'{g.mention.text}': {w}")
@@ -303,6 +323,18 @@ class Engine:
         systems: dict = cfg.get("code_systems") or {}
         reasons: list[str] = []
 
+        def unverified(ann: Annotation, chosen, exc: Exception) -> Annotation:
+            """The lookup failed (outage), so the ID is kept as chosen, marked unverified, and sent for review."""
+            ann.id_check = "unverified"
+            if chosen is not None:
+                ann.label, ann.ontology = chosen.label, chosen.ontology
+                ann.text_support = text_support(text, chosen.label, chosen.synonyms, ann.evidence, ann.implied)
+            reasons.append(
+                f"'{ann.mention}': {ann.curie} could not be verified ({type(exc).__name__}; the service may be "
+                "down); kept for review"
+            )
+            return ann
+
         async def build(i: int, p: dict) -> Annotation:
             ann = Annotation(
                 mention=p.get("mention", ""),
@@ -328,9 +360,12 @@ class Engine:
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
             if ann.curie.startswith("NCBIGene:"):  # genes come from MyGene.info, not OLS
-                gene = (
-                    chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None
-                ) or await self.genes.get(ann.curie)
+                gene = chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None
+                if gene is None:
+                    try:
+                        gene = await self.genes.get(ann.curie)
+                    except Exception as exc:
+                        return unverified(ann, chosen, exc)
                 if gene is None:
                     reasons.append(f"'{ann.mention}': {ann.curie} not found in MyGene.info; dropped")
                     ann.rationale = f"[dropped {ann.curie}: not found] {ann.rationale}"
@@ -348,10 +383,10 @@ class Engine:
             # Verify the ID really exists and is current, with whichever service is its authority.
             try:
                 term = await self.sources.resolve(ann.curie)
-            except Exception:
-                term = None
+            except Exception as exc:
+                return unverified(ann, chosen, exc)
             if term is None:
-                if chosen is not None:  # service hiccup; trust the search hit
+                if chosen is not None:  # the search found it, the lookup did not (an ID quirk); trust the hit
                     ann.label, ann.ontology, ann.id_check = chosen.label, chosen.ontology, "unverified"
                     ann.text_support = text_support(text, chosen.label, chosen.synonyms, ann.evidence, ann.implied)
                     return ann
@@ -846,7 +881,12 @@ class Engine:
         source: str = "ai",
     ) -> dict:
         """Add one phrase -> ID entry to the dictionary after checking the ID exists."""
-        term = await self.sources.resolve(curie)
+        try:
+            term = await self.sources.resolve(curie)
+        except Exception as exc:
+            return {
+                "error": f"could not check {curie} right now ({type(exc).__name__}); nothing learned, try again later"
+            }
         if term is None:
             return {
                 "error": f"{curie} was not found in its source (OLS, MyGene or the source that owns the prefix); nothing learned"
@@ -1030,8 +1070,10 @@ class Engine:
             if not ids:
                 raise ValueError("give a run_id or a list of IDs")
             terms = await self._terms_for_ids(ids)
-            genes = await asyncio.gather(*(self.genes.get(c) for c in ids if c.startswith("NCBIGene:")))
-            gene_xrefs = {g.curie: g.xrefs for g in genes if g}
+            looked_up = await asyncio.gather(
+                *(self.genes.get(c) for c in ids if c.startswith("NCBIGene:")), return_exceptions=True
+            )
+            gene_xrefs = {g.curie: g.xrefs for g in looked_up if g and not isinstance(g, BaseException)}
             anns = [
                 Annotation(
                     mention=t.get("label") or t["curie"],
@@ -1071,7 +1113,15 @@ class Engine:
                     profile = await mon.phenotypes_of(key) if key else []
                     if not profile:
                         return {**row, "verdict": "no curated phenotypes to compare with"}
-                    best = await mon.semsim_compare(termset, [p["id"] for p in profile][:150])
+                    labels = {p["id"]: p["label"] for p in profile}
+                    best = {p: {"match": p, "label": labels[p], "score": 1.0} for p in termset if p in labels}
+                    rest, ids = [p for p in termset if p not in labels], list(labels)
+                    if rest:  # the service compares at most ~150 terms per call; keep each phenotype's best
+                        chunks = [ids[i : i + 150] for i in range(0, len(ids), 150)]
+                        for part in await asyncio.gather(*(mon.semsim_compare(rest, c) for c in chunks)):
+                            for p, b in part.items():
+                                if p not in best or b["score"] > best[p]["score"]:
+                                    best[p] = b
                 except Exception as exc:
                     notes.append(f"Monarch unavailable for {t.curie} ({type(exc).__name__}); try again later")
                     return {**row, "verdict": "not checked"}
@@ -1083,7 +1133,8 @@ class Engine:
                         "score": b["score"],
                         "match": "exact" if b["score"] >= 0.999 else "close" if b["score"] >= SIMILAR else "none",
                     }
-                    for p, b in best.items()
+                    for p in termset
+                    for b in [best.get(p) or {"match": None, "label": None, "score": 0.0}]
                 ]
                 close = sum(m["match"] != "none" for m in matches)
                 share = close / len(termset)
@@ -1138,7 +1189,10 @@ class Engine:
             )
             return {**row, "verdict": verdict, "evidence": (res["positive"] or res["negated"])[:4]}
 
-        pairs = [(g, t) for g in genes for t in go][:16]
+        pairs = [(g, t) for g in genes for t in go]
+        if len(pairs) > 16:
+            notes.append(f"Checked the first 16 of {len(pairs)} gene-function pairs.")
+            pairs = pairs[:16]
         claims = list(await asyncio.gather(*(claim(g, t) for g, t in pairs)))
 
         treatments = []
@@ -1161,6 +1215,8 @@ class Engine:
                             **({"reference": c["reference"], "for_phenotype": c["for_phenotype"]} if c else {}),
                         }
                     )
+        if by("DOID:") and not mondo:
+            notes.append("Disease Ontology (DOID) terms are not checked; crosswalk_term gives their MONDO ID.")
         if not (hp or mp):
             notes.append("No HP or MP phenotypes: phenotype fit not checked.")
         return {
@@ -1261,21 +1317,26 @@ class Engine:
 
         async def explain(a: Annotation) -> dict:
             c = a.curie or ""
-            term = None
-            with contextlib.suppress(Exception):
+            term, lookup_error = None, None
+            try:
                 term = await (self.genes.get(c) if c.startswith("NCBIGene:") else self.sources.resolve(c))
+            except Exception as exc:
+                lookup_error = f"could not look it up ({type(exc).__name__}); try again later"
             parents: set[str] = set()
             if term is not None and not c.startswith("NCBIGene:"):
                 with contextlib.suppress(Exception):
                     parents = await self.ols.parents(c)
-            parent_labels = []
-            for p in sorted(parents)[:6]:
+
+            async def parent_label(p: str) -> str:
                 try:
                     pt = await self.ols.get_term(p)
-                    parent_labels.append(f"{p} {pt.label}" if pt else p)
                 except Exception:
-                    parent_labels.append(p)
+                    return p
+                return f"{p} {pt.label}" if pt else p
+
+            parent_labels = list(await asyncio.gather(*(parent_label(p) for p in sorted(parents)[:6])))
             return {
+                **({"lookup_error": lookup_error} if lookup_error else {}),
                 "curie": c,
                 "mention": a.mention,
                 "implied": a.implied,

@@ -67,6 +67,8 @@ file, so the same phrase is answered better next time. People stay in charge: a 
 
 ### Example
 
+Summarised here; the CLI prints the same results as JSON.
+
 ```text
 $ description-to-ontology-plus-mcp identify "Cystic fibrosis (OMIM 219700; ICD-10 E84.0; ORPHA:586) from
   CFTR rs113993960; HGNC:1884; ENSG00000001626; tyrosine CAS 60-18-4; MeSH D003550; PMID 31740819."
@@ -290,6 +292,9 @@ same candidate, it lists them all (for example `source: ols,mydisease,monarch`) 
 | `pubtator_text` (PubTator3 annotator) | Tags genes, diseases, chemicals, species and variants in your whole text (slow; background) | none |
 | `bioportal` (NCBO BioPortal) | 1,000+ ontologies, and a fast **text annotator** | **required** (free) |
 | `uniprot` | Proteins by name. Off by default; a template for adding any JSON API without code | none |
+| `quickgo` (EMBL-EBI QuickGO) | Is a gene annotated to a GO function or process (including curators' NOT)? Used by `check_consistency` | none |
+| `maxo_annotations` (Monarch, MAxO) | Curated treatments and diagnostics for a MONDO disease, with the phenotype targeted and a PMID | none |
+| `dismech` (Monarch DisMech) | A disease's mechanism page and the papers it cites | none |
 
 The catalogue is [`knowledge/sources.yaml`](knowledge/sources.yaml). Each entry says, in plain words,
 what the source is good for and not good for, which concept kinds it covers, which IDs it returns, its rate
@@ -360,6 +365,7 @@ services, so an MCP client can approve lookups automatically and ask before anyt
 
 | MCP tool | REST | Purpose |
 |---|---|---|
+| `status` | `GET /status` | Which brain and model are active, knowledge counts, routes |
 | `what_does_this_refer_to` | `POST /refer` | **Start here.** The grouped answer (server brain) or the context and steps for the calling AI (client brain) |
 | `analyze_text` | `POST /analyze` | Whole pipeline in one call, full detail (needs a server-side brain) |
 | `identify_ids` | `POST /identify` | IDs written in the text, and what each refers to |
@@ -413,7 +419,8 @@ entries → feedback / confirm / reject → promote good runs to examples → ev
 The reading (what the text is about, which concepts to look up) and the choosing (which candidate
 ID fits) can be done by any of these. Everything else (grounding, verification, codes, connections,
 learning) is the same whichever you pick, and **the model can never invent an ID**: it can only
-choose from candidates the ontology services returned, and the pipeline rejects anything else.
+choose from candidates the ontology services returned, and the pipeline rejects anything else. In client mode the calling AI chooses, and `record_analysis`
+accepts any ID that really exists (checked at its source); one that does not is dropped.
 
 | How you pay | Set `DESCRIPTION_TO_ONTOLOGY_BRAIN` to | What happens |
 |---|---|---|
@@ -536,6 +543,24 @@ curl -s localhost:8000/refer    -H 'content-type: application/json' -d '{"text":
 curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"curies":["NCBIGene:1080","MONDO:0009061"]}'
 ```
 
+### Command line
+
+Every command prints JSON. Run `description-to-ontology-plus-mcp <command> --help` for its options.
+
+| Command | What it does |
+|---|---|
+| `mcp` / `api` | Run the MCP server (stdio or streamable HTTP) / the REST API, which also serves `/mcp` |
+| `refer`, `analyze` | What a text refers to; the full pipeline (both need a server-side model for the full answer) |
+| `identify` | IDs written in a text, resolved |
+| `ground`, `lookup` | Candidates for one concept; details of one ID |
+| `connect`, `neighbours` | Literature connections between IDs; one hop out from one ID |
+| `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
+| `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
+| `validate`, `schemas` | Check the knowledge files (exits 1 on errors); write their JSON Schemas |
+| `export` | A saved run as KGX nodes and edges |
+| `sources`, `ask` | The outside sources and whether each is on; ask one directly |
+| `status`, `llm`, `keys` | Configuration; model providers and their models; store, list or remove API keys |
+
 ### MCP over HTTP (for a shared server)
 
 The REST API also serves MCP (streamable HTTP) at `/mcp`, so one process does both:
@@ -546,9 +571,11 @@ serve MCP on its own:
 DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
-Either way, the endpoint only answers requests addressed to an allowed host name (protection against
-DNS rebinding). The default is localhost. Add your server's name with
-`DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS`.
+Either way, the server only answers requests addressed to an allowed host name, and refuses requests
+that web pages on other sites send (protection against DNS rebinding). The default is localhost. Add
+your server's name with `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS`. With the refine route on and
+`DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` set, `/mcp` needs the token. The stand-alone server warns at
+start-up when it would expose the refine tools beyond this computer without one.
 
 ### Linux container (Podman)
 
@@ -565,7 +592,7 @@ To keep learned dictionary entries and saved runs between containers, mount the 
 With rootless Podman, add `--userns=keep-id` so the container can write to it:
 
 ```bash
-podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z description-to-ontology-plus-mcp
+podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
 ```
 
 Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. To
@@ -580,23 +607,26 @@ CI builds this image with Podman on Linux and checks that the API answers inside
 | `DESCRIPTION_TO_ONTOLOGY_BRAIN` | `client` (`anthropic` if `ANTHROPIC_API_KEY` is set) | Who reasons: `client`, or a provider (see [Any LLM](#any-llm-a-subscription-an-api-key-or-a-local-model)) |
 | `DESCRIPTION_TO_ONTOLOGY_MODEL` | `claude-opus-5-5` for Claude; the loaded model for a local server | The model at that provider |
 | `DESCRIPTION_TO_ONTOLOGY_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server (another host or port) |
+| `DESCRIPTION_TO_ONTOLOGY_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one (or `keys set openai-compatible`) |
 | `DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS` | – | Output token limit sent to OpenAI-compatible servers |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
+| `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
 | `DESCRIPTION_TO_ONTOLOGY_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
 | `DESCRIPTION_TO_ONTOLOGY_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
-| `DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR` | `./knowledge` | Where examples, guidelines, the dictionary and runs live |
+| `DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR` | `./knowledge` if it exists, then the checkout's `knowledge/`, then `~/.description-to-ontology-plus-mcp/knowledge` (seeded on first use; what `uvx` and plugin users get) | Where examples, guidelines, the dictionary and runs live |
 | `DESCRIPTION_TO_ONTOLOGY_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
-| `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` | – | If set, REST `/refine/*` and the API's `/mcp` need `Authorization: Bearer <token>` |
-| `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` (any port) | Host names the HTTP MCP endpoint answers, comma-separated (`name` or `name:*` for any port) |
+| `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` | – | If set, REST `/refine/*` and `/mcp` (when the refine route is on) need `Authorization: Bearer <token>` |
+| `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` (any port) | Host names the HTTP server answers, comma-separated (`name`, or `name:*` for any port; `*` for any host, only behind a proxy that checks it) |
 | `DESCRIPTION_TO_ONTOLOGY_OLS_URL` | EBI OLS4 | Point at a local OLS instance if you run one |
+| `DESCRIPTION_TO_ONTOLOGY_MYGENE_URL` | `https://mygene.info/v3` | Another MyGene.info instance |
+| `DESCRIPTION_TO_ONTOLOGY_HTTP_TIMEOUT` | `30` | Seconds before an outside service is given up on (each is retried with backoff) |
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
 `knowledge/config.yaml` also holds `learning`, `literature`, `code_systems` and `identifier_patterns`.
 
 **Running it publicly:** the refine route writes files, and so does learning. On a shared server,
 either expose only `analyze` or set `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN`, and consider
-`auto_learn: false`. The API's `/mcp` uses the same admin token. The stand-alone
-`mcp --transport streamable-http` has no auth of its own, so put it behind a reverse proxy that adds auth. The outside sources are free public services, so don't hammer them. Each
+`auto_learn: false`. `/mcp` uses the same admin token, in the API and in the stand-alone
+`mcp --transport streamable-http`. For anything beyond a token, put it behind a reverse proxy. The outside sources are free public services, so don't hammer them. Each
 source has its own rate limit in `sources.yaml`. The client caches results, limits concurrency and
 retries with backoff. A lookup that still fails is reported as a warning and the run is flagged for
 review, so a failure never looks like "no such term".

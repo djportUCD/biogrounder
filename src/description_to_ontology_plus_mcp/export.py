@@ -155,7 +155,8 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
                     primary_knowledge_source="infores:description-to-ontology",
                 )
             )
-    return {"nodes": list(nodes.values()), "edges": edges}
+    unique = {e["id"]: e for e in reversed(edges)}  # KGX edge ids must be unique; the first one wins
+    return {"nodes": list(nodes.values()), "edges": list(reversed(unique.values()))}
 
 
 def as_jsonl(rows: list[dict]) -> str:

@@ -27,7 +27,8 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_refer.py` | `what_does_this_refer_to`, identifiers written in text, medical codes, Monarch links. |
 | `test_sources.py` | Each outside-source adapter. |
 | `test_llm.py` | Any LLM as the server-side model: provider settings, structured-output fallbacks, validation and retry. |
-| `test_servers.py` | The MCP server and the REST API. |
+| `test_servers.py` | The MCP server and the REST API, including `/mcp` inside the API and every tool's annotations. |
+| `test_hardening.py` | Failure modes: an outage never looks like "no such term", proposals stay in their folder, the host and token guards, full curated profiles, honest scoring. |
 | `test_live.py` | The same against the real services. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,

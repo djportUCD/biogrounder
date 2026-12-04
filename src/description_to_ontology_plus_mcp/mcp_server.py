@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -30,6 +31,8 @@ from .models import (
     Relation,
 )
 from .pipeline import BrainUnavailable, Engine
+from .security import quiet_http_logs
+from .sources import SourceError
 
 INSTRUCTIONS = """THE QUESTION THIS SERVER ANSWERS: "What disease, function, gene, tissue, cell type, chemical, \
 pathway, organism, assay, ontology term, medical code or ID does this description refer to?"
@@ -148,9 +151,12 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "refine_list_guidelines",
             "refine_list_dictionary",
             "list_proposals",
-            "run_tests",
         ],
         _LOCAL_READ,
+    ),
+    # Runs pytest in a subprocess (up to minutes; live=True reaches outside services): clients should ask first.
+    "run_tests": ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
     ),
     **dict.fromkeys(
         [
@@ -213,7 +219,7 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
     """Only answer requests addressed to an allowed host, from an allowed browser origin (DNS rebinding)."""
     hosts = list(settings.allowed_hosts)
     return TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
+        enable_dns_rebinding_protection="*" not in hosts,  # "*": any host (behind a proxy that checks it)
         allowed_hosts=hosts,
         allowed_origins=[f"{scheme}://{h}" for h in hosts for scheme in ("http", "https")],
     )
@@ -229,6 +235,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         version=__version__,
         website_url="https://github.com/djportUCD/description-to-ontology-plus-mcp",
     )
+    quiet_http_logs()  # after MCPServer, which sets logging up at INFO: request URLs can carry API keys
 
     def tool():
         """mcp.tool with the annotations listed in TOOL_ANNOTATIONS (every tool must be listed)."""
@@ -346,7 +353,10 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         async def lookup_term(curie: str) -> dict:
             """Details for one ID (e.g. MONDO:0010679, GO:0005254, NCBIGene:4780, Reactome:R-HSA-9759194):
             label, definition, synonyms, cross-references, obsolete status."""
-            term = await engine().resolve(curie)
+            try:
+                term = await engine().resolve(curie)
+            except (httpx.HTTPError, SourceError) as exc:
+                return {"error": f"could not look up {curie} ({type(exc).__name__}); the service may be down"}
             return term.model_dump() if term else {"error": f"{curie} not found"}
 
         # ------------------------------------------------------------ outside help

@@ -5,11 +5,12 @@ Interactive docs at /docs once running.
 
 from __future__ import annotations
 
-import secrets
 from contextlib import asynccontextmanager
+from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import __version__
 from .brain import BrainError
@@ -25,10 +26,15 @@ from .models import (
     Relation,
 )
 from .pipeline import BrainUnavailable, Engine
+from .security import HostGuard, TokenGuard, bearer_ok, quiet_http_logs
+from .sources import SourceError
+
+# Text to read: surrounding whitespace removed, then at least one character.
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60_000)]
 
 
 class AnalyzeIn(BaseModel):
-    text: str = Field(min_length=1, max_length=60_000)
+    text: Text
     focus: str | None = None
 
 
@@ -105,12 +111,12 @@ class AskIn(BaseModel):
 
 
 class ScanIn(BaseModel):
-    text: str = Field(min_length=1, max_length=60_000)
+    text: Text
     wait_seconds: float = Field(default=45, ge=0, le=120)
 
 
 class TextIn(BaseModel):
-    text: str = Field(min_length=1, max_length=60_000)
+    text: Text
 
 
 class ConnectionsIn(BaseModel):
@@ -139,29 +145,9 @@ class ReviewIn(BaseModel):
     note: str = ""
 
 
-def _require_token(asgi, token: str | None):
-    """Wrap an ASGI app so HTTP requests must carry 'Authorization: Bearer <token>' (when a token is set)."""
-    if token is None:
-        return asgi
-    expected = f"Bearer {token}".encode()
-
-    async def guarded(scope, receive, send):
-        if scope["type"] == "http":
-            got = dict(scope.get("headers") or []).get(b"authorization", b"")
-            if not secrets.compare_digest(got, expected):
-                body = b'{"detail": "/mcp needs Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>"}'
-                await send(
-                    {"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"application/json")]}
-                )
-                await send({"type": "http.response.body", "body": body})
-                return
-        await asgi(scope, receive, send)
-
-    return guarded
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    quiet_http_logs()
     state: dict[str, Engine] = {}
 
     # The MCP server rides along at /mcp (streamable HTTP), sharing this app's Engine.
@@ -173,9 +159,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         state["engine"] = Engine(settings)
-        async with mcp.session_manager.run():
-            yield
-        await state["engine"].aclose()
+        try:
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            await state["engine"].aclose()
 
     app = FastAPI(
         title="Description to Ontology",
@@ -191,8 +179,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def require_admin(authorization: str | None = Header(default=None)) -> None:
         if settings.admin_token is None:
             return
-        expected = f"Bearer {settings.admin_token}"
-        if not authorization or not secrets.compare_digest(authorization, expected):
+        if not bearer_ok(authorization, settings.admin_token):
             raise HTTPException(
                 401, "refine endpoints need 'Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>'"
             )
@@ -209,6 +196,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def analyze(body: AnalyzeIn):
             try:
                 return await engine().analyze(body.text, focus=body.focus)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             except BrainUnavailable as exc:
                 raise HTTPException(503, str(exc)) from exc
             except BrainError as exc:
@@ -219,6 +208,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             """What disease / function / gene / tissue / chemical / code / ID does this description refer to?"""
             try:
                 return await engine().what_does_this_refer_to(body.text, body.focus)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             except BrainError as exc:
                 raise HTTPException(502, str(exc)) from exc
 
@@ -255,7 +246,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @r.get("/terms/{curie}")
         async def term(curie: str) -> dict:
-            t = await engine().resolve(curie)
+            try:
+                t = await engine().resolve(curie)
+            except (httpx.HTTPError, SourceError) as exc:
+                raise HTTPException(503, f"could not look up {curie} ({type(exc).__name__}); try again later") from exc
             if t is None:
                 raise HTTPException(404, f"{curie} not found")
             return t.model_dump()
@@ -411,6 +405,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def list_examples() -> dict:
             return {"examples": [e.model_dump() for e in engine().store.list_examples()]}
 
+        @f.get("/examples/{example_id}", response_model=Example)
+        def get_example(example_id: str):
+            ex = engine().store.get_example(example_id)
+            if ex is None:
+                raise HTTPException(404, "example not found")
+            return ex
+
         @f.post("/examples", response_model=Example)
         def add_example(body: ExampleIn):
             store = engine().store
@@ -471,8 +472,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.include_router(f)
 
-    # Last, so every REST route above matches first. With an admin token set, /mcp needs it too:
-    # the MCP tools include the refine ones.
-    app.mount("/", _require_token(mcp_app, settings.admin_token))
+    # Last, so every REST route above matches first.
+    app.mount("/", mcp_app)
+    # With the refine route on and an admin token set, /mcp needs the token too: its tools include the
+    # refine ones. Every route only answers allowed host names (DNS-rebinding protection).
+    app.add_middleware(TokenGuard, token=settings.admin_token if "refine" in settings.routes else None)
+    app.add_middleware(HostGuard, allowed_hosts=settings.allowed_hosts)
 
     return app

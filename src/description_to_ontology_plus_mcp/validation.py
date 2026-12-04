@@ -92,15 +92,22 @@ def score_example(
         for x in a.xrefs:
             equivalents[x] = a.curie  # type: ignore[assignment]
 
-    used: set[str] = set()
-    found, missed = [], []
-    for exp in example.annotations:
+    # Exact IDs first, so a term that also accepts another term's ID can't take it from that term.
+    hits: dict[int, str] = {i: e.curie for i, e in enumerate(example.annotations) if e.curie in predicted}
+    used: set[str] = set(hits.values())
+    for i, exp in enumerate(example.annotations):
+        if i in hits:
+            continue
         targets = {exp.curie, *exp.acceptable}
-        hit = next((p for p in sorted(predicted) if _same(p, targets, equivalents)), None)
-        hit = hit or next((equivalents[t] for t in targets if t in equivalents), None)
+        hit = next((p for p in sorted(predicted - used) if _same(p, targets, equivalents)), None)
+        hit = hit or next((equivalents[t] for t in targets if t in equivalents and equivalents[t] not in used), None)
         if hit:
             used.add(hit)
-            found.append({"expected": exp.curie, "label": exp.label, "found_as": hit, "kind": exp.kind})
+            hits[i] = hit
+    found, missed = [], []
+    for i, exp in enumerate(example.annotations):
+        if i in hits:
+            found.append({"expected": exp.curie, "label": exp.label, "found_as": hits[i], "kind": exp.kind})
         else:
             missed.append(exp)
 
@@ -148,7 +155,7 @@ def score_example(
     half_credit = min(half_credit, 0.5 * len(missed))
 
     tp, fp, fn = len(found), len(extra), len(missed)
-    union = len(predicted | {e.curie for e in example.annotations}) or 1
+    union = tp + fp + fn or 1  # a matched pair (expected, found as) counts once
     return {
         "example": example.id,
         "expected": len(example.annotations),

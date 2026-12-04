@@ -52,19 +52,17 @@ class GeneClient:
         if f"id:{gene_id}" in self._cache:
             hit = self._cache[f"id:{gene_id}"]
             return hit[0].model_copy() if hit else None
-        try:
-            r = await self._send(
-                f"{self.base}/gene/{gene_id}",
-                params={
-                    "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"
-                },
-            )
-            if r.status_code == 404:
-                return None
-            r.raise_for_status()
-            h = r.json()
-        except httpx.HTTPError:
+        # Errors propagate: an outage must not look like "this gene does not exist". Only a 404 means that.
+        r = await self._send(
+            f"{self.base}/gene/{gene_id}",
+            params={
+                "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"
+            },
+        )
+        if r.status_code == 404:
             return None
+        r.raise_for_status()
+        h = r.json()
         if not h.get("entrezgene"):
             self._cache[f"id:{gene_id}"] = []
             return None

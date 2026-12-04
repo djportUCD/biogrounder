@@ -292,7 +292,8 @@ def monarch_association(request):
         if category.endswith("PhenotypicFeatureAssociation")
         else []
     )
-    return Response(200, json={"items": rows, "total": len(rows)})
+    offset, limit = int(request.url.params.get("offset", 0)), int(request.url.params.get("limit", 20))
+    return Response(200, json={"items": rows[offset : offset + limit], "total": len(rows)})  # paged
 
 
 def monarch_semsim_search(request):
@@ -620,6 +621,7 @@ def knowledge_dir(tmp_path, monkeypatch) -> Path:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", "client")
+    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS", "testserver,localhost,localhost:*")  # TestClient's host
     return dest
 
 

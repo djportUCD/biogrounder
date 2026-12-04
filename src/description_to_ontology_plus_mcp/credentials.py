@@ -52,8 +52,11 @@ def _read_file() -> dict:
 def _write_file(data: dict) -> None:
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = KEY_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    with contextlib.suppress(OSError):  # 0600 where the OS supports it
+    # Created 0600 (where the OS supports it), so the keys are never readable by others, even briefly.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=1))
+    with contextlib.suppress(OSError):  # an existing file keeps its old mode on some systems
         tmp.chmod(stat.S_IRUSR | stat.S_IWUSR)
     tmp.replace(KEY_FILE)
 

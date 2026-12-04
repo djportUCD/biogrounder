@@ -109,8 +109,10 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     import logging
 
-    for noisy in ("httpx", "httpx2", "httpcore", "anthropic"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    from .security import quiet_http_logs
+
+    quiet_http_logs()
+    logging.getLogger("anthropic").setLevel(logging.WARNING)
     settings = Settings()
     if getattr(args, "routes", None):
         settings.routes = tuple(r.strip() for r in args.routes.split(",") if r.strip())
@@ -122,11 +124,20 @@ def main(argv: list[str] | None = None) -> None:
         if args.transport == "stdio":
             server.run("stdio")
         else:
-            from .mcp_server import transport_security
+            import uvicorn
 
-            server.run(
-                "streamable-http", host=args.host, port=args.port, transport_security=transport_security(settings)
-            )
+            from .mcp_server import transport_security
+            from .security import HostGuard, TokenGuard
+
+            app = server.streamable_http_app(transport_security=transport_security(settings), host=args.host)
+            token = settings.admin_token if "refine" in settings.routes else None
+            if token is None and "refine" in settings.routes and args.host not in ("127.0.0.1", "localhost", "::1"):
+                print(
+                    "warning: the refine tools (which change the knowledge files) are open to anyone who can reach "
+                    f"{args.host}:{args.port}. Set DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN, or DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze.",
+                    file=sys.stderr,
+                )
+            uvicorn.run(HostGuard(TokenGuard(app, token), settings.allowed_hosts), host=args.host, port=args.port)
         return
 
     if args.cmd == "keys":
@@ -154,7 +165,13 @@ def main(argv: list[str] | None = None) -> None:
         uvicorn.run(create_app(settings), host=args.host, port=args.port)
         return
 
-    asyncio.run(_run_command(args, settings))
+    from .brain import BrainError
+    from .pipeline import BrainUnavailable
+
+    try:
+        asyncio.run(_run_command(args, settings))
+    except (KeyError, ValueError, BrainError, BrainUnavailable) as exc:
+        sys.exit(f"error: {exc.args[0] if isinstance(exc, KeyError) and exc.args else exc}")
 
 
 async def _run_command(args, settings: Settings) -> None:

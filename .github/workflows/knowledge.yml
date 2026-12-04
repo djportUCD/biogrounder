@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (setup-uv publishes no major tag)
       - run: uv sync --locked --no-dev
       - name: Check the files and every ID in them (public services, no keys)
         run: |

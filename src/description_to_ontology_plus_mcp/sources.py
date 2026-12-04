@@ -20,6 +20,7 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any, ClassVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, Field
@@ -102,6 +103,9 @@ def iri_to_curie(iri: str) -> str | None:
     """http://purl.obolibrary.org/obo/MONDO_0010679 -> MONDO:0010679 (also ...bao#BAO_0002167)."""
     m = _IRI_ID.search(iri or "")
     return f"{m.group(1).upper()}:{m.group(2)}" if m else None
+
+
+_CLOSING: set[asyncio.Task] = set()  # old clients being closed in the background
 
 
 # ====================================================================== adapters
@@ -291,7 +295,7 @@ class MonarchAdapter(Adapter):
     async def entity(self, curie: str) -> dict | None:
         """Monarch's knowledge-graph record for one ID: the codes it maps to, and linked terms (the
         MONDO diseases a gene causes, or the genes that cause a disease). None if Monarch lacks it."""
-        data = await self._get(f"/entity/{curie}")
+        data = await self._get(f"/entity/{quote(curie, safe=':')}")
         if not isinstance(data, dict) or not data.get("id"):
             return None
         ids = [
@@ -323,7 +327,8 @@ class MonarchAdapter(Adapter):
         """For each subject term, its best match among the objects: {subject: {match, score, subsumer, label}}."""
         if not subjects or not objects:
             return {}
-        data = await self._get(f"/semsim/compare/{','.join(subjects)}/{','.join(objects)}", {"metric": metric})
+        subs, objs = (",".join(quote(x, safe=":") for x in xs) for xs in (subjects, objects))
+        data = await self._get(f"/semsim/compare/{subs}/{objs}", {"metric": metric})
         out = {}
         for sid, m in ((data or {}).get("subject_best_matches") or {}).items():
             out[sid] = {
@@ -341,16 +346,25 @@ class MonarchAdapter(Adapter):
         "MGI": "biolink:GeneToPhenotypicFeatureAssociation",
     }
 
-    async def phenotypes_of(self, curie: str, limit: int = 500) -> list[dict]:
-        """The curated phenotypes of a disease (MONDO) or gene (HGNC, MGI): [{id, label}]."""
+    async def phenotypes_of(self, curie: str, page: int = 500, max_rows: int = 5000) -> list[dict]:
+        """The curated phenotypes of a disease (MONDO) or gene (HGNC, MGI): [{id, label}], every page of them.
+        Negated associations ("does NOT have") are left out."""
         category = self.PHENOTYPE_CATEGORY.get(curie.split(":")[0])
         if not category:
             return []
-        data = await self._get("/association", {"subject": curie, "category": category, "limit": limit})
         seen: dict[str, str] = {}
-        for row in (data or {}).get("items") or []:
-            if isinstance(row, dict) and row.get("object"):
-                seen.setdefault(row["object"], row.get("object_label") or "")
+        offset = 0
+        while offset < max_rows:
+            data = await self._get(
+                "/association", {"subject": curie, "category": category, "limit": page, "offset": offset}
+            )
+            items = (data or {}).get("items") or []
+            for row in items:
+                if isinstance(row, dict) and row.get("object") and not row.get("negated"):
+                    seen.setdefault(row["object"], row.get("object_label") or "")
+            offset += len(items)
+            if not items or offset >= int((data or {}).get("total") or 0):
+                break
         return [{"id": k, "label": v} for k, v in seen.items()]
 
     async def semsim_search(self, termset: list[str], group: str = "Human Diseases", limit: int = 50) -> list[dict]:
@@ -569,7 +583,10 @@ class PubTatorAdapter(Adapter):
             db, ident = h.get("db"), str(h.get("db_id") or "")
             cand: Candidate | None = None
             if db == "ncbi_gene" and ident.isdigit():
-                cand = await self.genes.get(f"NCBIGene:{ident}")
+                try:
+                    cand = await self.genes.get(f"NCBIGene:{ident}")
+                except httpx.HTTPError:
+                    cand = None  # a hint, not an answer: skip it when MyGene is unreachable
                 # Keep to the configured species: "(human)" / "(mouse)" in the label.
                 if cand and species and not any(f"({s})" in cand.label for s in species):
                     cand = None
@@ -828,7 +845,10 @@ class PubTatorTextAdapter(Adapter):
             curie = f"{prefix}:{one}" if one else f"{prefix}:?"
             label, note = "", ""
             if prefix == "NCBIGene" and one.isdigit():
-                g = await self.genes.get(curie)
+                try:
+                    g = await self.genes.get(curie)
+                except httpx.HTTPError:
+                    g = None
                 label = g.label if g else ""
             elif prefix == "MESH" and typ == "Disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
                 c = await md.mondo_for_xref("mesh", one)
@@ -996,10 +1016,14 @@ class CuratedTableAdapter(Adapter):
 
     key_column = "disease_id"
 
+    RETRY_AFTER = 600.0  # after a failed download, wait this long before trying again
+
     def __init__(self, spec: SourceSpec, timeout: float, key: str | None = None):
-        super().__init__(spec, max(timeout, 120.0), key)
+        super().__init__(spec, timeout, key)
+        self._client.timeout = httpx.Timeout(max(timeout, 120.0), connect=10.0)  # a big file, but fail fast if down
         self._index: dict[str, list[dict]] | None = None
         self._loaded = 0.0
+        self._failed = -self.RETRY_AFTER
         self._load_lock = asyncio.Lock()
 
     async def search(self, query, kind, limit=5):
@@ -1007,15 +1031,30 @@ class CuratedTableAdapter(Adapter):
 
     async def rows_for(self, curie: str) -> list[dict]:
         async with self._load_lock:
-            if self._index is None or time.monotonic() - self._loaded > 86400:
-                text = await self._request("GET", self.spec.params.get("file") or self.base, text=True)
-                index: dict[str, list[dict]] = {}
-                for row in csv.DictReader(io.StringIO(text or ""), delimiter="\t"):
-                    if row.get(self.key_column):
-                        index.setdefault(row[self.key_column], []).append(row)
-                self._index, self._loaded = index, time.monotonic()
-                self._cache.clear()  # the parsed index is kept; the raw file is not
-        return self._index.get(curie, [])
+            now = time.monotonic()
+            if self._index is None or now - self._loaded > 86400:
+                if now - self._failed < self.RETRY_AFTER:
+                    if self._index is None:
+                        raise SourceError(f"{self.spec.id}: download failed recently; trying again in a few minutes")
+                else:
+                    try:
+                        text = await self._request("GET", self.spec.params.get("file") or self.base, text=True)
+                        if not text:
+                            raise SourceError(f"{self.spec.id}: the file is missing or empty")
+                    except Exception:
+                        self._failed = time.monotonic()
+                        self._cache.clear()
+                        if self._index is None:
+                            raise
+                        text = None  # keep yesterday's copy rather than nothing
+                    if text:
+                        index: dict[str, list[dict]] = {}
+                        for row in csv.DictReader(io.StringIO(text), delimiter="\t"):
+                            if row.get(self.key_column):
+                                index.setdefault(row[self.key_column], []).append(row)
+                        self._index, self._loaded = index, time.monotonic()
+                        self._cache.clear()  # the parsed index is kept; the raw file is not
+        return (self._index or {}).get(curie, [])
 
 
 class MaxoAnnotationsAdapter(CuratedTableAdapter):
@@ -1163,7 +1202,9 @@ class SourceRegistry:
             a = ADAPTERS[spec.adapter](spec, self.timeout, key)
         if cached:
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(cached[1].aclose())
+                task = asyncio.get_running_loop().create_task(cached[1].aclose())
+                _CLOSING.add(task)
+                task.add_done_callback(_CLOSING.discard)
         self._adapters[spec.id] = (fingerprint, a)
         return a
 

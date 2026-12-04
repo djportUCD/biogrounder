@@ -1,0 +1,9 @@
+# Kept out of the image: local state and anything private.
+.git
+.venv
+**/__pycache__
+*.pyc
+.pytest_cache
+.env
+knowledge/runs
+knowledge/proposals

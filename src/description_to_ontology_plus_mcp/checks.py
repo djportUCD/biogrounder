@@ -53,6 +53,19 @@ def _unknown_keys(data: dict, model: type[BaseModel], where: str) -> list[str]:
     return out
 
 
+def _load_mapping(path: Path, errors: list[str]) -> dict:
+    """A knowledge file's top-level mapping; a parse error or wrong shape is recorded, and {} returned."""
+    try:
+        data = _load_yaml(path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        errors.append(f"{path.name}: not valid YAML: {exc}".splitlines()[0])
+        return {}
+    if not isinstance(data, dict):
+        errors.append(f"{path.name}: expected a mapping at the top level")
+        return {}
+    return data
+
+
 def check_files(root: Path) -> dict[str, Any]:
     """Offline checks of the knowledge folder: every file parses, fields are known, IDs are well formed."""
     errors: list[str] = []
@@ -77,7 +90,7 @@ def check_files(root: Path) -> dict[str, Any]:
             data = _load_yaml(p.read_text(encoding="utf-8")) or {}
             data.setdefault("id", p.stem)
             ex = Example.model_validate(data)
-        except (ValidationError, Exception) as exc:
+        except Exception as exc:  # bad YAML or a bad shape: report it and go on
             errors.append(f"{where}: {exc}".splitlines()[0])
             continue
         errors += _unknown_keys(data, Example, where)
@@ -102,7 +115,7 @@ def check_files(root: Path) -> dict[str, Any]:
 
     dict_path = root / "dictionary.yaml"
     if dict_path.exists():
-        data = _load_yaml(dict_path.read_text(encoding="utf-8")) or {}
+        data = _load_mapping(dict_path, errors)
         seen: set[tuple[str, str]] = set()
         for i, row in enumerate(data.get("entries") or []):
             where = f"dictionary.yaml entries[{i}]"
@@ -120,7 +133,7 @@ def check_files(root: Path) -> dict[str, Any]:
 
     guide_path = root / "guidelines.yaml"
     if guide_path.exists():
-        data = _load_yaml(guide_path.read_text(encoding="utf-8")) or {}
+        data = _load_mapping(guide_path, errors)
         gids = set()
         for i, row in enumerate(data.get("guidelines") or []):
             try:
@@ -138,7 +151,7 @@ def check_files(root: Path) -> dict[str, Any]:
 
         from .models import EntityKind
 
-        cfg = _load_yaml(cfg_path.read_text(encoding="utf-8")) or {}
+        cfg = _load_mapping(cfg_path, errors)
         kinds = set(get_args(EntityKind))
         for k in cfg.get("kind_ontologies") or {}:
             if k not in kinds:
@@ -350,7 +363,7 @@ class Proposal(BaseModel):
     evidence: list[str] = Field(
         default_factory=list, description="Run IDs, test names, IDs, PMIDs or links that support it."
     )
-    created: str = ""
+    created: str = Field(default="", description="Set by the server when the proposal is saved.")
     by: str = Field(default="", description="Who or what drafted it (e.g. the AI app and model). Optional.")
 
 
@@ -378,7 +391,7 @@ def _check_change(kind: str, change: str) -> list[str]:
 
 def propose_change(root: Path, proposal: Proposal, repository: str = DEFAULT_REPOSITORY) -> dict[str, Any]:
     """Save the proposal under knowledge/proposals/ and build the GitHub link a person can open to submit it."""
-    proposal.created = proposal.created or now()
+    proposal.created = now()  # set here, never taken from the caller: it becomes part of the file name
     problems = _check_change(proposal.kind, proposal.change)
     folder = root / "proposals"
     folder.mkdir(parents=True, exist_ok=True)
@@ -386,6 +399,8 @@ def propose_change(root: Path, proposal: Proposal, repository: str = DEFAULT_REP
     path, n = folder / f"{stem}.yaml", 2
     while path.exists():
         path, n = folder / f"{stem}-{n}.yaml", n + 1
+    if not path.resolve().is_relative_to(folder.resolve()):
+        raise ValueError("the proposal title does not make a safe file name")
     path.write_bytes(_dump_yaml(proposal.model_dump()).encode("utf-8"))
 
     # Fill the fields of the "proposal" issue form (.github/ISSUE_TEMPLATE/proposal.yml) by their ids.

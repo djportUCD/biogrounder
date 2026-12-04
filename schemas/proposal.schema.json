@@ -46,6 +46,7 @@
     },
     "created": {
       "default": "",
+      "description": "Set by the server when the proposal is saved.",
       "title": "Created",
       "type": "string"
     },

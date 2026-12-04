@@ -52,6 +52,8 @@ from .outputs import (
     KgxOut,
     LearningContextOut,
     NeighboursOut,
+    OmopOut,
+    PhenopacketOut,
     ProposalOut,
     ProposalsOut,
     ReadTestOut,
@@ -184,6 +186,8 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "read_test",
             "get_run",
             "export_run_kgx",
+            "export_run_phenopacket",
+            "export_run_omop",
             "list_runs",
             "lookup_dictionary",
             "refine_list_examples",
@@ -539,6 +543,26 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
 
             r = engine().store.get_run(run_id)
             return run_to_kgx(r) if r else {"error": f"run {run_id} not found"}
+
+        @tool()
+        def export_run_phenopacket(run_id: str) -> PhenopacketOut:
+            """A saved run as a GA4GH Phenopacket v2: its phenotypes (with the supporting words as evidence),
+            diseases, candidate genes (under the disease) and medical actions. It describes the text, not a
+            patient. Terms with an obsolete or unverified ID are listed in left_out instead."""
+            from .phenopacket import run_to_phenopacket
+
+            r = engine().store.get_run(run_id)
+            return run_to_phenopacket(r) if r else {"error": f"run {run_id} not found"}
+
+        @tool()
+        def export_run_omop(run_id: str) -> OmopOut:
+            """A saved run's disease, phenotype and medical-action codes as OMOP SOURCE_TO_CONCEPT_MAP rows
+            (SNOMED, ICD10CM, MeSH, HPO, Mondo, ORPHAcode, ...). Concept IDs are 0 until mapped with the user's
+            own Athena vocabularies (CLI: biogrounder export RUN --format omop --athena <folder>)."""
+            from .omop import run_to_omop
+
+            r = engine().store.get_run(run_id)
+            return run_to_omop(r) if r else {"error": f"run {run_id} not found"}
 
         @tool()
         def list_runs(status: str | None = None, limit: int = 20) -> RunsOut:

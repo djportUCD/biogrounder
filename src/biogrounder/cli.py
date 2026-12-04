@@ -72,9 +72,15 @@ def main(argv: list[str] | None = None) -> None:
     cs = sub.add_parser("consistency", help="do the grounded terms agree with curated knowledge? (a run, or IDs)")
     cs.add_argument("ids", nargs="*")
     cs.add_argument("--run")
-    ex = sub.add_parser("export", help="write a saved run as a KGX graph: <out>_nodes.jsonl and <out>_edges.jsonl")
+    ex = sub.add_parser(
+        "export",
+        help="write a saved run as a KGX graph (<out>_nodes.jsonl, <out>_edges.jsonl), a GA4GH Phenopacket "
+        "(<out>.phenopacket.json) or OMOP SOURCE_TO_CONCEPT_MAP rows (<out>.source_to_concept_map.tsv)",
+    )
     ex.add_argument("run")
+    ex.add_argument("--format", choices=["kgx", "phenopacket", "omop"], default="kgx")
     ex.add_argument("--out", help="file prefix (default: the run_id)")
+    ex.add_argument("--athena", help="omop: your Athena vocabulary folder (CONCEPT.csv, CONCEPT_RELATIONSHIP.csv)")
     sm = sub.add_parser("schemas", help="write JSON Schemas for the knowledge files (for editors and CI)")
     sm.add_argument("--out", default="schemas")
     sc = sub.add_parser("score", help="score an answer to a worked example: a saved run or a list of IDs")
@@ -239,16 +245,36 @@ async def _run_command(args, settings: Settings) -> None:
         elif args.cmd == "export":
             from pathlib import Path
 
-            from .export import as_jsonl, run_to_kgx
-
             run = engine.store.get_run(args.run)
             if run is None:
                 sys.exit(f"run {args.run} not found")
-            graph, prefix = run_to_kgx(run), args.out or args.run
-            for part in ("nodes", "edges"):
-                path = Path(f"{prefix}_{part}.jsonl")
-                path.write_bytes(as_jsonl(graph[part]).encode("utf-8"))  # noqa: ASYNC240 (one-shot CLI)
-                print(f"{path} ({len(graph[part])} {part})")
+            prefix = args.out or args.run
+            if args.format == "phenopacket":
+                from .phenopacket import run_to_phenopacket
+
+                out = run_to_phenopacket(run)
+                path = Path(f"{prefix}.phenopacket.json")
+                path.write_bytes(json.dumps(out["phenopacket"], indent=2).encode("utf-8"))  # noqa: ASYNC240
+                print(path)
+                for item in out["left_out"]:
+                    print(f"left out {item['id']} ({item['mention']}): {item['why']}", file=sys.stderr)
+            elif args.format == "omop":
+                from .omop import map_with_athena, run_to_omop, to_csv
+
+                out = run_to_omop(run)
+                if args.athena:
+                    out = map_with_athena(out, Path(args.athena))
+                path = Path(f"{prefix}.source_to_concept_map.tsv")
+                path.write_bytes(to_csv(out["source_to_concept_map"]).encode("utf-8"))
+                print(f"{path} ({len(out['source_to_concept_map'])} rows). {out['note']}")
+            else:
+                from .export import as_jsonl, run_to_kgx
+
+                graph = run_to_kgx(run)
+                for part in ("nodes", "edges"):
+                    path = Path(f"{prefix}_{part}.jsonl")
+                    path.write_bytes(as_jsonl(graph[part]).encode("utf-8"))
+                    print(f"{path} ({len(graph[part])} {part})")
         elif args.cmd == "consistency":
             _print(await engine.check_consistency(args.run, args.ids))
         elif args.cmd == "score":

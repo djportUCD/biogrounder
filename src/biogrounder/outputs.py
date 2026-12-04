@@ -366,6 +366,23 @@ class KgxOut(Out, total=False):
 
 
 @_open
+class PhenopacketOut(Out, total=False):
+    """A GA4GH Phenopacket v2 (lowerCamelCase JSON, as the schema's protobuf JSON is written)."""
+
+    phenopacket: dict[str, Any]
+    left_out: list[dict[str, str]]
+
+
+@_open
+class OmopOut(Out, total=False):
+    """Rows of the OMOP CDM SOURCE_TO_CONCEPT_MAP table, plus biogrounder_id and domain_hint per row."""
+
+    source_to_concept_map: list[dict[str, Any]]
+    not_exported: list[dict[str, str]]
+    note: str
+
+
+@_open
 class RunsOut(Out, total=False):
     runs: list[RunSummary]
 

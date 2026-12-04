@@ -290,6 +290,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "run not found")
             return run_to_kgx(res)
 
+        @r.get("/runs/{run_id}/phenopacket")
+        def run_phenopacket(run_id: str) -> dict:
+            """The run as a GA4GH Phenopacket v2 (`phenopacket`), and the terms that could not go in (`left_out`)."""
+            from .phenopacket import run_to_phenopacket
+
+            res = engine().store.get_run(run_id)
+            if res is None:
+                raise HTTPException(404, "run not found")
+            return run_to_phenopacket(res)
+
+        @r.get("/runs/{run_id}/omop")
+        def run_omop(run_id: str) -> dict:
+            """The run's codes as OMOP SOURCE_TO_CONCEPT_MAP rows (concept IDs 0 until mapped with Athena)."""
+            from .omop import run_to_omop
+
+            res = engine().store.get_run(run_id)
+            if res is None:
+                raise HTTPException(404, "run not found")
+            return run_to_omop(res)
+
         @r.post("/learn")
         async def learn(body: LearnIn) -> dict:
             if not engine().store.config.get("learning", {}).get("auto_learn", True):

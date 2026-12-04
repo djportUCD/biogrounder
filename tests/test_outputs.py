@@ -91,6 +91,8 @@ def test_every_tool_answer_passes_through_its_schema_unchanged(knowledge_dir, fa
         await call("read_test", name="test_core.py")
         await call("get_run", run_id=rid)
         await call("export_run_kgx", run_id=rid)
+        await call("export_run_phenopacket", run_id=rid)
+        await call("export_run_omop", run_id=rid)
         await call("list_runs")
         await call("learn_term", phrase="DMD dystrophy", curie="MONDO:0010679", note="n")
         await call("lookup_dictionary", phrase="DMD dystrophy")

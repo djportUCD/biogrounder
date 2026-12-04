@@ -30,7 +30,7 @@ pathway, abstract) and returns what it is, what it does, how and why, plus the c
 to live ontology IDs (MONDO, Disease Ontology, GO, HPO, MP, UBERON, CL, ChEBI, BAO/OBI assays, NCBI Gene, NCBI Taxonomy, Reactome).
 
 ANALYZE route
-- analyze_text: the whole pipeline in one call, when the server has its own brain (status says brain=anthropic).
+- analyze_text: the whole pipeline in one call, when the server has its own model (status shows a brain other than client, and a model).
 - If status says brain=client, YOU are the brain: call get_learning_context(text), read the text \
 yourself (summary, function, mechanism, why, concepts incl. implied ones), call ground_terms with \
 your concepts, choose IDs only from the returned candidates, then save with record_analysis.
@@ -109,7 +109,8 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     # ================================================================ shared
     @mcp.tool()
     def status() -> dict:
-        """Which brain is active (anthropic = server reasons; client = you reason), knowledge counts, routes."""
+        """Which brain is active (client = you reason; anything else = the server's own model, e.g. anthropic,
+        openai, ollama), the model, knowledge counts, routes."""
         return engine().status()
 
     # ================================================================ analyze route
@@ -172,7 +173,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         async def analyze_text(text: str, focus: str | None = None) -> dict:
             """Full pipeline: read the description, infer function/mechanism/why and connection points,
             ground every named and implied concept to ontology IDs, verify them, add MONDO<->DOID equivalents,
-            and save the run (returns run_id for feedback). Needs brain=anthropic.
+            and save the run (returns run_id for feedback). Needs a server-side model (status: brain is not client).
             `focus` optionally steers it, e.g. 'mouse phenotypes' or 'disease mechanism'."""
             try:
                 res = await engine().analyze(text, focus=focus)
@@ -433,7 +434,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         @mcp.tool()
         async def refine_evaluate(example_ids: list[str] | None = None) -> dict:
             """Re-run every worked example (each hidden from itself) and report precision/recall of the IDs.
-            Use it after changing guidelines or examples to see whether the change helped. Needs brain=anthropic."""
+            Use it after changing guidelines or examples to see whether the change helped. Needs a server-side model."""
             try:
                 return await engine().evaluate(example_ids)
             except BrainUnavailable as exc:

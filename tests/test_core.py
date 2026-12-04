@@ -191,7 +191,9 @@ def test_analyze_end_to_end(knowledge_dir, fake_services):
     assert body["output_config"]["format"]["type"] == "json_schema"
     assert body["fallbacks"] == "default"
     # The similar worked example was shown to the brain.
-    assert "duchenne-dystrophin" in body["messages"][0]["content"]
+    content = body["messages"][0]["content"]
+    assert "duchenne-dystrophin" in content[0]["text"]  # examples in the stable, cached block
+    assert content[0]["cache_control"] == {"type": "ephemeral"} and "<text>" in content[1]["text"]
 
 
 def test_feedback_confirm_promote_loop(knowledge_dir, fake_services):

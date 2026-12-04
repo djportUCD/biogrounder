@@ -77,3 +77,19 @@ def test_neighbours_one_hop_both_directions_mapped_back(knowledge_dir, fake_serv
     assert all(n["subject_id"] == "NCBIGene:1756" and n["object_id"] == "MONDO:0010679" for n in out["neighbours"])
     assert not any(n["directed"] for n in out["neighbours"])  # disease -> gene direction is not meaningful
     assert "error" in bad
+
+
+def test_a_failed_query_is_reported_not_silent(knowledge_dir, fake_services, monkeypatch):
+    from description_to_ontology_plus_mcp.sources import PubTatorLiterature, SourceError
+
+    real = PubTatorLiterature.relations
+
+    async def flaky(self, e1, e2, rel_type=None):
+        if "@CHEMICAL_Metformin" in (e1, e2):
+            raise SourceError("pubtator: ReadTimeout")
+        return await real(self, e1, e2, rel_type)
+
+    monkeypatch.setattr(PubTatorLiterature, "relations", flaky)
+    out = connect(TERMS)
+    assert [c["relation"] for c in out["connections"]] == ["associate"]  # the other pair still answered
+    assert any("CHEBI:6801" in w and "ReadTimeout" in w for w in out["warnings"])

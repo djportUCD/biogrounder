@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from .brain import AnthropicBrain, BrainError
+from .brain import Brain, BrainError, make_brain
 from .config import Settings
 from .genes import GeneClient
 from .grounding import Grounder
@@ -44,18 +44,30 @@ class Engine:
         self.sources = SourceRegistry(self.store, self.ols, self.genes, self.settings.http_timeout)
         self.grounder = Grounder(self.store, self.ols, self.genes, self.sources)
         self.identifiers = IdentifierFinder(self.store, self.sources, self.genes)
-        self.brain: AnthropicBrain | None = None
-        if self.settings.brain == "anthropic":
-            self.brain = AnthropicBrain(self.settings.model, self.settings.effort, self.settings.fallbacks)
+        self.brain: Brain | None = None
+        self.brain_error: str | None = None
+        try:
+            self.brain = make_brain(self.settings)
+        except Exception as exc:  # a missing key or a bad setting must not stop the server: report it
+            self.brain_error = str(exc)
 
     async def aclose(self) -> None:
-        await asyncio.gather(self.ols.aclose(), self.genes.aclose(), self.sources.aclose())
+        await asyncio.gather(self.ols.aclose(), self.genes.aclose(), self.sources.aclose(),
+                             *([self.brain.aclose()] if self.brain is not None else []), return_exceptions=True)
 
     # ================================================================ analyze route
+    def _no_brain(self) -> str:
+        if self.brain_error:
+            return f"The server-side model is not ready: {self.brain_error}"
+        return ("No server-side model is set (DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic, openai, gemini, ollama, ...). "
+                "In 'client' mode the calling AI does the reading: call get_learning_context, then ground_terms, "
+                "then record_analysis.")
+
     def status(self) -> dict:
         return {
             "brain": self.settings.brain,
-            "model": self.settings.model if self.brain else None,
+            "model": self.brain.model_name if self.brain else None,
+            **({"brain_error": self.brain_error} if self.brain_error else {}),
             "knowledge_dir": str(self.store.root),
             "examples": len(self.store.list_examples()),
             "guidelines": len(self.store.list_guidelines()),
@@ -127,10 +139,7 @@ class Engine:
         light: bool = False,  # skip the slow text scan and literature connections (evaluate only scores IDs)
     ) -> AnalysisResult:
         if self.brain is None:
-            raise BrainUnavailable(
-                "No server-side brain is configured (set ANTHROPIC_API_KEY). In 'client' mode, the calling AI "
-                "does the reading: call get_learning_context, then ground_terms, then record_analysis."
-            )
+            raise BrainUnavailable(self._no_brain())
         text = text.strip()
         if not text:
             raise ValueError("text is empty")
@@ -426,11 +435,15 @@ class Engine:
         ids = list(entities)
         sem = asyncio.Semaphore(int(cfg.get("parallel_requests", 4)))  # PubTator still paces request starts
 
+        warnings: list[str] = []
+
         async def pair(a: str, b: str) -> tuple[str, str, list[dict]]:
             async with sem:
                 try:
                     return a, b, await lit.relations(a, b)
-                except Exception:
+                except Exception as exc:  # say so: a failed query must not look like "no connection"
+                    warnings.append(f"PubTator3 did not answer for {entities[a]['curies'][0]} - "
+                                    f"{entities[b]['curies'][0]}: {exc}")
                     return a, b, []
 
         # One call per pair of distinct entities covers both directions.
@@ -476,6 +489,7 @@ class Engine:
             "skipped_over_limit": skipped,
             "not_covered": [t["curie"] for t in uniq if t not in covered],
             "below_min_publications": weak,
+            **({"warnings": warnings} if warnings else {}),
             "note": self.LITERATURE_NOTE,
         }
 
@@ -768,7 +782,7 @@ class Engine:
     async def evaluate(self, example_ids: list[str] | None = None) -> dict:
         """Re-analyze each example (hiding it from itself) and score the IDs against the expected ones."""
         if self.brain is None:
-            raise BrainUnavailable("evaluate needs a server-side brain (set ANTHROPIC_API_KEY)")
+            raise BrainUnavailable("evaluate needs a server-side model. " + self._no_brain())
         examples = [e for e in self.store.list_examples() if not example_ids or e.id in example_ids]
         rows = []
         tp_all = fp_all = fn_all = 0

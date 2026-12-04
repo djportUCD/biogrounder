@@ -352,15 +352,51 @@ ever logged or returned from a tool.
 The learning loop: **analyze (the dictionary grows by itself) → review the queue and the learned
 entries → feedback / confirm / reject → promote good runs to examples → evaluate.**
 
-## Two brains
+## Any LLM: a subscription, an API key, or a local model
 
-| Mode | When | Who reasons |
+The reading (what the text is about, which concepts to look up) and the choosing (which candidate
+ID fits) can be done by any of these. Everything else (grounding, verification, codes, connections,
+learning) is the same whichever you pick, and **the model can never invent an ID**: it can only
+choose from candidates the ontology services returned, and the pipeline rejects anything else.
+
+| How you pay | Set `DESCRIPTION_TO_ONTOLOGY_BRAIN` to | What happens |
 |---|---|---|
-| `anthropic` | `ANTHROPIC_API_KEY` is set | The server calls Claude (default `claude-opus-5-5`). `what_does_this_refer_to` does everything in one call. |
-| `client` | No key (default) | **The AI calling the MCP server reasons.** `what_does_this_refer_to` gives it the IDs found in the text, the context, a background scan and the steps. It reads the text, then calls `ground_terms` and `record_analysis`. The server does the grounding, verification, codes, connections and learning. The `curate` MCP prompt walks it through. |
+| **A chat subscription** (Claude, ChatGPT, …) | `client` (the default) | The AI app you already use reasons. Connect this MCP server to it: Claude Desktop, Claude Code, ChatGPT or any other app that supports MCP. `what_does_this_refer_to` gives it the IDs found in the text, the context, a background scan and the steps; it reads the text, then calls `ground_terms` and `record_analysis`. The `curate` MCP prompt walks it through. No key, no cost beyond the subscription. |
+| **An API key (pay per token)** | `anthropic`, `openai`, `gemini`, `mistral`, `groq`, `deepseek`, `xai`, `openrouter` (one key, many models), `together` | The server calls the model itself, so `what_does_this_refer_to` and `analyze_text` do everything in one call, and the REST API and CLI can too. |
+| **A model on your own computer** | `ollama`, `lmstudio`, `llamacpp`, `vllm` | Same, with nothing leaving your machine but the ontology lookups. No key. |
+| **Any other OpenAI-compatible server** | `openai-compatible` | Give its URL in `DESCRIPTION_TO_ONTOLOGY_LLM_URL` (and a key with `keys set openai-compatible`, if it needs one). |
 
-Client mode means you can use it from Claude Desktop or Claude Code with **no API key and no cost
-beyond your own Claude subscription**.
+```bash
+# A key: stored in your system's credential store, typed with hidden input (never paste it into an AI chat)
+description-to-ontology-plus-mcp keys set openai
+export DESCRIPTION_TO_ONTOLOGY_BRAIN=openai DESCRIPTION_TO_ONTOLOGY_MODEL=<a model your account offers>
+
+# A local model: start Ollama and pull a model, then
+export DESCRIPTION_TO_ONTOLOGY_BRAIN=ollama           # uses the model Ollama has loaded, or set DESCRIPTION_TO_ONTOLOGY_MODEL
+
+description-to-ontology-plus-mcp llm list             # providers, keys stored, which is in use
+description-to-ontology-plus-mcp llm models           # what the chosen provider offers (spends no tokens)
+description-to-ontology-plus-mcp status               # shows the brain, the model, or what is missing
+```
+
+**How it talks to each kind:**
+- Claude goes through the official Anthropic SDK, with structured outputs, adaptive thinking, the
+  effort setting, and prompt caching of the guidelines and examples the two calls share. The
+  default model is `claude-opus-5-5`.
+- Every other provider goes through the OpenAI-compatible chat API, asking for output that matches
+  a JSON schema. A server that doesn't support that gets JSON mode, and then the schema written into
+  the prompt; the server remembers which form worked.
+- Every answer is validated. A wrong one is sent back once with the errors to fix, and
+  `<think>` blocks or code fences around the JSON are ignored.
+- Small local models make more mistakes in both steps. That is why `confidence`, the review queue
+  and `evaluate` exist: run `description-to-ontology-plus-mcp evaluate` to see how a model scores
+  on your worked examples before relying on it.
+
+For other providers, pick the model by its name at that provider (`llm models` lists them). vLLM's
+own default port, 8000, is also this project's REST API port, so start vLLM with `--port 8001` (the
+`vllm` preset expects that) or set `DESCRIPTION_TO_ONTOLOGY_LLM_URL`. If the server can't use the
+model you chose (no key, server not running), it still starts: `status` says what is missing, and the
+tools that need the model say so.
 
 ## Quick start
 
@@ -377,7 +413,7 @@ description-to-ontology-plus-mcp status
 description-to-ontology-plus-mcp identify "OMIM 310200, ICD-10 G71.0, rs113993960"
 description-to-ontology-plus-mcp ground "Duchenne muscular dystrophy" --kind disease
 description-to-ontology-plus-mcp connect NCBIGene:1756 MONDO:0010679
-description-to-ontology-plus-mcp refer "CFTR is an ATP-gated chloride channel ..."   # full answer needs ANTHROPIC_API_KEY
+description-to-ontology-plus-mcp refer "CFTR is an ATP-gated chloride channel ..."   # full answer needs a server-side model (see above)
 ```
 
 ### Use it from Claude Code
@@ -402,7 +438,9 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
 }
 ```
 
-Add `"ANTHROPIC_API_KEY": "..."` to `env` to switch on the server-side brain.
+That uses Claude Desktop itself (your subscription) to reason. To have the server use its own model
+instead, add for example `"DESCRIPTION_TO_ONTOLOGY_BRAIN": "ollama"` to `env`, or a provider whose key
+you stored with `keys set`.
 
 Then ask it things like:
 
@@ -438,7 +476,7 @@ user. Build and run it with [Podman](https://podman.io/), which is rootless and 
 
 ```bash
 podman build -t description-to-ontology-plus-mcp .
-podman run --rm -p 8000:8000 -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
+podman run --rm -p 8000:8000 -e DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
 podman run --rm -p 8765:8765 description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
@@ -449,17 +487,21 @@ With rootless Podman, add `--userns=keep-id` so the container can write to it:
 podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z description-to-ontology-plus-mcp
 ```
 
-Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. CI
-builds this image with Podman on Linux and checks that the API answers inside it.
+Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. To
+use a model running on the host (Ollama, say), point the container at the host:
+`-e DESCRIPTION_TO_ONTOLOGY_BRAIN=ollama -e DESCRIPTION_TO_ONTOLOGY_LLM_URL=http://host.containers.internal:11434/v1`.
+CI builds this image with Podman on Linux and checks that the API answers inside it.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | Enables the server-side brain |
-| `DESCRIPTION_TO_ONTOLOGY_BRAIN` | auto | Force `anthropic` or `client` |
-| `DESCRIPTION_TO_ONTOLOGY_MODEL` | `claude-opus-5-5` | Claude model for the server-side brain |
-| `DESCRIPTION_TO_ONTOLOGY_EFFORT` | `high` | Reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
+| `DESCRIPTION_TO_ONTOLOGY_BRAIN` | `client` (`anthropic` if `ANTHROPIC_API_KEY` is set) | Who reasons: `client`, or a provider (see [Any LLM](#any-llm-a-subscription-an-api-key-or-a-local-model)) |
+| `DESCRIPTION_TO_ONTOLOGY_MODEL` | `claude-opus-5-5` for Claude; the loaded model for a local server | The model at that provider |
+| `DESCRIPTION_TO_ONTOLOGY_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server (another host or port) |
+| `DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS` | – | Output token limit sent to OpenAI-compatible servers |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
+| `DESCRIPTION_TO_ONTOLOGY_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
 | `DESCRIPTION_TO_ONTOLOGY_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
 | `DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR` | `./knowledge` | Where examples, guidelines, the dictionary and runs live |
 | `DESCRIPTION_TO_ONTOLOGY_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
@@ -551,6 +593,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **NCBO BioPortal** and its Annotator (optional, needs a key) | 1,000+ ontologies, text annotation | Vendetti J et al. (2025) *Nucleic Acids Res* 53(W1):W84–W94. [doi:10.1093/nar/gkaf402](https://doi.org/10.1093/nar/gkaf402); Whetzel PL et al. (2011) *Nucleic Acids Res* 39:W541–W545. [doi:10.1093/nar/gkr469](https://doi.org/10.1093/nar/gkr469); Jonquet C, Shah NH, Musen MA (2009) *Summit Transl Bioinform* 2009:56–60 ([PMID 21347171](https://pubmed.ncbi.nlm.nih.gov/21347171/)) | [BioPortal terms](https://bioportal.bioontology.org/); each ontology keeps its own licence |
 | **UniProt** (optional, off by default) | protein names | The UniProt Consortium (2025) *Nucleic Acids Res* 53(D1):D609–D617. [doi:10.1093/nar/gkae1010](https://doi.org/10.1093/nar/gkae1010) | CC BY 4.0 |
 | **Anthropic Claude** (optional server-side brain) | reading the text and choosing among candidates | [Anthropic API](https://docs.anthropic.com/) | [Anthropic terms](https://www.anthropic.com/legal) |
+| **Other model providers** (optional server-side brain): OpenAI, Google Gemini, Mistral AI, Groq, DeepSeek, xAI, OpenRouter, Together AI, or a local server (Ollama, LM Studio, llama.cpp, vLLM) | the same two steps, through the [OpenAI-compatible chat API](https://platform.openai.com/docs/api-reference/chat) | Each provider's own API documentation | Each provider's own terms; a local model keeps its own model licence |
 
 ### Code systems passed through as cross-references
 

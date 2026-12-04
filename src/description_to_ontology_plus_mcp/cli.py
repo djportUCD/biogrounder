@@ -29,11 +29,11 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--port", type=int, default=8000)
     a.add_argument("--routes", help="comma list: analyze,refine (default: both)")
 
-    an = sub.add_parser("analyze", help="analyze a text (needs ANTHROPIC_API_KEY)")
+    an = sub.add_parser("analyze", help="analyze a text (needs a server-side model; see `llm`)")
     an.add_argument("text", help="the description, or - to read stdin")
     an.add_argument("--focus")
 
-    rf = sub.add_parser("refer", help="what does this description refer to? (full answer needs ANTHROPIC_API_KEY)")
+    rf = sub.add_parser("refer", help="what does this description refer to? (full answer needs a server-side model)")
     rf.add_argument("text", help="the description, or - to read stdin")
     rf.add_argument("--focus")
 
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> None:
     lk = sub.add_parser("lookup", help="details for one ID, e.g. MONDO:0010679")
     lk.add_argument("curie")
 
-    sub.add_parser("evaluate", help="score the brain against knowledge/examples (needs ANTHROPIC_API_KEY)")
+    sub.add_parser("evaluate", help="score the brain against knowledge/examples (needs a server-side model)")
     sub.add_parser("status", help="show configuration")
 
     sub.add_parser("sources", help="list the outside sources and whether each is active")
@@ -68,7 +68,12 @@ def main(argv: list[str] | None = None) -> None:
     ask.add_argument("--kind", default="other")
     ask.add_argument("--limit", type=int, default=5)
 
-    k = sub.add_parser("keys", help="store API keys for outside sources (kept in your system credential store)")
+    lm = sub.add_parser("llm", help="which model providers can do the reasoning, and the models a server offers")
+    lsub = lm.add_subparsers(dest="llm_cmd", required=True)
+    lsub.add_parser("list", help="providers, whether a key is stored, and which one is in use")
+    lsub.add_parser("models", help="the models the configured provider offers (spends no tokens)")
+
+    k = sub.add_parser("keys", help="store API keys for outside sources and model providers (kept in your system credential store)")
     ksub = k.add_subparsers(dest="keys_cmd", required=True)
     ks = ksub.add_parser("set", help="store a key; asks for it with hidden input")
     ks.add_argument("source")
@@ -98,6 +103,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "keys":
         _keys(args, settings)
+        return
+
+    if args.cmd == "llm":
+        asyncio.run(_llm(args, settings))
         return
 
     if args.cmd == "api":
@@ -167,19 +176,39 @@ def _keys(args, settings: Settings) -> None:
     from .knowledge import KnowledgeStore
     from .sources import SourceSpec
 
+    from .brain import PROVIDERS
+
     store = KnowledgeStore(settings.knowledge_dir)
     specs = {s.id: s for s in (SourceSpec(**raw) for raw in store.list_sources_raw())}
+    providers = {p.id: p for p in PROVIDERS.values() if p.key_env}
     if args.keys_cmd == "list":
         for s in specs.values():
             if s.key:
                 _, where = credentials.get_key(s.id, s.key.env)
                 need = "required" if s.key.required else "optional"
-                print(f"{s.id:15} {'stored in ' + where if where else 'no key'} ({need})")
+                print(f"{s.id:18} {'stored in ' + where if where else 'no key'} ({need})")
+        for p in providers.values():
+            _, where = credentials.get_key(p.id, p.key_env)
+            print(f"{p.id:18} {'stored in ' + where if where else 'no key'} (model provider)")
+        return
+    if args.source in providers and args.source not in specs:
+        p = providers[args.source]
+        if args.keys_cmd == "remove":
+            print("removed" if credentials.delete_key(p.id) else "no stored key")
+            return
+        if p.how_to_get:
+            print(f"{p.name}: get a key at {p.how_to_get}")
+        value = sys.stdin.readline() if args.stdin else getpass.getpass(f"Paste the {p.id} API key (input hidden): ")
+        if not value.strip():
+            sys.exit("No key entered; nothing stored.")
+        where = credentials.set_key(p.id, value)
+        print(f"Stored the {p.id} key in the {where}. Use it with DESCRIPTION_TO_ONTOLOGY_BRAIN={p.id}, "
+              "then restart the MCP server or API.")
         return
     spec = specs.get(args.source)
     if spec is None or not spec.key:
-        sys.exit(f"'{args.source}' is not a source that uses a key. Sources with keys: "
-                 + ", ".join(s.id for s in specs.values() if s.key))
+        sys.exit(f"'{args.source}' is not a source or model provider that uses a key. Choose from: "
+                 + ", ".join([*(s.id for s in specs.values() if s.key), *providers]))
     if args.keys_cmd == "remove":
         print("removed" if credentials.delete_key(spec.id) else "no stored key")
         return
@@ -190,6 +219,40 @@ def _keys(args, settings: Settings) -> None:
         sys.exit("No key entered; nothing stored.")
     where = credentials.set_key(spec.id, value)
     print(f"Stored the {spec.id} key in the {where}. Restart the MCP server or API to use it.")
+
+
+async def _llm(args, settings: Settings) -> None:
+    from . import credentials
+    from .brain import PROVIDERS, BrainError, OpenAICompatibleBrain, make_brain
+
+    if args.llm_cmd == "list":
+        print(f"in use: {settings.brain}" + (f" (model {settings.model})" if settings.model else ""))
+        print("client             the AI app calling the MCP server reasons (its own subscription); no key here")
+        for p in PROVIDERS.values():
+            if p.local:
+                need = f"local, no key ({settings.llm_url or p.base_url})"
+            else:
+                _, where = credentials.get_key(p.id, p.key_env) if p.key_env else (None, None)
+                need = f"key stored in {where}" if where else f"no key (keys set {p.id})"
+            print(f"{p.id:18} {p.name}: {need}")
+        return
+    try:
+        brain = make_brain(settings)
+    except BrainError as exc:
+        sys.exit(str(exc))
+    if brain is None:
+        sys.exit("The brain is 'client': the calling AI reasons. Set DESCRIPTION_TO_ONTOLOGY_BRAIN to a provider first.")
+    try:
+        if isinstance(brain, OpenAICompatibleBrain):
+            for m in await brain.models():
+                print(m)
+        else:
+            print("Claude models are listed at https://docs.anthropic.com/en/docs/about-claude/models "
+                  f"(in use: {brain.model_name})")
+    except BrainError as exc:
+        sys.exit(str(exc))
+    finally:
+        await brain.aclose()
 
 
 if __name__ == "__main__":

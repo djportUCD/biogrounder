@@ -1,4 +1,6 @@
-"""The reasoning steps, run with Claude through the Anthropic API.
+"""The reasoning steps, run by any LLM: Claude through the Anthropic SDK, or any model behind the
+OpenAI-compatible chat API (OpenAI, Gemini, Mistral, Groq, DeepSeek, xAI, OpenRouter, Together, and
+local servers such as Ollama, LM Studio, llama.cpp and vLLM).
 
 Two calls per analysis:
   1. read     - understand the text: what it is, what it does, how, why; list the concepts
@@ -6,15 +8,25 @@ Two calls per analysis:
   2. choose   - for each concept, pick one ID *from the live candidate list* (or none).
 The model never invents IDs: step 2 may only pick from candidates the ontology service
 returned, and the pipeline rejects anything else.
+
+With no server-side model ('client' mode) the AI app calling the MCP server does both steps
+itself; that is how a chat subscription (Claude, ChatGPT, ...) is used.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import anthropic
+import httpx
+from pydantic import ValidationError
 
 from .models import Adjudication, DictionaryEntry, Example, Grounding, Guideline, Reading
+
+if TYPE_CHECKING:  # imported only when Claude is used: the SDK takes ~1.5 s to import
+    import anthropic
 
 READ_SYSTEM = """You are a careful biocurator. You read a description of something biological \
 (a gene, protein, variant, pathway, mouse model, phenotype, experiment or paper abstract) and work \
@@ -118,11 +130,91 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
     return "\n".join(lines)
 
 
+def _stable(examples: list[Example], guidelines: list[Guideline]) -> str:
+    """The part both calls share for one text, sent first so providers can cache it."""
+    return (f"<curation_guidelines>\n{_fmt_guidelines(guidelines)}\n</curation_guidelines>\n\n"
+            f"<worked_examples>\n{_fmt_examples(examples)}\n</worked_examples>\n\n")
+
+
+def read_prompt(text, examples, guidelines, dictionary, focus=None, hints=None) -> tuple[str, str]:
+    hint_block = ""
+    if hints:
+        seen = dict.fromkeys(f"- '{h['text']}' -> {h['curie']} {h.get('label', '')} ({h.get('source', '')})" for h in hints[:60])
+        hint_block = (
+            "<terms_an_outside_annotator_found>\n" + "\n".join(seen) + "\n</terms_an_outside_annotator_found>\n"
+            "(String matches from an outside service, not checked for meaning. Use them to notice concepts you "
+            "might miss; ignore ones that do not fit the text.)\n\n"
+        )
+    variable = (
+        f"<dictionary_entries_for_phrases_in_this_text>\n{_fmt_dictionary(dictionary)}\n"
+        "</dictionary_entries_for_phrases_in_this_text>\n\n"
+        + hint_block
+        + (f"<focus>{focus}</focus>\n\n" if focus else "")
+        + f"<text>\n{text}\n</text>\n\nRead the text and return the structured reading."
+    )
+    return _stable(examples, guidelines), variable
+
+
+def choose_prompt(text, reading, groundings, ontologies, examples, guidelines) -> tuple[str, str]:
+    variable = (
+        f"<text>\n{text}\n</text>\n\n"
+        f"<reading>\n{json.dumps({k: getattr(reading, k) for k in ('summary', 'function', 'mechanism', 'why')}, indent=1)}\n</reading>\n\n"
+        f"<concepts_and_candidates>\n{format_candidates(groundings, ontologies)}\n</concepts_and_candidates>\n\n"
+        "Return one decision per concept."
+    )
+    return _stable(examples, guidelines), variable
+
+
 class BrainError(RuntimeError):
     pass
 
 
-class AnthropicBrain:
+class Brain:
+    """The two reasoning steps, the same for every model. Subclasses send one structured request."""
+
+    async def _parse(self, system: str, stable: str, variable: str, schema):
+        raise NotImplementedError
+
+    @property
+    def name(self) -> str:
+        return "brain"
+
+    @property
+    def model_name(self) -> str | None:
+        return getattr(self, "model", None)
+
+    async def aclose(self) -> None:
+        return None
+
+    async def read(
+        self,
+        text: str,
+        examples: list[Example],
+        guidelines: list[Guideline],
+        dictionary: list[DictionaryEntry],
+        focus: str | None = None,
+        hints: list[dict] | None = None,
+    ) -> Reading:
+        return await self._parse(READ_SYSTEM, *read_prompt(text, examples, guidelines, dictionary, focus, hints), Reading)
+
+    async def choose(
+        self,
+        text: str,
+        reading: Reading,
+        groundings: list[Grounding],
+        ontologies: list[list[str]],
+        examples: list[Example],
+        guidelines: list[Guideline],
+    ) -> Adjudication:
+        return await self._parse(CHOOSE_SYSTEM, *choose_prompt(text, reading, groundings, ontologies, examples, guidelines),
+                                 Adjudication)
+
+
+# ====================================================================== Claude
+class AnthropicBrain(Brain):
+    """Claude through the official Anthropic SDK: structured outputs, adaptive thinking, effort, and
+    prompt caching of the guidelines and examples shared by the two calls."""
+
     def __init__(
         self,
         model: str,
@@ -130,6 +222,9 @@ class AnthropicBrain:
         fallbacks: str = "default",
         client: anthropic.AsyncAnthropic | None = None,
     ):
+        import anthropic
+
+        self._sdk = anthropic
         self.model = model
         self.effort = effort
         self.fallbacks = fallbacks
@@ -139,12 +234,19 @@ class AnthropicBrain:
     def name(self) -> str:
         return f"anthropic:{self.model}"
 
-    async def _parse(self, system: str, user: str, schema):
+    async def aclose(self) -> None:
+        await self.client.close()
+
+    async def _parse(self, system: str, stable: str, variable: str, schema):
+        sdk = self._sdk
         kwargs = dict(
             model=self.model,
             max_tokens=16000,
             system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user}],
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": variable},
+            ]}],
             thinking={"type": "adaptive"},
             output_config={"effort": self.effort},
             output_format=schema,
@@ -156,13 +258,14 @@ class AnthropicBrain:
                 )
             else:
                 response = await self.client.beta.messages.parse(**kwargs)
-        except anthropic.AuthenticationError as exc:
-            raise BrainError("Anthropic credentials were rejected. Check ANTHROPIC_API_KEY.") from exc
-        except anthropic.RateLimitError as exc:
+        except sdk.AuthenticationError as exc:
+            raise BrainError("Anthropic credentials were rejected. Store a key with: "
+                             "description-to-ontology-plus-mcp keys set anthropic (or set ANTHROPIC_API_KEY).") from exc
+        except sdk.RateLimitError as exc:
             raise BrainError("Anthropic rate limit reached; try again shortly.") from exc
-        except anthropic.APIStatusError as exc:
+        except sdk.APIStatusError as exc:
             raise BrainError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
-        except anthropic.APIConnectionError as exc:
+        except sdk.APIConnectionError as exc:
             raise BrainError("Could not reach the Anthropic API.") from exc
         if response.stop_reason == "refusal":
             raise BrainError("The model declined this request.")
@@ -173,49 +276,183 @@ class AnthropicBrain:
             raise BrainError("The model did not return a valid structured answer.")
         return parsed
 
-    async def read(
-        self,
-        text: str,
-        examples: list[Example],
-        guidelines: list[Guideline],
-        dictionary: list[DictionaryEntry],
-        focus: str | None = None,
-        hints: list[dict] | None = None,
-    ) -> Reading:
-        hint_block = ""
-        if hints:
-            seen = dict.fromkeys(f"- '{h['text']}' -> {h['curie']} {h.get('label', '')} ({h.get('source', '')})" for h in hints[:60])
-            hint_block = (
-                "<terms_an_outside_annotator_found>\n" + "\n".join(seen) + "\n</terms_an_outside_annotator_found>\n"
-                "(String matches from an outside service, not checked for meaning. Use them to notice concepts you "
-                "might miss; ignore ones that do not fit the text.)\n\n"
-            )
-        user = (
-            f"<curation_guidelines>\n{_fmt_guidelines(guidelines)}\n</curation_guidelines>\n\n"
-            f"<worked_examples>\n{_fmt_examples(examples)}\n</worked_examples>\n\n"
-            f"<dictionary_entries_for_phrases_in_this_text>\n{_fmt_dictionary(dictionary)}\n"
-            "</dictionary_entries_for_phrases_in_this_text>\n\n"
-            + hint_block
-            + (f"<focus>{focus}</focus>\n\n" if focus else "")
-            + f"<text>\n{text}\n</text>\n\nRead the text and return the structured reading."
-        )
-        return await self._parse(READ_SYSTEM, user, Reading)
 
-    async def choose(
-        self,
-        text: str,
-        reading: Reading,
-        groundings: list[Grounding],
-        ontologies: list[list[str]],
-        examples: list[Example],
-        guidelines: list[Guideline],
-    ) -> Adjudication:
-        user = (
-            f"<curation_guidelines>\n{_fmt_guidelines(guidelines)}\n</curation_guidelines>\n\n"
-            f"<worked_examples>\n{_fmt_examples(examples)}\n</worked_examples>\n\n"
-            f"<text>\n{text}\n</text>\n\n"
-            f"<reading>\n{json.dumps({k: getattr(reading, k) for k in ('summary', 'function', 'mechanism', 'why')}, indent=1)}\n</reading>\n\n"
-            f"<concepts_and_candidates>\n{format_candidates(groundings, ontologies)}\n</concepts_and_candidates>\n\n"
-            "Return one decision per concept."
-        )
-        return await self._parse(CHOOSE_SYSTEM, user, Adjudication)
+# ====================================================================== any other model
+@dataclass(frozen=True)
+class Provider:
+    """A model provider. Everything except Anthropic speaks the OpenAI-compatible chat API."""
+
+    id: str
+    name: str
+    base_url: str | None  # None: give DESCRIPTION_TO_ONTOLOGY_LLM_URL
+    key_env: str | None = None  # None: no key (local servers)
+    local: bool = False
+    how_to_get: str = ""
+
+
+PROVIDERS: dict[str, Provider] = {p.id: p for p in [
+    Provider("anthropic", "Anthropic Claude", None, "ANTHROPIC_API_KEY", how_to_get="https://console.anthropic.com/"),
+    Provider("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY",
+             how_to_get="https://platform.openai.com/api-keys"),
+    Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
+             how_to_get="https://aistudio.google.com/apikey"),
+    Provider("mistral", "Mistral AI", "https://api.mistral.ai/v1", "MISTRAL_API_KEY",
+             how_to_get="https://console.mistral.ai/api-keys"),
+    Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", how_to_get="https://console.groq.com/keys"),
+    Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY",
+             how_to_get="https://platform.deepseek.com/api_keys"),
+    Provider("xai", "xAI Grok", "https://api.x.ai/v1", "XAI_API_KEY", how_to_get="https://console.x.ai/"),
+    Provider("openrouter", "OpenRouter (many models, one key)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
+             how_to_get="https://openrouter.ai/keys"),
+    Provider("together", "Together AI", "https://api.together.xyz/v1", "TOGETHER_API_KEY",
+             how_to_get="https://api.together.ai/settings/api-keys"),
+    Provider("ollama", "Ollama (local)", "http://localhost:11434/v1", local=True),
+    Provider("lmstudio", "LM Studio (local)", "http://localhost:1234/v1", local=True),
+    Provider("llamacpp", "llama.cpp server (local)", "http://localhost:8080/v1", local=True),
+    # vLLM's own default port is 8000, which this project's REST API also uses: start vLLM with --port 8001.
+    Provider("vllm", "vLLM (local)", "http://localhost:8001/v1", local=True),
+    Provider("openai-compatible", "Any other OpenAI-compatible server", None, "DESCRIPTION_TO_ONTOLOGY_LLM_KEY"),
+]}
+
+
+def _json_from(text: str) -> str:
+    """The JSON object in a model's reply, without <think> blocks or ``` fences around it."""
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "").strip()
+    fenced = re.search(r"(?s)```(?:json)?\s*(\{.*\})\s*```", text)
+    if fenced:
+        return fenced.group(1)
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if start != -1 and end > start else text
+
+
+class OpenAICompatibleBrain(Brain):
+    """Any model behind the OpenAI-compatible chat completions API.
+
+    Structured output is asked for as a JSON schema; a server that refuses that gets JSON mode, and
+    then the schema in the prompt. Every answer is validated, and a wrong one is sent back once to fix."""
+
+    MODES = ("json_schema", "json_object", "prompt")
+
+    def __init__(self, provider: Provider, model: str, base_url: str, api_key: str | None = None,
+                 timeout: float = 300.0, max_tokens: int | None = None, client: httpx.AsyncClient | None = None):
+        self.provider, self.model, self.base = provider, model, base_url.rstrip("/")
+        self.max_tokens = max_tokens
+        self.client = client or httpx.AsyncClient(timeout=timeout)
+        if api_key:
+            self.client.headers["Authorization"] = f"Bearer {api_key}"
+        self.mode = "json_schema"
+
+    @property
+    def name(self) -> str:
+        return f"{self.provider.id}:{self.model or '?'}"
+
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
+    async def _call(self, method: str, path: str, **kw) -> httpx.Response:
+        try:
+            r = await self.client.request(method, f"{self.base}{path}", **kw)
+        except httpx.TransportError as exc:
+            hint = "Is the local server running?" if self.provider.local else "Check the network and the URL."
+            raise BrainError(f"Could not reach {self.provider.name} at {self.base}. {hint}") from exc
+        if r.status_code in (401, 403):
+            raise BrainError(f"{self.provider.name} rejected the credentials. Store a key with: "
+                             f"description-to-ontology-plus-mcp keys set {self.provider.id}")
+        if r.status_code == 429:
+            raise BrainError(f"{self.provider.name} rate limit or quota reached; try again shortly.")
+        if r.status_code == 404 and path == "/chat/completions":
+            raise BrainError(f"{self.provider.name}: model '{self.model}' or the chat endpoint was not found at {self.base}.")
+        return r
+
+    async def models(self) -> list[str]:
+        """The models the server offers (spends no tokens)."""
+        r = await self._call("GET", "/models")
+        if r.status_code >= 400:
+            raise BrainError(f"{self.provider.name}: could not list models ({r.status_code}).")
+        return [m["id"] for m in (r.json().get("data") or []) if isinstance(m, dict) and m.get("id")]
+
+    async def _ensure_model(self) -> None:
+        if self.model:
+            return
+        if not self.provider.local:
+            raise BrainError(f"Choose a {self.provider.name} model: set DESCRIPTION_TO_ONTOLOGY_MODEL "
+                             "(`description-to-ontology-plus-mcp llm models` lists them).")
+        available = await self.models()
+        if not available:
+            raise BrainError(f"{self.provider.name} has no model loaded; load one or set DESCRIPTION_TO_ONTOLOGY_MODEL.")
+        self.model = available[0]  # a local server usually has the one model you loaded
+
+    async def _chat(self, system: str, messages: list[dict], schema) -> str:
+        while True:
+            body: dict = {"model": self.model}
+            sys_text = system
+            if self.mode == "json_schema":
+                body["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": schema.__name__, "schema": schema.model_json_schema(), "strict": False}}
+            else:
+                sys_text += ("\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n"
+                             + json.dumps(schema.model_json_schema()))
+                if self.mode == "json_object":
+                    body["response_format"] = {"type": "json_object"}
+            if self.max_tokens:
+                body["max_tokens"] = self.max_tokens
+            body["messages"] = [{"role": "system", "content": sys_text}, *messages]
+            r = await self._call("POST", "/chat/completions", json=body)
+            if r.status_code in (400, 415, 422) and self.mode != "prompt":
+                # This server does not take that structured-output form: remember and use the next simpler one.
+                self.mode = self.MODES[self.MODES.index(self.mode) + 1]
+                continue
+            if r.status_code >= 400:
+                raise BrainError(f"{self.provider.name} error {r.status_code}: {r.text[:300]}")
+            choice = (r.json().get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            if message.get("refusal"):
+                raise BrainError("The model declined this request.")
+            if choice.get("finish_reason") == "length":
+                raise BrainError("The model ran out of output tokens; try a shorter text or raise "
+                                 "DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS.")
+            return message.get("content") or ""
+
+    async def _parse(self, system: str, stable: str, variable: str, schema):
+        await self._ensure_model()
+        messages: list[dict] = [{"role": "user", "content": stable + variable}]  # stable first: prefix caching
+        for attempt in range(2):
+            content = await self._chat(system, messages, schema)
+            try:
+                return schema.model_validate_json(_json_from(content))
+            except ValidationError as exc:
+                if attempt:
+                    raise BrainError(f"{self.name} did not return a valid structured answer "
+                                     f"({exc.errors()[0].get('msg', 'invalid')}). Try a larger model.") from exc
+                problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:8])
+                messages += [{"role": "assistant", "content": content},
+                             {"role": "user", "content": f"That answer did not match the schema ({problems}). "
+                                                         "Reply again with only the corrected JSON object."}]
+        raise BrainError("no valid answer")
+
+
+def make_brain(settings) -> Brain | None:
+    """The brain the settings ask for; None in client mode (the calling AI reasons).
+    Raises BrainError with a how-to-fix message when it cannot be set up."""
+    from . import credentials
+
+    pid = settings.brain
+    if pid == "client":
+        return None
+    provider = PROVIDERS.get(pid)
+    if provider is None:
+        raise BrainError(f"Unknown brain '{pid}'. Use client or one of: {', '.join(PROVIDERS)}.")
+    key = credentials.get_key(provider.id, provider.key_env)[0] if provider.key_env else None
+    if provider.id == "anthropic":
+        import anthropic
+
+        client = anthropic.AsyncAnthropic(api_key=key) if key else anthropic.AsyncAnthropic()  # or ANTHROPIC_AUTH_TOKEN
+        return AnthropicBrain(settings.model or "claude-opus-5-5", settings.effort, settings.fallbacks, client)
+    base = settings.llm_url or provider.base_url
+    if not base:
+        raise BrainError("Set DESCRIPTION_TO_ONTOLOGY_LLM_URL to the server's OpenAI-compatible base URL "
+                         "(for example http://localhost:8001/v1).")
+    if provider.key_env and not key and not provider.local and provider.id != "openai-compatible":
+        raise BrainError(f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
+                         f"`description-to-ontology-plus-mcp keys set {provider.id}` (or set {provider.key_env}).")
+    return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens)

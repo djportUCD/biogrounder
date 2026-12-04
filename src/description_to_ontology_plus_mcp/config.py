@@ -39,7 +39,7 @@ def resolve_knowledge_dir() -> Path:
 
 def _brain_mode() -> str:
     explicit = os.environ.get("DESCRIPTION_TO_ONTOLOGY_BRAIN", "").strip().lower()
-    if explicit in {"anthropic", "client"}:
+    if explicit:  # client, or a provider id from brain.PROVIDERS (checked when the brain is built)
         return explicit
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return "anthropic"
@@ -49,13 +49,20 @@ def _brain_mode() -> str:
 @dataclass
 class Settings:
     knowledge_dir: Path = field(default_factory=resolve_knowledge_dir)
-    # "anthropic": the server reasons with Claude (needs credentials).
-    # "client": the calling AI (Claude Desktop, Claude Code, ...) does the reasoning;
-    #           the server supplies grounding, examples and validation.
+    # "client": the calling AI app (Claude Desktop, Claude Code, ChatGPT, ... on its own subscription)
+    #           does the reasoning; the server supplies grounding, examples and validation.
+    # Or a provider the server calls itself: anthropic, openai, gemini, mistral, groq, deepseek, xai,
+    # openrouter, together, ollama, lmstudio, llamacpp, vllm, openai-compatible (see brain.PROVIDERS).
     brain: str = field(default_factory=_brain_mode)
-    model: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_MODEL", "claude-opus-5-5"))
-    effort: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_EFFORT", "high"))
-    # "default" lets the API re-run a declined request on a fallback model; "off" disables it.
+    # The model at that provider. Default: claude-opus-5-5 for anthropic; a local server's loaded model.
+    model: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_MODEL", ""))
+    # Base URL of an OpenAI-compatible server, when not the provider's usual one (e.g. another port or host).
+    llm_url: str | None = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_LLM_URL") or None)
+    max_tokens: int | None = field(
+        default_factory=lambda: int(v) if (v := os.environ.get("DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS", "").strip()) else None
+    )
+    effort: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_EFFORT", "high"))  # Claude only
+    # Claude only: "default" lets the API re-run a declined request on a fallback model; "off" disables it.
     fallbacks: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_FALLBACKS", "default"))
     ols_base: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_OLS_URL", "https://www.ebi.ac.uk/ols4"))
     mygene_base: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_MYGENE_URL", "https://mygene.info/v3"))

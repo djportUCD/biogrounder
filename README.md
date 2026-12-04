@@ -299,6 +299,7 @@ same candidate, it lists them all (for example `source: ols,mydisease,monarch`) 
 | `quickgo` (EMBL-EBI QuickGO) | Is a gene annotated to a GO function or process (including curators' NOT)? Used by `check_consistency` | none |
 | `maxo_annotations` (Monarch, MAxO) | Curated treatments and diagnostics for a MONDO disease, with the phenotype targeted and a PMID | none |
 | `dismech` (Monarch DisMech) | A disease's mechanism page and the papers it cites | none |
+| `namo` (Monarch NAMO) | Model systems that replace animal testing: organoids, organ-on-chip, cell-free assays, in-silico models (QSAR, PBPK, digital twins) → `namo:ClassName`. A LinkML schema, not in OLS: downloaded once a day and searched locally | none |
 
 The catalogue is [`knowledge/sources.yaml`](knowledge/sources.yaml). Each entry says, in plain words,
 what the source is good for and not good for, which concept kinds it covers, which IDs it returns, its rate
@@ -338,6 +339,7 @@ backward check is done **per term**, with evidence you can read:
 | **The definition fits** | Each chosen term's definition, synonyms and parents are read back against the text, and every quote a verdict cites must appear word for word. | `check_support` · `POST /check/support` · `check` |
 | **The terms agree with each other** | The chosen phenotypes against the chosen disease's (or gene's) **curated phenotype profile** in Monarch, by semantic similarity over PHENIO. Each gene against each chosen GO function (QuickGO, including curators' "NOT"). Each treatment against the disease's MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
 | **Against a gold answer** | Precision, recall, F1 and Jaccard against the worked examples. Each example lists acceptable alternatives and **forbidden** answers, so absence is tested as well as presence. A parent or child of the right term earns half credit, and near misses are named (`broader`, `narrower`, `sibling`, or `similar` across species). | `refine_evaluate` (server model) or `get_test_cases` + `score_answer` (any AI) |
+| **Against expert curators, at scale** | Public corpora: **BC5CDR** (1,500 PubMed abstracts; chemicals and diseases, MeSH) and **CRAFT** (97 full-text articles; ChEBI, CL, GO, MONDO, NCBITaxon, UBERON). `normalize` grounds each annotated phrase (no model needed) and reports accuracy at 1 and 5 by kind, with the misses; `full` compares whole-document ID sets (server model). | `run_benchmark` · `benchmark bc5cdr` / `benchmark craft` |
 | **The knowledge files are sound** | The schema, file names, contradictions, and every ID in every file (exists, not obsolete, label matches). Runs in CI on every pull request that touches `knowledge/`, and weekly. | `validate_knowledge` · `GET /check/knowledge` · `validate` |
 
 For example, for Duchenne muscular dystrophy with proximal muscle weakness, skeletal muscle atrophy,
@@ -346,6 +348,18 @@ that Monarch has curated for the disease (exact matches). Obesity matches nothin
 is worth a second look. It reports the same for the gene, DMD.
 Missing curation is not evidence against: it may simply not be curated yet.
 
+**Benchmarks.** `biogrounder benchmark bc5cdr` (or `craft`) downloads the corpus once into
+`~/.biogrounder/benchmarks` and scores grounding against what expert curators chose. The first runs
+found three ranking problems, now fixed: the plain term behind a short word ("neurons", "DNA") could be
+missing from the search results, so exact name and synonym matches are now looked up first;
+international and US spellings (indometacin / indomethacin) now count as the same name, by explicit
+rules only, so look-alike substances (insulin / inulin) never match; and a source's own ranking now
+weighs less than how well the name matches. On the same small samples (60 BC5CDR and 63 CRAFT
+phrases, grounding each phrase on its own), accuracy at 1 went from 0.53 to 0.58 (BC5CDR) and 0.49 to
+0.54 (CRAFT). Phrase-only grounding has no context, so abbreviations such as "SRC" are expected
+misses; and an answer can be the right concept yet count as a miss when no cross-reference links it to
+the curators' MeSH ID. Run larger samples with `--mentions` and `--docs`.
+
 **Tests anyone can read and improve.** The tests are published in [`tests/`](tests/) and explained
 in [TESTING.md](TESTING.md). An AI connected to this server can read them too (`list_tests`,
 `read_test`, `run_tests`). When it finds a problem it can **propose a change** with
@@ -353,17 +367,31 @@ in [TESTING.md](TESTING.md). An AI connected to this server can read them too (`
 the person opens and submits for everyone to review. The server holds no GitHub credentials, so
 nothing reaches the repository without a person and a review. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**Export as a knowledge graph.** `export_run_kgx` (`GET /runs/{id}/kgx`, CLI `export RUN`) writes a
-run as [KGX](https://github.com/biolink/kgx) nodes and edges in the
-[Biolink Model](https://biolink.github.io/biolink-model/). Every edge records its provenance:
-`knowledge_level`, `agent_type` and `primary_knowledge_source`. Curated Monarch and MAxO edges are
-marked as knowledge assertions, PubTator3 edges as text mining, and relations the model read from
-the text as predictions, flagged `ai_generated`.
+**Export.** A saved run can be written out three ways (CLI `export RUN --format kgx|phenopacket|omop`):
+
+- **Knowledge graph.** `export_run_kgx` (`GET /runs/{id}/kgx`) writes [KGX](https://github.com/biolink/kgx)
+  nodes and edges in the [Biolink Model](https://biolink.github.io/biolink-model/). Every edge records its
+  provenance: `knowledge_level`, `agent_type` and `primary_knowledge_source`. Curated Monarch and MAxO edges
+  are knowledge assertions, PubTator3 edges text mining, and relations the model read from the text
+  predictions, flagged `ai_generated`.
+- **GA4GH Phenopacket v2.** `export_run_phenopacket` (`GET /runs/{id}/phenopacket`) gives the phenotypes
+  (each with the words that support it as ECO-coded evidence), the diseases, the genes as candidates under
+  the disease, MAxO medical actions and the organism, with complete `metaData`. It describes the text, not a
+  patient. IDs that are obsolete or could not be verified, and genes when no disease is named, are listed in
+  `left_out` instead.
+- **OMOP CDM.** `export_run_omop` (`GET /runs/{id}/omop`) gives one `SOURCE_TO_CONCEPT_MAP` row per code a
+  disease, phenotype or medical action carries in an OMOP vocabulary (SNOMED, ICD10CM, MeSH, HPO, Mondo,
+  ORPHAcode, ...). The OHDSI vocabularies are licensed per user, so concept IDs are 0 until you add
+  `--athena <folder>` with your own [Athena](https://athena.ohdsi.org) download: they are then filled in
+  locally through "Maps to", the route [mondo2omop](https://github.com/monarch-initiative/mondo2omop) takes.
 
 ## All tools
 
 Every MCP tool is annotated as read-only, recording or destructive, and as local or calling outside
-services, so an MCP client can approve lookups automatically and ask before anything is deleted.
+services, so an MCP client can approve lookups automatically and ask before anything is deleted. Every tool
+also publishes an **output schema** ([`outputs.py`](src/biogrounder/outputs.py)), so a client or AI knows
+the shape of each answer in advance. The schemas are open: a tool that cannot answer returns just `error`,
+and a test calls every tool to check its answer passes through its schema unchanged.
 
 **Route 1: analyze** (use it)
 
@@ -394,6 +422,8 @@ services, so an MCP client can approve lookups automatically and ask before anyt
 | `validate_knowledge` | `GET /check/knowledge` | Check the knowledge files and every ID in them |
 | `list_tests`, `read_test` | – | Read the published test suite |
 | `export_run_kgx` | `GET /runs/{id}/kgx` | A run as KGX / Biolink nodes and edges, with provenance |
+| `export_run_phenopacket` | `GET /runs/{id}/phenopacket` | A run as a GA4GH Phenopacket v2 |
+| `export_run_omop` | `GET /runs/{id}/omop` | A run's codes as OMOP SOURCE_TO_CONCEPT_MAP rows |
 
 **Route 2: refine** (make it better)
 
@@ -410,6 +440,7 @@ services, so an MCP client can approve lookups automatically and ask before anyt
 | `refine_update_source` | `PATCH /refine/sources/{id}` | Turn a helper on/off, change its kinds, note what it is good or bad at |
 | `refine_evaluate` | `POST /refine/evaluate` | Re-run every example (hidden from itself) and report precision / recall |
 | `run_tests` | – | Run the offline test suite (or named tests) and return the results |
+| `run_benchmark` | – | Score grounding against BC5CDR or CRAFT (capped; the CLI runs larger samples) |
 | `propose_change`, `list_proposals` | – | Save a proposed fix and get a pre-filled GitHub issue link for people to review |
 
 MCP prompts: `curate` (the full client-side workflow, including the backward check), `diagnose`
@@ -561,7 +592,8 @@ Every command prints JSON. Run `biogrounder <command> --help` for its options.
 | `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
 | `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
 | `validate`, `schemas` | Check the knowledge files (exits 1 on errors); write their JSON Schemas |
-| `export` | A saved run as KGX nodes and edges |
+| `export` | A saved run as KGX nodes and edges, a GA4GH Phenopacket, or OMOP SOURCE_TO_CONCEPT_MAP rows (`--format`, `--athena`) |
+| `benchmark` | Score grounding against BC5CDR or CRAFT (`--mode normalize|full`, `--mentions`, `--docs`) |
 | `sources`, `ask` | The outside sources and whether each is on; ask one directly |
 | `status`, `llm`, `keys` | Configuration; model providers and their models; store, list or remove API keys |
 
@@ -602,7 +634,8 @@ podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z -e
 Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. To
 use a model running on the host (Ollama, say), point the container at the host:
 `-e BIOGROUNDER_BRAIN=ollama -e BIOGROUNDER_LLM_URL=http://host.containers.internal:11434/v1`.
-CI builds this image with Podman on Linux and checks that the API answers inside it.
+The image installs exactly the versions in `uv.lock` (a uv build stage; the final image has no build
+tools). CI builds it with Podman on Linux and checks that the API answers inside it.
 
 ## Configuration
 
@@ -616,6 +649,7 @@ CI builds this image with Podman on Linux and checks that the API answers inside
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
 | `BIOGROUNDER_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
 | `BIOGROUNDER_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
+| `BIOGROUNDER_BENCHMARK_DIR` | `~/.biogrounder/benchmarks` | Where downloaded benchmark corpora are kept |
 | `BIOGROUNDER_KNOWLEDGE_DIR` | `./knowledge` if it exists, then the checkout's `knowledge/`, then `~/.biogrounder/knowledge` (seeded on first use; what `uvx` and plugin users get) | Where examples, guidelines, the dictionary and runs live |
 | `BIOGROUNDER_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
 | `BIOGROUNDER_ADMIN_TOKEN` | – | If set, REST `/refine/*` and `/mcp` (when the refine route is on) need `Authorization: Bearer <token>` |
@@ -719,6 +753,9 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **PubMed** | the papers PubTator3 links to (PMIDs) | National Library of Medicine, [pubmed.ncbi.nlm.nih.gov](https://pubmed.ncbi.nlm.nih.gov/) | Citations are public; article text keeps its publisher's copyright |
 | **NCBO BioPortal** and its Annotator (optional, needs a key) | 1,000+ ontologies, text annotation | Vendetti J et al. (2025) *Nucleic Acids Res* 53(W1):W84–W94. [doi:10.1093/nar/gkaf402](https://doi.org/10.1093/nar/gkaf402); Whetzel PL et al. (2011) *Nucleic Acids Res* 39:W541–W545. [doi:10.1093/nar/gkr469](https://doi.org/10.1093/nar/gkr469); Jonquet C, Shah NH, Musen MA (2009) *Summit Transl Bioinform* 2009:56–60 ([PMID 21347171](https://pubmed.ncbi.nlm.nih.gov/21347171/)) | [BioPortal terms](https://bioportal.bioontology.org/); each ontology keeps its own licence |
 | **UniProt** (optional, off by default) | protein names | The UniProt Consortium (2025) *Nucleic Acids Res* 53(D1):D609–D617. [doi:10.1093/nar/gkae1010](https://doi.org/10.1093/nar/gkae1010) | CC BY 4.0 |
+| **NAMO** (Monarch New Approach Methodology Ontology and Schema) | model systems that replace animal testing (`namo:` IDs) | [github.com/monarch-initiative/namo](https://github.com/monarch-initiative/namo) | BSD-3-Clause |
+| **BC5CDR** (BioCreative V CDR corpus; benchmark only, downloaded on request) | expert-annotated chemicals and diseases in 1,500 PubMed abstracts | Li J et al. (2016) *Database* 2016:baw068. [doi:10.1093/database/baw068](https://doi.org/10.1093/database/baw068); Wei CH et al. (2016) *Database* 2016:baw032. [doi:10.1093/database/baw032](https://doi.org/10.1093/database/baw032) | Public domain (NCBI); abstracts keep their publishers' copyright |
+| **CRAFT** (Colorado Richly Annotated Full-Text corpus v5.2.0; benchmark only, downloaded on request) | expert concept annotations in 97 full-text articles | Bada M et al. (2012) *BMC Bioinformatics* 13:161. [doi:10.1186/1471-2105-13-161](https://doi.org/10.1186/1471-2105-13-161); [github.com/lhunter-lab/CRAFT](https://github.com/lhunter-lab/CRAFT) | Annotations CC BY 3.0; articles under their own open-access licences |
 | **Anthropic Claude** (optional server-side brain) | reading the text and choosing among candidates | [Anthropic API](https://docs.anthropic.com/) | [Anthropic terms](https://www.anthropic.com/legal) |
 | **Other model providers** (optional server-side brain): OpenAI, Google Gemini, Mistral AI, Groq, DeepSeek, xAI, OpenRouter, Together AI, or a local server (Ollama, LM Studio, llama.cpp, vLLM) | the same two steps, through the [OpenAI-compatible chat API](https://platform.openai.com/docs/api-reference/chat) | Each provider's own API documentation | Each provider's own terms; a local model keeps its own model licence |
 
@@ -764,6 +801,16 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
   15(8):1848–1855. [doi:10.1111/cts.13302](https://doi.org/10.1111/cts.13302). **KGX**
   ([github.com/biolink/kgx](https://github.com/biolink/kgx)), the exchange format; the Monarch
   Initiative's practice of flagging model-inferred edges as `ai_generated`.
+- **GA4GH Phenopacket schema v2**, the Phenopacket export: Jacobsen JOB et al. (2022) *Nat Biotechnol*
+  40(6):817–820. [doi:10.1038/s41587-022-01357-4](https://doi.org/10.1038/s41587-022-01357-4). Its evidence
+  codes come from **ECO**, the Evidence and Conclusion Ontology: Nadendla S et al. (2022) *Nucleic Acids Res*
+  50(D1):D1515–D1521. [doi:10.1093/nar/gkab1025](https://doi.org/10.1093/nar/gkab1025) (CC0 1.0).
+- **OMOP Common Data Model** and the OHDSI standardized vocabularies, the OMOP export: Hripcsak G et al.
+  (2015) *Stud Health Technol Inform* 216:574–578 ([PMID 26262116](https://pubmed.ncbi.nlm.nih.gov/26262116/));
+  [ohdsi.github.io/CommonDataModel](https://ohdsi.github.io/CommonDataModel/). The vocabularies are not
+  included: each user downloads their own from [Athena](https://athena.ohdsi.org) under its licences.
+  [mondo2omop](https://github.com/monarch-initiative/mondo2omop) (Monarch Initiative, MIT) showed the route
+  from cross-references to OMOP concepts through "Maps to".
 
 ### Software
 

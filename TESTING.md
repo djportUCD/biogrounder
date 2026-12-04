@@ -11,6 +11,7 @@ touches `knowledge/` and once a week; the fourth runs whenever you ask.
 | **Offline tests** (`tests/`) | The pipeline's logic, against recorded answers from the outside services | `pytest -m "not live"` |
 | **Knowledge file format** | Every example, dictionary entry and guideline parses; no misspelt fields; nothing both expected and forbidden | `biogrounder validate --offline` |
 | **Knowledge IDs, live** | Every ID in the knowledge files exists, is not obsolete, and carries the label written next to it | `biogrounder validate` |
+| **Against public corpora** | Grounding against expert-annotated BC5CDR and CRAFT, by kind, with the misses | `biogrounder benchmark bc5cdr` / `craft` (downloads once; no model needed) |
 | **Answer quality** | How well a model grounds the worked examples: what it must find, what it must not, how near its misses are | `biogrounder evaluate` (server-side model) or `get_test_cases` + `score_answer` (any AI app) |
 
 Live tests (`pytest -m live`) ask the real services and are run by hand, because those services
@@ -29,6 +30,10 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_llm.py` | Any LLM as the server-side model: provider settings, structured-output fallbacks, validation and retry. |
 | `test_servers.py` | The MCP server and the REST API, including `/mcp` inside the API and every tool's annotations. |
 | `test_hardening.py` | Failure modes: an outage never looks like "no such term", proposals stay in their folder, the host and token guards, full curated profiles, honest scoring. |
+| `test_outputs.py` | Calls every MCP tool (and the model-only paths with a fake model) and checks each answer passes through the tool's published output schema unchanged; fails if a tool is not covered. |
+| `test_exports.py` | Phenopacket and OMOP exports, including filling OMOP concept IDs from an Athena download. |
+| `test_namo.py` | The NAMO source: model systems found, abstract classes not offered, answers verified. |
+| `test_benchmarks.py` | Reading BC5CDR and CRAFT (both annotation formats) and scoring against the experts' IDs, from miniature copies; spelling variants and exact-synonym search. |
 | `test_live.py` | The same against the real services. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .brain import BrainError
 from .config import Settings
-from .mcp_server import ChosenAnnotation, TermQuery
+from .mcp_server import ChosenAnnotation, TermQuery, build_server, transport_security
 from .models import (
     AnalysisResult,
     Correction,
@@ -139,14 +139,42 @@ class ReviewIn(BaseModel):
     note: str = ""
 
 
+def _require_token(asgi, token: str | None):
+    """Wrap an ASGI app so HTTP requests must carry 'Authorization: Bearer <token>' (when a token is set)."""
+    if token is None:
+        return asgi
+    expected = f"Bearer {token}".encode()
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http":
+            got = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not secrets.compare_digest(got, expected):
+                body = b'{"detail": "/mcp needs Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>"}'
+                await send(
+                    {"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"application/json")]}
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+        await asgi(scope, receive, send)
+
+    return guarded
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     state: dict[str, Engine] = {}
 
+    # The MCP server rides along at /mcp (streamable HTTP), sharing this app's Engine.
+    mcp = build_server(settings, engine=lambda: state["engine"])
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, transport_security=transport_security(settings)
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         state["engine"] = Engine(settings)
-        yield
+        async with mcp.session_manager.run():
+            yield
         await state["engine"].aclose()
 
     app = FastAPI(
@@ -442,5 +470,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(503, str(exc)) from exc
 
         app.include_router(f)
+
+    # Last, so every REST route above matches first. With an admin token set, /mcp needs it too:
+    # the MCP tools include the refine ones.
+    app.mount("/", _require_token(mcp_app, settings.admin_token))
 
     return app

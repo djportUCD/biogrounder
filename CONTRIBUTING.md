@@ -100,9 +100,15 @@ Both live in `knowledge/config.yaml`; no code changes are needed.
 
 ## Code
 
+With [uv](https://docs.astral.sh/uv/) (it reads `uv.lock`, so everyone tests the same versions):
+
 ```bash
-pip install -e ".[dev]"
-pytest -m "not live"
+uv sync                          # the package plus the dev group (pytest, respx, ruff)
+uv run pytest -m "not live"
+uv run ruff check --fix && uv run ruff format
 ```
+
+Or with pip 25.1+: `pip install -e . --group dev`. CI runs the same lint, format and test steps on every push.
+After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`.
 
 Keep biology out of the code. Anything domain-specific belongs in `knowledge/`.

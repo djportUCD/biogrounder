@@ -2,7 +2,17 @@ name: CI
 on:
   push:
   pull_request:
+permissions:
+  contents: read
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv run --locked --only-group dev ruff check --output-format=github
+      - run: uv run --locked --only-group dev ruff format --check
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -10,12 +20,13 @@ jobs:
         python: ["3.15"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev]"
-      - run: pytest -m "not live" -q
-      - run: description-to-ontology-plus-mcp validate --offline
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest -m "not live" -q
+      - run: uv run description-to-ontology-plus-mcp validate --offline
 
   container:
     # Build the Linux image with Podman and check it serves the API as a non-root user.

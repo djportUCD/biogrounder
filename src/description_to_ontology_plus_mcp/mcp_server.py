@@ -8,12 +8,15 @@ Set DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze to expose only the first route (e.g. 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import checks
+from . import __version__, checks
 from .brain import BrainError
 from .config import Settings
 from .models import (
@@ -114,22 +117,138 @@ class ExampleAnnotationIn(BaseModel):
     acceptable: list[str] = Field(default_factory=list, description="Other IDs that would count as finding this term.")
 
 
+# What each tool does to the world, for clients that auto-approve safe calls or warn before risky ones.
+# read: changes nothing; remote: asks outside services (OLS, Monarch, PubTator, ...) or the model;
+# records: saves runs, examples or dictionary entries locally (nothing is deleted);
+# destructive: overwrites or removes curated knowledge.
+_LOCAL_READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+_REMOTE_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
+_RECORDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+_RECORDS_LOCAL = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
+_DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
+
+TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
+    **dict.fromkeys(
+        [
+            "status",
+            "get_learning_context",
+            "list_sources",
+            "request_api_key",
+            "get_test_cases",
+            "list_tests",
+            "read_test",
+            "get_run",
+            "export_run_kgx",
+            "list_runs",
+            "lookup_dictionary",
+            "refine_list_examples",
+            "refine_get_example",
+            "refine_list_guidelines",
+            "refine_list_dictionary",
+            "list_proposals",
+            "run_tests",
+        ],
+        _LOCAL_READ,
+    ),
+    **dict.fromkeys(
+        [
+            "identify_ids",
+            "find_literature_neighbours",
+            "get_scan_result",
+            "ground_terms",
+            "lookup_term",
+            "ask_source",
+            "scan_text_with_sources",
+            "crosswalk_term",
+            "check_support",
+            "check_consistency",
+            "score_answer",
+            "validate_knowledge",
+        ],
+        _REMOTE_READ,
+    ),
+    **dict.fromkeys(
+        [
+            "what_does_this_refer_to",
+            "find_literature_connections",
+            "analyze_text",
+            "record_analysis",
+            "learn_term",
+            "refine_feedback",
+            "refine_evaluate",
+        ],
+        _RECORDS,
+    ),
+    **dict.fromkeys(
+        [
+            "refine_confirm_run",
+            "refine_promote_to_example",
+            "refine_add_example",
+            "refine_add_guideline",
+            "refine_review_entry",
+            "propose_change",
+        ],
+        _RECORDS_LOCAL,
+    ),
+    **dict.fromkeys(
+        [
+            "refine_update_example",
+            "refine_delete_example",
+            "refine_remove_guideline",
+            "refine_remove_entry",
+            "refine_update_source",
+        ],
+        _DESTRUCTIVE,
+    ),
+}
+
+
 def _err(exc: Exception) -> dict[str, Any]:
     return {"error": str(exc)}
 
 
-def build_server(settings: Settings | None = None) -> MCPServer:
+def transport_security(settings: Settings) -> TransportSecuritySettings:
+    """Only answer requests addressed to an allowed host, from an allowed browser origin (DNS rebinding)."""
+    hosts = list(settings.allowed_hosts)
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=[f"{scheme}://{h}" for h in hosts for scheme in ("http", "https")],
+    )
+
+
+def build_server(settings: Settings | None = None, engine: Callable[[], Engine] | None = None) -> MCPServer:
+    """The MCP server. Pass engine to share one Engine (and its caches) with the REST API."""
     settings = settings or Settings()
-    mcp = MCPServer(name="description-to-ontology-plus-mcp", instructions=INSTRUCTIONS, version="0.1.0")
+    mcp = MCPServer(
+        name="description-to-ontology-plus-mcp",
+        title="Description to Ontology",
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        website_url="https://github.com/djportUCD/description-to-ontology-plus-mcp",
+    )
+
+    def tool():
+        """mcp.tool with the annotations listed in TOOL_ANNOTATIONS (every tool must be listed)."""
+
+        def register(fn):
+            return mcp.tool(annotations=TOOL_ANNOTATIONS[fn.__name__])(fn)
+
+        return register
+
     engine_holder: dict[str, Engine] = {}
 
-    def engine() -> Engine:
+    def own_engine() -> Engine:
         if "e" not in engine_holder:
             engine_holder["e"] = Engine(settings)
         return engine_holder["e"]
 
+    engine = engine or own_engine
+
     # ================================================================ shared
-    @mcp.tool()
+    @tool()
     def status() -> dict:
         """Which brain is active (client = you reason; anything else = the server's own model, e.g. anthropic,
         openai, ollama), the model, knowledge counts, routes."""
@@ -138,7 +257,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     # ================================================================ analyze route
     if "analyze" in settings.routes:
 
-        @mcp.tool()
+        @tool()
         async def what_does_this_refer_to(text: str, focus: str | None = None) -> dict:
             """START HERE. "What does this description refer to?" Returns the diseases, phenotypes, genes,
             functions/processes, pathways, tissues, cell types, chemicals, organisms and assays it names or
@@ -151,7 +270,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except (BrainUnavailable, BrainError, ValueError) as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         async def identify_ids(text: str) -> dict:
             """Find identifiers already written in a text - OMIM 219700, ICD-10 E84.0, Orphanet 586,
             rs113993960, CAS 60-18-4, ENSG00000001626, HGNC:1884, UniProt P13569, MeSH D003550,
@@ -159,7 +278,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             The patterns are editable in knowledge/config.yaml (identifier_patterns)."""
             return await engine().identify(text)
 
-        @mcp.tool()
+        @tool()
         async def find_literature_connections(run_id: str | None = None, curies: list[str] | None = None) -> dict:
             """How the genes, diseases and chemicals of a saved run (run_id) - or a list of IDs (curies) -
             are connected in PubMed, from PubTator3's mined relations (treat, cause, associate, inhibit,
@@ -174,7 +293,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 return _err(exc)
             return {"error": "give run_id or curies"}
 
-        @mcp.tool()
+        @tool()
         async def find_literature_neighbours(
             curie: str, target_kind: str = "gene", relation: str | None = None, limit: int = 10
         ) -> dict:
@@ -186,13 +305,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             Mined evidence, not curated fact; chain hops yourself rather than trusting long paths."""
             return await engine().literature_neighbours(curie, target_kind, relation, limit)
 
-        @mcp.tool()
+        @tool()
         async def get_scan_result(scan_id: str, wait_seconds: float = 30) -> dict:
             """Result of a background text scan (from scan_text_with_sources or what_does_this_refer_to):
             terms the outside annotators found, with positions. Waits up to wait_seconds if still running."""
             return await engine().scan_result(scan_id, min(max(wait_seconds, 0), 120))
 
-        @mcp.tool()
+        @tool()
         async def analyze_text(text: str, focus: str | None = None) -> dict:
             """Full pipeline: read the description, infer function/mechanism/why and connection points,
             ground every named and implied concept to ontology IDs, verify them, add MONDO<->DOID equivalents,
@@ -204,13 +323,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except (BrainUnavailable, BrainError, ValueError) as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def get_learning_context(text: str) -> dict:
             """Worked examples similar to this text, curation guidelines, earlier curator verdicts on phrases
             in it, and which ontologies each concept kind is searched in. Read this before reasoning yourself."""
             return engine().learning_context(text)
 
-        @mcp.tool()
+        @tool()
         async def ground_terms(terms: list[TermQuery], ontologies: list[str] | None = None) -> dict:
             """Search live ontologies for each concept and return ranked candidates (ID, label, synonyms,
             definition, curator prior). `ontologies` overrides the per-kind defaults, e.g. ['mondo'] or ['mp']."""
@@ -223,7 +342,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 return _err(exc)
             return {"results": [g.model_dump() for g in gs]}
 
-        @mcp.tool()
+        @tool()
         async def lookup_term(curie: str) -> dict:
             """Details for one ID (e.g. MONDO:0010679, GO:0005254, NCBIGene:4780, Reactome:R-HSA-9759194):
             label, definition, synonyms, cross-references, obsolete status."""
@@ -231,14 +350,14 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             return term.model_dump() if term else {"error": f"{curie} not found"}
 
         # ------------------------------------------------------------ outside help
-        @mcp.tool()
+        @tool()
         def list_sources() -> dict:
             """The catalogue of outside APIs this server can ask: what each is good for and not for, which
             concept kinds it covers, the IDs it returns, terms of use, and whether it is active (or why not,
             e.g. it needs an API key)."""
             return {"sources": engine().list_sources()}
 
-        @mcp.tool()
+        @tool()
         async def ask_source(source: str, query: str, kind: EntityKind = "other", limit: int = 5) -> dict:
             """Ask one outside source directly, e.g. ask_source('pubtator', 'Nrf2', 'gene') or
             ask_source('reactome', 'thyroid hormone synthesis', 'pathway'). Returns candidates (ID, label,
@@ -246,7 +365,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             record is verified again."""
             return await engine().ask_source(source, query, kind, limit)
 
-        @mcp.tool()
+        @tool()
         async def scan_text_with_sources(text: str, wait_seconds: float = 45) -> dict:
             """Run the active outside text annotators (PubTator3, BioPortal) over a whole text and return the
             terms they found, with character positions and IDs. A cross-check for concepts you may have missed;
@@ -254,18 +373,18 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             call get_scan_result(scan_id) later."""
             return await engine().scan_text(text, min(max(wait_seconds, 0), 120))
 
-        @mcp.tool()
+        @tool()
         def request_api_key(source: str) -> dict:
             """How a person enables a source that needs an API key (where to get one and the command to
             store it). Pass these instructions on to the user. Never ask for the key in the chat."""
             return engine().key_help(source)
 
-        @mcp.tool()
+        @tool()
         async def crosswalk_term(curie: str, target: str = "DOID") -> dict:
             """Equivalent IDs in another ontology, verified by cross-references, e.g. MONDO:0010679 -> DOID."""
             return {"curie": curie, "target": target, "equivalents": await engine().ols.crosswalk(curie, target)}
 
-        @mcp.tool()
+        @tool()
         async def record_analysis(
             text: str,
             summary: str,
@@ -290,7 +409,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             return {"references": res.references(), **res.model_dump()}
 
         # ------------------------------------------------------------ checking answers, both ways
-        @mcp.tool()
+        @tool()
         async def check_support(
             run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
         ) -> dict:
@@ -303,7 +422,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except (KeyError, ValueError, BrainError) as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         async def check_consistency(run_id: str | None = None, curies: list[str] | None = None) -> dict:
             """Do the grounded terms agree with each other, by curated knowledge? Phenotypes vs the chosen disease
             (each compared with the disease's curated phenotypes, Monarch semantic similarity), phenotypes vs the
@@ -314,13 +433,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except (KeyError, ValueError) as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def get_test_cases(example_ids: list[str] | None = None) -> dict:
             """The worked examples as questions, without their answers. Answer one the usual way (ending with
             record_analysis), then call score_answer(example_id, run_id) to see how you did."""
             return {"cases": engine().test_cases(example_ids)}
 
-        @mcp.tool()
+        @tool()
         async def score_answer(example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> dict:
             """Score an answer to a worked example: a saved run (run_id) or a list of IDs. Reports what was
             found, missed, extra, and forbidden (IDs or phrases the example says must not be in the answer),
@@ -330,20 +449,20 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         async def validate_knowledge(live: bool = True) -> dict:
             """Check the knowledge files (examples, dictionary, guidelines, config): every file well formed, no
             unknown fields, and (live) every ID exists, is current and carries the label written next to it."""
             return await checks.validate_knowledge(engine(), live)
 
-        @mcp.tool()
+        @tool()
         def list_tests() -> dict:
             """How the project tests itself: every test file, what it checks, and its tests. Read one with read_test."""
             return checks.list_tests(
                 engine().store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
             )
 
-        @mcp.tool()
+        @tool()
         def read_test(name: str) -> dict:
             """The source of a test file ('test_core.py') or one test ('test_core.py::test_name'), to see exactly
             what is checked and with what recorded data (conftest.py holds the recorded outside services)."""
@@ -352,13 +471,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def get_run(run_id: str) -> dict:
             """A saved analysis by run_id."""
             r = engine().store.get_run(run_id)
             return r.model_dump() if r else {"error": f"run {run_id} not found"}
 
-        @mcp.tool()
+        @tool()
         def export_run_kgx(run_id: str) -> dict:
             """A saved run as a KGX knowledge graph (the Biolink format Monarch and NCATS Translator use): the
             grounded terms as nodes, and as edges the curated links (Monarch, MAxO annotations), the literature
@@ -369,13 +488,13 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             r = engine().store.get_run(run_id)
             return run_to_kgx(r) if r else {"error": f"run {run_id} not found"}
 
-        @mcp.tool()
+        @tool()
         def list_runs(status: str | None = None, limit: int = 20) -> dict:
             """Recent analyses. status: 'needs_review' (the review queue), 'auto' or 'reviewed'."""
             return {"runs": engine().store.list_runs(status, limit)}
 
         # ------------------------------------------------------------ the plus: learning dictionary
-        @mcp.tool()
+        @tool()
         async def learn_term(phrase: str, curie: str, kind: EntityKind | None = None, note: str = "") -> dict:
             """Teach the dictionary that `phrase` means `curie` (e.g. 'ob/ob' -> MP:0001261, or a lab's
             shorthand). The ID is checked against the ontology service first. It is stored as 'learned'
@@ -385,7 +504,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 return {"error": "learning is switched off in knowledge/config.yaml (learning.auto_learn)"}
             return await engine().learn_term(phrase, curie, kind, note, status="learned", source="ai")
 
-        @mcp.tool()
+        @tool()
         def lookup_dictionary(phrase: str) -> dict:
             """What the dictionary has for a phrase (exact or near-identical wording): confirmed, learned
             and rejected IDs, with how often each was seen."""
@@ -394,7 +513,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     # ================================================================ refine route
     if "refine" in settings.routes:
 
-        @mcp.tool()
+        @tool()
         async def refine_feedback(corrections: list[Correction], run_id: str | None = None) -> dict:
             """Teach it from a mistake. For each mention give correct_curie and/or wrong_curie (+ a note on why).
             Correct IDs are verified, then stored as confirmed/rejected entries in the learning dictionary (knowledge/dictionary.yaml) and
@@ -404,7 +523,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def refine_confirm_run(run_id: str, note: str = "") -> dict:
             """The run is right: accept all its mappings as priors and mark it reviewed."""
             try:
@@ -412,7 +531,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def refine_promote_to_example(run_id: str, title: str, notes: str = "", tags: list[str] | None = None) -> dict:
             """Save a (reviewed) run as a worked example in knowledge/examples/ so similar texts learn from it."""
             try:
@@ -420,7 +539,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def refine_add_example(
             title: str,
             text: str,
@@ -452,7 +571,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             )
             return store.save_example(ex).model_dump()
 
-        @mcp.tool()
+        @tool()
         def refine_update_example(example_id: str, changes: dict) -> dict:
             """Edit fields of an example (title, text, summary, function, mechanism, why, annotations, forbidden, notes, tags)."""
             store = engine().store
@@ -463,12 +582,12 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             data.update({k: v for k, v in changes.items() if k != "id"})
             return store.save_example(Example.model_validate(data)).model_dump()
 
-        @mcp.tool()
+        @tool()
         def refine_delete_example(example_id: str) -> dict:
             """Delete a worked example."""
             return {"deleted": engine().store.delete_example(example_id)}
 
-        @mcp.tool()
+        @tool()
         def refine_list_examples() -> dict:
             """All worked examples (id, title, number of expected terms)."""
             return {
@@ -478,46 +597,46 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 ]
             }
 
-        @mcp.tool()
+        @tool()
         def refine_get_example(example_id: str) -> dict:
             """One worked example in full."""
             ex = engine().store.get_example(example_id)
             return ex.model_dump() if ex else {"error": f"example {example_id} not found"}
 
-        @mcp.tool()
+        @tool()
         def refine_add_guideline(text: str, kinds: list[str] | None = None) -> dict:
             """Add a plain-language curation rule, e.g. 'For mouse models, ground phenotypes to MP rather than HP.'
             `kinds` limits it to concept kinds (e.g. ['phenotype'])."""
             return engine().store.add_guideline(text, kinds).model_dump()
 
-        @mcp.tool()
+        @tool()
         def refine_list_guidelines() -> dict:
             """All curation guidelines."""
             return {"guidelines": [g.model_dump() for g in engine().store.list_guidelines()]}
 
-        @mcp.tool()
+        @tool()
         def refine_remove_guideline(guideline_id: str) -> dict:
             """Remove a guideline by id."""
             return {"removed": engine().store.remove_guideline(guideline_id)}
 
-        @mcp.tool()
+        @tool()
         def refine_list_dictionary(status: str | None = None) -> dict:
             """The learning dictionary. status: 'learned' (picked up from use, awaiting review),
             'confirmed' or 'rejected'; omit for all. Most-seen entries first."""
             entries = sorted(engine().store.list_dictionary(status), key=lambda e: -e.count)
             return {"entries": [e.model_dump() for e in entries]}
 
-        @mcp.tool()
+        @tool()
         def refine_review_entry(phrase: str, curie: str, verdict: str, note: str = "") -> dict:
             """A person's verdict on a dictionary entry: verdict='confirmed' or 'rejected'."""
             return engine().review_entry(phrase, curie, verdict, note)
 
-        @mcp.tool()
+        @tool()
         def refine_remove_entry(phrase: str, curie: str) -> dict:
             """Delete a dictionary entry entirely."""
             return {"removed": engine().store.remove_entry(phrase, curie)}
 
-        @mcp.tool()
+        @tool()
         def refine_update_source(
             source: str,
             enabled: bool | None = None,
@@ -532,7 +651,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             updated = engine().store.update_source(source, changes)
             return updated if updated is not None else {"error": f"no source '{source}'"}
 
-        @mcp.tool()
+        @tool()
         async def refine_evaluate(example_ids: list[str] | None = None) -> dict:
             """Re-run every worked example (each hidden from itself) and score it: precision, recall, F1, lenient
             recall (half credit for a parent or child of the expected term), forbidden IDs found, and per-example
@@ -544,7 +663,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 return _err(exc)
 
         # ------------------------------------------------------------ improving it, with people reviewing
-        @mcp.tool()
+        @tool()
         def run_tests(selection: list[str] | None = None, live: bool = False) -> dict:
             """Run the project's own test suite (offline by default; live=True also asks the real services).
             selection: test files or tests from list_tests, e.g. ['test_core.py'] or ['test_llm.py::test_name'].
@@ -554,7 +673,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
 
-        @mcp.tool()
+        @tool()
         def propose_change(proposal: checks.Proposal) -> dict:
             """Propose a fix or improvement for people to review: a new or corrected worked example, a dictionary
             or guideline change, a source note, a better test, or a code change (as a diff or description). It is
@@ -564,7 +683,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             repo = store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
             return checks.propose_change(store.root, proposal, repo)
 
-        @mcp.tool()
+        @tool()
         def list_proposals() -> dict:
             """Proposals saved on this machine and not yet removed."""
             return {"proposals": checks.list_proposals(engine().store.root)}

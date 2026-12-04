@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "description-to-ontology-plus-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Ever wondered what disease, function, gene, tissue, ontology term or medical code a description refers to? Ask this MCP server and REST API: it reads the text, grounds every concept to verified IDs and codes, connects them through the literature, and learns as it is used."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -28,11 +28,20 @@ dependencies = [
   "keyring>=25.7",
 ]
 
-[project.optional-dependencies]
-dev = ["pytest>=9.2", "respx>=0.23"]
+[project.urls]
+Homepage = "https://github.com/djportUCD/description-to-ontology-plus-mcp"
+Issues = "https://github.com/djportUCD/description-to-ontology-plus-mcp/issues"
+
+# PEP 735: development tools are not part of the package. uv sync installs them;
+# with pip 25.1+: pip install -e . --group dev
+[dependency-groups]
+dev = ["pytest>=9.2", "respx>=0.23", "ruff>=0.17"]
 
 [project.scripts]
 description-to-ontology-plus-mcp = "description_to_ontology_plus_mcp.cli:main"
+
+[tool.hatch.version]
+path = "src/description_to_ontology_plus_mcp/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/description_to_ontology_plus_mcp"]

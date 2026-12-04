@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 
 from fastapi.testclient import TestClient
 
@@ -86,3 +87,55 @@ def test_rest_refine_requires_token_when_set(knowledge_dir, fake_services):
         assert client.get("/refine/guidelines").status_code == 401
         ok = client.get("/refine/guidelines", headers={"Authorization": "Bearer secret"})
         assert ok.status_code == 200 and ok.json()["guidelines"]
+
+
+def _tools(server):
+    tools = server.list_tools()
+    return asyncio.run(tools) if inspect.isawaitable(tools) else tools
+
+
+def test_every_tool_says_what_it_does_to_the_world(knowledge_dir):
+    tools = {t.name: t.annotations for t in _tools(build_server(Settings()))}
+    assert all(a is not None for a in tools.values()), [n for n, a in tools.items() if a is None]
+    assert tools["lookup_term"].read_only_hint and tools["lookup_term"].open_world_hint
+    assert tools["list_runs"].read_only_hint and not tools["list_runs"].open_world_hint
+    assert not tools["learn_term"].read_only_hint and not tools["learn_term"].destructive_hint
+    assert tools["refine_delete_example"].destructive_hint
+
+
+def _rpc(client, method, params=None, headers=None, rid=1):
+    h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json", **(headers or {})}
+    body = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}
+    return client.post("/mcp", json=body, headers=h)
+
+
+def _payload(r):
+    if r.headers.get("content-type", "").startswith("application/json"):
+        return r.json()
+    data = [line[5:].strip() for line in r.text.splitlines() if line.startswith("data:")]
+    return json.loads(data[-1])
+
+
+def test_mcp_is_served_inside_the_rest_api(knowledge_dir, fake_services):
+    s = Settings()
+    s.allowed_hosts = ("testserver",)
+    with TestClient(create_app(s)) as client:
+        init = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+        r = _rpc(client, "initialize", init)
+        assert r.status_code == 200, r.text
+        assert _payload(r)["result"]["serverInfo"]["name"] == "description-to-ontology-plus-mcp"
+        r = _rpc(client, "tools/list", rid=2)
+        names = {t["name"] for t in _payload(r)["result"]["tools"]}
+        assert {"ground_terms", "check_consistency", "refine_add_example"} <= names
+        assert client.get("/status").status_code == 200  # REST routes still answer first
+        # DNS-rebinding protection: a request addressed to another host is refused.
+        assert _rpc(client, "tools/list", headers={"Host": "evil.example"}).status_code in (400, 403, 421)
+
+
+def test_mcp_in_the_api_needs_the_admin_token_when_set(knowledge_dir, fake_services):
+    s = Settings()
+    s.allowed_hosts, s.admin_token = ("testserver",), "secret"
+    with TestClient(create_app(s)) as client:
+        assert _rpc(client, "tools/list").status_code == 401
+        init = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+        assert _rpc(client, "initialize", init, headers={"Authorization": "Bearer secret"}).status_code == 200

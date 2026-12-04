@@ -122,7 +122,11 @@ def main(argv: list[str] | None = None) -> None:
         if args.transport == "stdio":
             server.run("stdio")
         else:
-            server.run("streamable-http", host=args.host, port=args.port)
+            from .mcp_server import transport_security
+
+            server.run(
+                "streamable-http", host=args.host, port=args.port, transport_security=transport_security(settings)
+            )
         return
 
     if args.cmd == "keys":

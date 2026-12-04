@@ -87,3 +87,14 @@ class Settings:
     admin_token: str | None = field(
         default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN") or None
     )
+    # Host headers the HTTP MCP endpoint answers (DNS-rebinding protection). Add your own host name
+    # when you serve it beyond this computer, e.g. "ontology.example.org,ontology.example.org:*".
+    allowed_hosts: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            h.strip()
+            for h in os.environ.get(
+                "DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS", "localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*"
+            ).split(",")
+            if h.strip()
+        )
+    )

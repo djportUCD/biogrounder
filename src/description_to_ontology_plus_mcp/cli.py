@@ -44,6 +44,12 @@ def main(argv: list[str] | None = None) -> None:
     cn.add_argument("ids", nargs="*", help="IDs such as NCBIGene:1756 MONDO:0010679")
     cn.add_argument("--run", help="a saved run_id instead of IDs")
 
+    nb = sub.add_parser("neighbours", help="one hop out in the literature: what genes/diseases/chemicals an ID is connected to")
+    nb.add_argument("id", help="e.g. MONDO:0009061")
+    nb.add_argument("--kind", default="gene", choices=["gene", "disease", "chemical"], help="what to look for")
+    nb.add_argument("--relation", help="only this relation type, e.g. treat or cause")
+    nb.add_argument("--limit", type=int, default=10)
+
     g = sub.add_parser("ground", help="look up candidates for one concept")
     g.add_argument("text")
     g.add_argument("--kind", default="disease")
@@ -129,6 +135,8 @@ async def _run_command(args, settings: Settings) -> None:
                 _print(await engine.connect_run(args.run))
             else:
                 _print(await engine.literature_for_ids(args.ids))
+        elif args.cmd == "neighbours":
+            _print(await engine.literature_neighbours(args.id, args.kind, args.relation, args.limit))
         elif args.cmd == "ground":
             onts = args.ontologies.split(",") if args.ontologies else None
             [g] = await engine.ground([Mention(text=args.text, kind=args.kind, query=args.text)], onts)

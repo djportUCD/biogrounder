@@ -106,6 +106,13 @@ class ConnectionsIn(BaseModel):
     curies: list[str] = Field(default_factory=list)
 
 
+class NeighboursIn(BaseModel):
+    curie: str
+    target_kind: str = "gene"
+    relation: str | None = None
+    limit: int = Field(10, ge=1, le=50)
+
+
 class SourceUpdateIn(BaseModel):
     enabled: bool | None = None
     kinds: list[str] | None = None
@@ -187,6 +194,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not body.curies:
                 raise HTTPException(422, "give run_id or curies")
             return await engine().literature_for_ids(body.curies)
+
+        @r.post("/connections/neighbours")
+        async def neighbours(body: NeighboursIn) -> dict:
+            return await engine().literature_neighbours(body.curie, body.target_kind, body.relation, body.limit)
 
         @r.post("/context")
         def context(body: AnalyzeIn) -> dict:

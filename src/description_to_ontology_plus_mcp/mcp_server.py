@@ -44,6 +44,8 @@ OUTSIDE HELP (a catalogue of outside APIs, knowledge/sources.yaml)
 PubTator can take 1-2 minutes: if the answer says status=running, call get_scan_result(scan_id) later.
 - identify_ids: identifiers already written in a text (OMIM 219700, ICD-10 E84.0, rs113993960, CAS 60-18-4, \
 ENSG..., HGNC:..., UniProt, MeSH, UMLS CUI, PMID) and what each refers to.
+- find_literature_neighbours(curie, target_kind, relation): one hop out from one term, both ways (what treats \
+this disease? which genes does this chemical affect?).
 - find_literature_connections: how a run's genes, diseases and chemicals are connected in PubMed (treat, cause, \
 associate, inhibit, ...), with paper counts and example papers. Mined text, not curated fact.
 - Some helpers need an API key. NEVER ask the user to paste a key into the chat and never accept one: call request_api_key and pass on its instructions (the person runs a command in their own terminal).
@@ -148,6 +150,17 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             except KeyError as exc:
                 return _err(exc)
             return {"error": "give run_id or curies"}
+
+        @mcp.tool()
+        async def find_literature_neighbours(curie: str, target_kind: str = "gene", relation: str | None = None,
+                                             limit: int = 10) -> dict:
+            """One hop out from one term: the genes, diseases or chemicals (target_kind) PubMed connects it
+            to, strongest first, mapped back to NCBIGene / MONDO / ChEBI. Works both ways: what a chemical
+            treats (curie=the chemical, target_kind=disease, relation=treat) and what treats a disease
+            (curie=the disease, target_kind=chemical, relation=treat). relation is optional: treat, cause,
+            prevent, inhibit, stimulate, associate, interact, positive_correlate, negative_correlate, ...
+            Mined evidence, not curated fact; chain hops yourself rather than trusting long paths."""
+            return await engine().literature_neighbours(curie, target_kind, relation, limit)
 
         @mcp.tool()
         async def get_scan_result(scan_id: str, wait_seconds: float = 30) -> dict:

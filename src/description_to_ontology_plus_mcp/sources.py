@@ -302,6 +302,27 @@ class MyChemAdapter(Adapter):
         data = await self._get("/query", {"q": ident, "fields": self.FIELDS, "size": 1})
         return self._hits(data, ident)
 
+    MESH_FIELDS = ("umls.mesh", "pharmgkb.xrefs.mesh", "drugcentral.xrefs.mesh_descriptor_ui")
+
+    async def mesh_for_chebi(self, chebi: str) -> list[str]:
+        """MeSH IDs for a ChEBI compound (ChEBI itself carries none): CHEBI:15365 -> ['D001241']."""
+        data = await self._get("/query", {"q": f'chebi.id:"{chebi}"', "fields": ",".join(self.MESH_FIELDS), "size": 3})
+        out: list[str] = []
+        for h in (data or {}).get("hits", []):
+            for path in self.MESH_FIELDS:
+                v: Any = h
+                for part in path.split("."):
+                    v = v.get(part) if isinstance(v, dict) else None
+                out += [str(x) for x in _as_list(v) if x]
+        return list(dict.fromkeys(out))
+
+    async def chebi_for_mesh(self, mesh: str) -> Candidate | None:
+        """The ChEBI compound for a MeSH chemical ID (the reverse of mesh_for_chebi)."""
+        q = " OR ".join(f"{p}:{mesh}" for p in self.MESH_FIELDS)
+        data = await self._get("/query", {"q": q, "fields": self.FIELDS, "size": 1})
+        hits = self._hits(data, "")
+        return hits[0] if hits else None
+
 
 class ReactomeAdapter(Adapter):
     @staticmethod
@@ -459,12 +480,36 @@ class MyVariantAdapter(Adapter):
 
 
 class PubTatorLiterature:
-    """What the literature connects: PubTator3 relations mined from PubMed between two entities."""
+    """What the literature connects: PubTator3 relations mined from PubMed.
+
+    How PubTator3 behaves, which shapes this code:
+    - Genes are keyed by symbol (@GENE_LEP), shared by every species' orthologue, and autocomplete
+      shows one arbitrary species' Gene ID for it (LEP shows mouse 16846). So gene evidence is pooled
+      across species.
+    - /relations?e1=A&e2=B is order-independent: one call returns the rows in both directions.
+      e2 may also be a type (gene, disease, chemical): all of A's neighbours of that type.
+    - Direction is canonical by entity type, not meaning: gene-disease rows always run disease -> gene.
+    """
 
     CONCEPTS = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL", "phenotype": "DISEASE"}
+    PREFIX_KIND = {"@GENE_": "gene", "@DISEASE_": "disease", "@CHEMICAL_": "chemical", "@VARIANT_": "variant"}
 
-    def __init__(self, adapter: Adapter):
+    def __init__(self, adapter: Adapter, bridge: Callable[[str], Adapter | None] | None = None):
         self.a = adapter
+        self.bridge = bridge or (lambda _source_id: None)
+
+    async def _autocomplete(self, query: str, concept: str, limit: int) -> list[dict]:
+        return list(await self.a._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": limit}) or [])
+
+    async def _mesh_codes(self, term: dict) -> set[str]:
+        mesh = set((term.get("codes") or {}).get("MeSH") or [])
+        curie = str(term.get("curie") or "")
+        if not mesh and curie.upper().startswith("CHEBI:") and isinstance(mc := self.bridge("mychem"), MyChemAdapter):
+            try:
+                mesh |= set(await mc.mesh_for_chebi(curie))
+            except Exception:
+                pass
+        return mesh
 
     async def entity_id(self, term: dict) -> dict | None:
         """Our grounded term -> PubTator's entity id (e.g. NCBIGene:4780 -> @GENE_NFE2L2)."""
@@ -472,31 +517,58 @@ class PubTatorLiterature:
         label = term.get("label") or ""
         if not concept or not label:
             return None
-        gene_id = term.get("curie", "").split(":", 1)[-1] if term.get("ontology") == "ncbigene" else None
-        if gene_id:
-            queries = [label.split(" (")[0]]
-        else:  # the label, the label without a stereo prefix such as "(E)-", then a few synonyms
-            queries = [label, re.sub(r"^\([^)]{1,12}\)-", "", label)] + list(term.get("synonyms") or [])[:3]
-        mesh = set((term.get("codes") or {}).get("MeSH") or [])
-        for query in dict.fromkeys(q for q in queries if q):
-            hits = await self.a._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": 5}) or []
+        curie = str(term.get("curie") or "")
+        if term.get("ontology") == "ncbigene" or curie.startswith("NCBIGene:"):
+            gene_id = curie.split(":", 1)[-1]
+            symbol = label.split(" (")[0].split(":")[0].strip()
+            hits = await self._autocomplete(symbol, "GENE", 20)
             for h in hits:
-                db_id = str(h.get("db_id") or "")
-                if (gene_id and db_id == gene_id) or (mesh and db_id in mesh):
-                    return {"pubtator_id": h["_id"], "name": h.get("name", "")}
-            if gene_id:
-                continue
-            for h in hits:  # no shared ID to check: accept only the same name (or synonym) as asked
-                exact = f"<m>{query.lower()}</m>" in str(h.get("match", "")).lower()
-                if exact or jaccard(h.get("name", ""), query) >= 0.75:  # same words, maybe reordered
-                    return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "name"}
-        return None
+                if str(h.get("db_id") or "") == gene_id:
+                    return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "gene ID"}
+            for h in hits:  # the symbol entity, shown with another species' Gene ID (LEP -> mouse 16846)
+                if h.get("db") == "ncbi_gene" and str(h.get("name", "")).lower() == symbol.lower():
+                    return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "symbol"}
+            return None
+        mesh = await self._mesh_codes(term)
+        # The label, the label without a stereo prefix such as "(E)-", then the shortest synonyms
+        # (the first ones alphabetically are often long IUPAC names).
+        synonyms = sorted({s for s in term.get("synonyms") or [] if s}, key=len)[:6]
+        queries = [label, re.sub(r"^\([^)]{1,12}\)-", "", label), *synonyms]
+        by_name: dict | None = None
+        for query in dict.fromkeys(q for q in queries if q):
+            hits = await self._autocomplete(query, concept, 5)
+            for h in hits:
+                if mesh and str(h.get("db_id") or "") in mesh:
+                    return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "MeSH"}
+            if by_name is None:  # no shared ID to check: only the same name (or synonym) as asked
+                exact = next((h for h in hits if f"<m>{query.lower()}</m>" in str(h.get("match", "")).lower()), None)
+                close = next((h for h in hits if jaccard(h.get("name", ""), query) >= 0.75), None)  # same words, reordered
+                if exact or close:
+                    h = exact or close
+                    by_name = {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "name"}
+                    if not mesh:
+                        return by_name
+        return by_name  # it had a MeSH code that no hit carried: the name match, flagged as such
 
-    async def relations(self, e1: str, e2: str) -> list[dict]:
-        return list(await self.a._get("/relations", {"e1": e1, "e2": e2}) or [])
+    async def resolve(self, pubtator_id: str) -> dict:
+        """PubTator's entity id -> its kind and source ID (NCBI Gene / MeSH), for mapping back to ontologies."""
+        kind = next((k for p, k in self.PREFIX_KIND.items() if pubtator_id.startswith(p)), "")
+        name = pubtator_id.split("_", 1)[-1].replace("_", " ")
+        out = {"pubtator_id": pubtator_id, "kind": kind, "name": name}
+        concept = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL"}.get(kind)
+        if concept:
+            for h in await self._autocomplete(name, concept, 10):
+                if h.get("_id") == pubtator_id:
+                    out.update(name=h.get("name") or name, db=h.get("db"), db_id=str(h.get("db_id") or ""))
+                    break
+        return out
 
-    async def papers(self, e1: str, e2: str, n: int = 3) -> dict:
-        data = await self.a._get("/search/", {"text": f"relations:ANY|{e1}|{e2}"}) or {}
+    async def relations(self, e1: str, e2: str, rel_type: str | None = None) -> list[dict]:
+        params = {"e1": e1, "e2": e2, **({"type": rel_type} if rel_type else {})}
+        return list(await self.a._get("/relations", params) or [])
+
+    async def papers(self, e1: str, e2: str, rel_type: str = "ANY", n: int = 3) -> dict:
+        data = await self.a._get("/search/", {"text": f"relations:{rel_type}|{e1}|{e2}"}) or {}
         return {
             "count": data.get("count"),
             "top": [{"pmid": r.get("pmid"), "title": r.get("title"), "journal": r.get("journal"),
@@ -867,7 +939,7 @@ class SourceRegistry:
     # ------------------------------------------------------------ literature connections
     def literature(self) -> PubTatorLiterature | None:
         a = self.adapter("pubtator")
-        return PubTatorLiterature(a) if a is not None else None
+        return PubTatorLiterature(a, self.adapter) if a is not None else None
 
 
 def key_help(spec: SourceSpec) -> dict:

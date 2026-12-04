@@ -51,6 +51,7 @@ file, so the same phrase is answered better next time. People stay in charge: a 
 | What the **IDs already written in the text** mean (OMIM, ICD-10, Orphanet, MeSH, UMLS CUI, rsID, NCBI Gene, HGNC, Ensembl, UniProt, CAS, Reactome, ontology CURIEs, PMIDs) | `identify_ids` | `POST /identify` | `identify "…"` |
 | The **medical codes** for a disease or gene it found | included in every annotation (`codes`) | same | same |
 | How the findings are **connected in published papers** | `find_literature_connections` | `POST /connections` | `connect ID ID … / --run RUN` |
+| **What one term leads to** in the literature, or what leads to it (what treats this disease? which genes does this chemical affect?) | `find_literature_neighbours` | `POST /connections/neighbours` | `neighbours ID --kind chemical --relation treat` |
 | What **outside text annotators** see in the text (PubTator3, BioPortal) | `scan_text_with_sources` → `get_scan_result` | `POST /sources/scan` → `GET /sources/scan/{id}` | – |
 | The best ID for **one concept you already have** | `ground_terms` | `POST /ground` | `ground "…" --kind …` |
 | Details of **one ID** | `lookup_term` | `GET /terms/{curie}` | `lookup ID` |
@@ -194,8 +195,44 @@ number of papers and a few example PMIDs for the strongest ones. The PubTator3 t
 runs over your text in the background. Concepts it finds that the reading missed come back under
 `possibly_missed`.
 
-These connections are **evidence that papers discuss things together, not curated facts**. Read
-the example papers before you rely on one. You can tune them or turn them off in `config.yaml` →
+**How terms are matched to PubTator3, and back.**
+- Diseases and chemicals are matched by their MeSH code. MONDO supplies a disease's MeSH code; for
+  a chemical it comes from MyChem.info, because ChEBI carries none.
+- Without a MeSH code, the name or a short synonym must match, and the entity is flagged
+  `matched_by: name`.
+- Genes are matched by NCBI Gene ID, or else by symbol. PubTator3 keys genes by symbol, so mouse
+  *Lep* and human *LEP* share `@GENE_LEP`, and **gene evidence is pooled across species**.
+- When several of your IDs are the same PubTator entity (MONDO:0010679 and DOID:11723), they are
+  merged and listed together (`subject_ids` / `object_ids`).
+
+**Direction.**
+- One query per pair returns both directions.
+- `directed: true` only for a chemical acting on a gene or disease ("metformin *treat* type 2
+  diabetes").
+- PubTator3 writes every gene–disease row as disease → gene, whatever it means. So those, and all
+  symmetric relations (associate, interact, correlations), are listed gene first, not directed. The
+  two directions of a symmetric relation are merged.
+
+**Evidence.**
+- Relations seen in fewer than `min_publications` papers (default 3) are left out and counted in
+  `below_min_publications`.
+- Example papers are fetched for the relation type itself: the "cause" papers, not every paper on
+  the pair.
+- Terms PubTator3 doesn't cover (GO processes, anatomy, …) are listed as `not_covered`. Terms past
+  `max_entities` are listed as `skipped_over_limit`, not as unmatched. Genes, chemicals and diseases
+  are taken first.
+
+**One hop out, both ways (`find_literature_neighbours`).** From one ID you get its strongest gene,
+disease or chemical neighbours, mapped back to NCBIGene / MONDO / ChEBI:
+- What treats cystic fibrosis: `neighbours MONDO:0009061 --kind chemical --relation treat` gives
+  ivacaftor (1,238 papers), tezacaftor, elexacaftor and tobramycin.
+- What cinnamaldehyde acts on: `--kind gene` gives TRPA1, TNF, NFE2L2 and more.
+
+It only goes one hop. Automatic chains (chemical → gene → disease) run through hub terms such as
+TNF, IL6 or "inflammation" and produce spurious paths, so chain hops yourself and check each one.
+
+These connections are **relations mined automatically from papers, not curated facts**. Read the
+example papers before you rely on one. You can tune them or turn them off in `config.yaml` →
 `literature`. PubTator3 asks for at most 3 requests a second, and the service keeps to that.
 
 ## The learning dictionary
@@ -282,6 +319,7 @@ ever logged or returned from a tool.
 | `analyze_text` | `POST /analyze` | Whole pipeline in one call, full detail (needs a server-side brain) |
 | `identify_ids` | `POST /identify` | IDs written in the text, and what each refers to |
 | `find_literature_connections` | `POST /connections` | PubTator3 relations between a run's terms or a list of IDs |
+| `find_literature_neighbours` | `POST /connections/neighbours` | One hop out from one ID: its gene, disease or chemical neighbours in PubMed, mapped back to NCBIGene / MONDO / ChEBI |
 | `get_learning_context` | `POST /context` | Similar examples, guidelines, earlier verdicts for a text |
 | `ground_terms` | `POST /ground` | Ranked live candidates for concepts you give it |
 | `lookup_term` | `GET /terms/{curie}` | Label, definition, synonyms, xrefs, obsolete status (any source's IDs) |

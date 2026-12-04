@@ -152,6 +152,8 @@ def monarch_entity(request):
 
 
 def mychem(request):
+    if 'chebi.id:"CHEBI:15365"' in request.url.params.get("q", ""):  # aspirin: MeSH lives in other sources
+        return Response(200, json={"hits": [{"umls": {"mesh": "D001241"}, "pharmgkb": {"xrefs": {"mesh": "D001241"}}}]})
     if "60-18-4" in request.url.params.get("q", ""):
         return Response(200, json={"hits": [{"chebi": [{"id": "CHEBI:17895", "name": "L-tyrosine"},
                                                        {"id": "CHEBI:58315", "name": "L-tyrosine zwitterion"}],
@@ -195,6 +197,16 @@ def pubtator(request):
                                     "name": "Muscular Dystrophy, Duchenne"}])
     if concept == "GENE" and q == "dmd":
         return Response(200, json=[{"_id": "@GENE_DMD", "db": "ncbi_gene", "db_id": "1756", "name": "DMD"}])
+    if concept == "GENE" and q == "lep":  # like the real service: the symbol entity shows the mouse Gene ID
+        return Response(200, json=[{"_id": "@GENE_LEP", "db": "ncbi_gene", "db_id": "16846", "name": "Lep"},
+                                   {"_id": "@GENE_LEPR", "db": "ncbi_gene", "db_id": "24536", "name": "Lepr"}])
+    if concept == "DISEASE" and q == "obesity":
+        return Response(200, json=[{"_id": "@DISEASE_Obesity", "db": "ncbi_mesh", "db_id": "D009765", "name": "Obesity"}])
+    if concept == "CHEMICAL" and q == "metformin":
+        return Response(200, json=[{"_id": "@CHEMICAL_Metformin", "db": "ncbi_mesh", "db_id": "D008687", "name": "Metformin"}])
+    if concept == "CHEMICAL" and q == "acetylsalicylic acid":  # several matches, no exact name: only MeSH can tell
+        return Response(200, json=[{"_id": "@CHEMICAL_Aspirin", "db": "ncbi_mesh", "db_id": "D001241", "name": "Aspirin",
+                                    "match": "Multiple matches"}])
     return Response(200, json=[])
 
 
@@ -233,15 +245,36 @@ def myvariant(request):
     return Response(200, json={"hits": []})
 
 
+RELATION_CALLS: list[tuple] = []
+
+
 def pubtator_relations(request):
     e1, e2 = request.url.params.get("e1"), request.url.params.get("e2")
+    RELATION_CALLS.append((e1, e2, request.url.params.get("type")))
+    lep, obesity, metformin = "@GENE_LEP", "@DISEASE_Obesity", "@CHEMICAL_Metformin"
+    if {e1, e2} == {lep, obesity}:  # gene-disease rows run disease -> gene; 'associate' comes back both ways
+        return Response(200, json=[
+            {"type": "associate", "source": obesity, "target": lep, "publications": 5000},
+            {"type": "associate", "source": lep, "target": obesity, "publications": 30},
+            {"type": "stimulate", "source": obesity, "target": lep, "publications": 2},
+        ])
+    if {e1, e2} == {metformin, obesity}:
+        return Response(200, json=[{"type": "treat", "source": metformin, "target": obesity, "publications": 300}])
+    if e1 == "@DISEASE_Muscular_Dystrophy_Duchenne" and e2 == "gene":  # all of a disease's gene neighbours
+        return Response(200, json=[
+            {"type": "associate", "source": e1, "target": "@GENE_DMD", "publications": 2977},
+            {"type": "inhibit", "source": e1, "target": "@GENE_DMD", "publications": 642},
+            {"type": "associate", "source": "@GENE_DMD", "target": e1, "publications": 10},
+            {"type": "associate", "source": e1, "target": "@GENE_UTRN", "publications": 1},
+        ])
     if {e1, e2} == {"@GENE_DMD", "@DISEASE_Muscular_Dystrophy_Duchenne"}:
         return Response(200, json=[{"type": "cause", "source": "@GENE_DMD", "target": "@DISEASE_Muscular_Dystrophy_Duchenne", "publications": 812}])
     return Response(200, json=[])
 
 
-def pubtator_search(request):
-    return Response(200, json={"count": 812, "results": [{"pmid": 1, "title": "Dystrophin and DMD", "journal": "J", "date": "1990-01-01"}]})
+def pubtator_search(request):  # the journal echoes the query, so tests can see what was asked
+    return Response(200, json={"count": 812, "results": [{"pmid": 1, "title": "Dystrophin and DMD",
+                                                          "journal": request.url.params.get("text"), "date": "1990-01-01"}]})
 
 
 class BioPortal:
@@ -309,6 +342,8 @@ def fake_services():
         router.post(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/CBBresearch/Lu/Demo/RESTful/request\.cgi").mock(side_effect=pt.request)
         router.post(url__regex=r"https://www\.ncbi\.nlm\.nih\.gov/CBBresearch/Lu/Demo/RESTful/retrieve\.cgi").mock(side_effect=pt.retrieve)
         router.pubtator_text = pt
+        RELATION_CALLS.clear()
+        router.relation_calls = RELATION_CALLS
         bp = BioPortal()
         router.post(url__regex=r"https://data\.bioontology\.org/annotator.*").mock(side_effect=bp.annotator)
         router.get(url__regex=r"https://data\.bioontology\.org/search.*").mock(side_effect=bp.search)

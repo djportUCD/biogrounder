@@ -21,7 +21,7 @@ from .models import (
 )
 from .ols import OLSClient, ontology_for_curie
 from .identifiers import IdentifierFinder, codes_from_xrefs
-from .sources import SourceRegistry, key_help
+from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import normalize
 
 
@@ -345,6 +345,36 @@ class Engine:
         )
 
     # ================================================================ connections in the literature
+    # PubTator relation types. Symmetric ones read the same both ways; for the directed ones the
+    # direction only means something when a chemical acts on a gene or disease (PubTator orders
+    # gene-disease rows disease -> gene whatever the meaning).
+    SYMMETRIC = {"associate", "interact", "bind", "positive_correlate", "negative_correlate", "compare",
+                 "cotreat", "drug_interact"}
+    DIRECTED = {"treat", "cause", "prevent", "inhibit", "stimulate"}
+    KIND_ORDER = {"gene": 0, "chemical": 1, "disease": 2, "phenotype": 3, "variant": 4}
+    LITERATURE_NOTE = (
+        "Relations PubTator3 mined automatically from PubMed abstracts and articles, not curated facts. "
+        "'directed' is true only for a chemical acting on a gene or disease; other relations are "
+        "listed gene first and do not say which acts on which. Gene evidence is pooled across species "
+        "(PubTator keys genes by symbol), and phenotypes are matched to MeSH disease terms by name. "
+        "Read the example papers before relying on a connection."
+    )
+
+    def _connection(self, typ: str, n: int, src: dict, dst: dict) -> dict:
+        directed = typ in self.DIRECTED and src.get("kind") == "chemical"
+        if not directed and self.KIND_ORDER.get(dst.get("kind"), 9) < self.KIND_ORDER.get(src.get("kind"), 9):
+            src, dst = dst, src
+        return {
+            "subject": src["labels"][0] if src.get("labels") else src["name"],
+            "subject_id": src["curies"][0] if src.get("curies") else src.get("curie"),
+            "relation": typ, "directed": directed,
+            "object": dst["labels"][0] if dst.get("labels") else dst["name"],
+            "object_id": dst["curies"][0] if dst.get("curies") else dst.get("curie"),
+            "publications": n,
+            **({"subject_ids": src["curies"]} if len(src.get("curies") or []) > 1 else {}),
+            **({"object_ids": dst["curies"]} if len(dst.get("curies") or []) > 1 else {}),
+        }
+
     async def literature_connections(self, terms: list[dict], with_papers: bool = True) -> dict:
         """How grounded genes, diseases and chemicals are connected in PubMed, from PubTator3's mined
         relations (treat, cause, associate, inhibit, ...), with paper counts and example papers."""
@@ -353,52 +383,140 @@ class Engine:
             return {"connections": [], "note": "the pubtator source is not active"}
         cfg = self.store.config.get("literature") or {}
         max_entities = int(cfg.get("max_entities", 8))
+        min_pubs = int(cfg.get("min_publications", 3))
         uniq = list({t["curie"]: t for t in terms if t.get("curie")}.values())
-        mapped = []
-        for t in uniq:
-            if len(mapped) >= max_entities:
-                break
+        covered = [t for t in uniq if (t.get("kind") or "") in lit.CONCEPTS]
+        covered.sort(key=lambda t: self.KIND_ORDER.get(t.get("kind") or "", 9))  # genes, chemicals, diseases first
+        entities: dict[str, dict] = {}  # one per PubTator entity; several of our IDs can share one
+        not_mapped, skipped = [], []
+        for t in covered:
+            if len(entities) >= max_entities:
+                skipped.append(t["curie"])
+                continue
             try:
                 e = await lit.entity_id(t)
             except Exception:
                 e = None
-            if e:
-                mapped.append({**e, "curie": t["curie"], "label": t.get("label", "")})
-        connections = []
-        for i in range(len(mapped)):
-            for j in range(i + 1, len(mapped)):
-                a, b = mapped[i], mapped[j]
+            if not e:
+                not_mapped.append(t["curie"])
+                continue
+            ent = entities.setdefault(e["pubtator_id"], {**e, "kind": t.get("kind"), "curies": [], "labels": []})
+            ent["curies"].append(t["curie"])
+            ent["labels"].append(t.get("label") or e["name"])
+        rows: dict[tuple, dict] = {}
+        ids = list(entities)
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):  # one call per pair of distinct entities covers both directions
+                a, b = ids[i], ids[j]
                 try:
-                    rels = await lit.relations(a["pubtator_id"], b["pubtator_id"])
+                    rels = await lit.relations(a, b)
                 except Exception:
                     continue
                 for r in rels:
-                    src = a if r.get("source") == a["pubtator_id"] else b
-                    dst = b if src is a else a
-                    connections.append({"subject": src["label"] or src["name"], "subject_id": src["curie"],
-                                        "relation": r.get("type"), "object": dst["label"] or dst["name"], "object_id": dst["curie"],
-                                        "publications": r.get("publications", 0),
-                                        "_pair": (a["pubtator_id"], b["pubtator_id"])})
-        connections.sort(key=lambda c: -(c["publications"] or 0))
-        if with_papers:
-            done: dict = {}
-            for c in connections[: int(cfg.get("papers_for_top", 5))]:
-                if c["_pair"] not in done:
-                    try:
-                        done[c["_pair"]] = await lit.papers(*c["_pair"], n=int(cfg.get("papers_per_connection", 3)))
-                    except Exception:
-                        done[c["_pair"]] = None
-                if done[c["_pair"]]:
-                    c["example_papers"] = done[c["_pair"]]["top"]
+                    typ, n = r.get("type") or "associate", int(r.get("publications") or 0)
+                    src = a if r.get("source") == a else b
+                    dst = b if src == a else a
+                    key = (frozenset((a, b)), typ) if typ in self.SYMMETRIC else (src, dst, typ)
+                    if key not in rows or n > rows[key]["n"]:  # the two directions overlap: keep the larger
+                        rows[key] = {"typ": typ, "n": n, "src": src, "dst": dst}
+        connections, weak = [], 0
+        for r in rows.values():
+            if r["n"] < min_pubs:
+                weak += 1
+                continue
+            c = self._connection(r["typ"], r["n"], entities[r["src"]], entities[r["dst"]])
+            c["_q"] = (r["src"], r["dst"], r["typ"], frozenset((r["src"], r["dst"])))
+            connections.append(c)
+        pair_total: dict = {}
         for c in connections:
-            c.pop("_pair", None)
+            pair_total[c["_q"][3]] = pair_total.get(c["_q"][3], 0) + c["publications"]
+        connections.sort(key=lambda c: (-pair_total[c["_q"][3]], -c["publications"]))  # strongest pairs first
+        if with_papers:
+            n_papers = int(cfg.get("papers_per_connection", 3))
+            for c in connections[: int(cfg.get("papers_for_top", 5))]:
+                src, dst, typ, _ = c["_q"]
+                try:  # papers for this relation type, not every paper on the pair
+                    c["example_papers"] = (await lit.papers(src, dst, typ, n=n_papers))["top"]
+                except Exception:
+                    pass
+        for c in connections:
+            c.pop("_q", None)
         return {
-            "entities": mapped,
+            "entities": list(entities.values()),
             "connections": connections,
-            "not_mapped": [t["curie"] for t in uniq if t["curie"] not in {m["curie"] for m in mapped}],
-            "note": "Mined automatically from PubMed by PubTator3: evidence that papers discuss these together, "
-                    "not curated facts. Read the example papers before relying on one.",
+            "not_mapped": not_mapped,
+            "skipped_over_limit": skipped,
+            "not_covered": [t["curie"] for t in uniq if t not in covered],
+            "below_min_publications": weak,
+            "note": self.LITERATURE_NOTE,
         }
+
+    async def literature_neighbours(self, curie: str, target_kind: str = "gene", relation: str | None = None,
+                                    limit: int = 10) -> dict:
+        """One hop out from one term: the genes, diseases or chemicals the literature connects it to.
+
+        Forward and backward at once: 'what does this chemical treat?' and 'what treats this disease?'
+        are the same call with different arguments. Neighbours are mapped back to ontology IDs
+        (NCBIGene, MONDO, ChEBI) where possible. One hop only: chaining hops runs through hubs (TNF,
+        IL6, inflammation) and makes spurious paths, so let the caller chain them."""
+        lit = self.sources.literature()
+        if lit is None:
+            return {"curie": curie, "neighbours": [], "note": "the pubtator source is not active"}
+        if target_kind not in ("gene", "disease", "chemical"):
+            return {"curie": curie, "error": "target_kind must be gene, disease or chemical"}
+        [term] = await self._terms_for_ids([curie])
+        e = await lit.entity_id(term) if term.get("kind") else None
+        if not e:
+            return {"curie": curie, "neighbours": [], "error": "no PubTator3 entity found for this term"}
+        pid = e["pubtator_id"]
+        me = {**e, "kind": term["kind"], "curies": [curie], "labels": [term.get("label") or e["name"]]}
+        cfg = self.store.config.get("literature") or {}
+        min_pubs = int(cfg.get("min_publications", 3))
+        best: dict[tuple, dict] = {}
+        for r in await lit.relations(pid, target_kind, relation):
+            other = r.get("target") if r.get("source") == pid else r.get("source")
+            if not other or other == pid:
+                continue
+            typ, n = r.get("type") or "associate", int(r.get("publications") or 0)
+            key = (other, typ) if typ in self.SYMMETRIC else (other, typ, r.get("source") == pid)
+            if n >= min_pubs and (key not in best or n > best[key]["n"]):
+                best[key] = {"other": other, "typ": typ, "n": n, "outgoing": r.get("source") == pid}
+        top = sorted(best.values(), key=lambda x: -x["n"])[: max(1, min(int(limit), 50))]
+
+        async def one(x: dict) -> dict:
+            ref = await self._from_pubtator(lit, x["other"])
+            other = {"name": ref["name"], "kind": ref["kind"], "curies": [ref["curie"]] if ref.get("curie") else [],
+                     "labels": [ref.get("label") or ref["name"]]}
+            c = self._connection(x["typ"], x["n"], me if x["outgoing"] else other, other if x["outgoing"] else me)
+            return {**c, "neighbour": ref}
+
+        neighbours = list(await asyncio.gather(*(one(x) for x in top)))
+        return {"curie": curie, "label": term.get("label"), "pubtator_id": pid, "target_kind": target_kind,
+                "relation": relation, "neighbours": neighbours, "note": self.LITERATURE_NOTE}
+
+    async def _from_pubtator(self, lit, pubtator_id: str) -> dict:
+        """A PubTator entity -> the ontology ID this project uses (NCBIGene, MONDO, ChEBI), when one is found."""
+        try:
+            ref = await lit.resolve(pubtator_id)
+        except Exception:
+            return {"pubtator_id": pubtator_id, "kind": "", "name": pubtator_id}
+        db, db_id, kind = ref.get("db"), ref.get("db_id") or "", ref["kind"]
+        try:
+            if kind == "gene":  # symbol-keyed: the human gene of that symbol, else the mouse one
+                hits = [h for h in await self.genes.search(ref["name"]) if h.label.split(" (")[0].lower() == ref["name"].lower()]
+                if hits:
+                    ref.update(curie=hits[0].curie, label=hits[0].label)
+            elif db == "ncbi_mesh" and kind == "disease" and isinstance(md := self.sources.adapter("mydisease"), MyDiseaseAdapter):
+                if (c := await md.mondo_for_xref("mesh", db_id)) is not None:
+                    ref.update(curie=c.curie, label=c.label)
+            elif db == "ncbi_mesh" and kind == "chemical" and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter):
+                if (c := await mc.chebi_for_mesh(db_id)) is not None:
+                    ref.update(curie=c.curie, label=c.label)
+        except Exception:
+            pass
+        if db == "ncbi_mesh" and db_id:
+            ref["mesh"] = db_id
+        return ref
 
     # Prefixes Monarch keys its records by. Genes are found through their HGNC (human) or MGI (mouse) code.
     MONARCH_PREFIXES = {"MONDO", "HP", "MP", "ZP"}
@@ -438,22 +556,29 @@ class Engine:
         if (added or ann.related) and "monarch" not in ann.sources:
             ann.sources.append("monarch")
 
+    async def _terms_for_ids(self, curies: list[str]) -> list[dict]:
+        """Bare IDs -> the term dicts the literature code needs: label, kind, synonyms and codes."""
+        kinds = {"ncbigene": "gene", "mondo": "disease", "doid": "disease", "orphanet": "disease", "omim": "disease",
+                 "hp": "phenotype", "mp": "phenotype", "chebi": "chemical"}
+        systems = self.store.config.get("code_systems") or {}
+
+        async def one(c: str) -> dict:
+            try:
+                t = await self.sources.resolve(c)
+            except Exception:
+                t = None
+            if t is None:
+                return {"curie": c}
+            onto = (t.ontology or c.split(":")[0]).lower()
+            return {"curie": c, "label": t.label, "ontology": onto, "kind": kinds.get(onto, ""),
+                    "synonyms": list(getattr(t, "synonyms", None) or []),
+                    "codes": codes_from_xrefs([c, *(t.xrefs or [])], systems)}
+
+        return list(await asyncio.gather(*(one(c) for c in curies)))
+
     async def literature_for_ids(self, curies: list[str]) -> dict:
         """literature_connections for bare IDs: look each up, work out its kind and codes, then connect."""
-        kinds = {"ncbigene": "gene", "mondo": "disease", "doid": "disease", "hp": "phenotype", "mp": "phenotype",
-                 "chebi": "chemical"}
-        systems = self.store.config.get("code_systems") or {}
-        terms = []
-        for c in curies:
-            t = await self.sources.resolve(c)
-            if t is None:
-                terms.append({"curie": c})
-                continue
-            onto = (t.ontology or c.split(":")[0]).lower()
-            terms.append({"curie": c, "label": t.label, "ontology": onto, "kind": kinds.get(onto, ""),
-                          "synonyms": list(getattr(t, "synonyms", None) or [])[:3],
-                          "codes": codes_from_xrefs([c, *(t.xrefs or [])], systems)})
-        return await self.literature_connections(terms)
+        return await self.literature_connections(await self._terms_for_ids(curies))
 
     async def what_does_this_refer_to(self, text: str, focus: str | None = None) -> dict:
         """The front door: what disease / function / gene / tissue / chemical / code does this text refer to?

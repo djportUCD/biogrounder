@@ -79,7 +79,11 @@ def test_live_outside_sources_answer_as_expected():
         await e.aclose()
         return bad
 
-    assert asyncio.run(go()) == []
+    problems = asyncio.run(go())
+    outages = [x for x in problems if "Error 5" in x or "Error 429" in x]  # their server, not our code
+    if problems and len(outages) == len(problems):
+        pytest.skip(f"outside service temporarily down: {outages[0]}")
+    assert problems == []
 
 
 def test_live_identifiers_and_literature_connections():
@@ -119,6 +123,12 @@ def test_live_mondo_and_monarch_codes(knowledge_dir):
         return res.annotations
 
     cf, dmd, cftr = asyncio.run(go())
+    if "monarch" not in cf.sources:  # Monarch answered nothing (it returns 502s during outages)
+        import httpx
+
+        status = httpx.get("https://api-v3.monarchinitiative.org/v3/api/entity/MONDO:0009061", timeout=30).status_code
+        if status >= 500:
+            pytest.skip(f"Monarch is temporarily down ({status})")
     assert cf.codes["MONDO"] == ["0009061"] and "219700" in cf.codes["OMIM"]
     assert ("caused by", "HGNC:1884") in {(r["relation"], r["id"]) for r in cf.related}
     assert dmd.codes["MONDO"] == ["0010679"]  # grounded to DOID, still gets its MONDO code

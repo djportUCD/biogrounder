@@ -30,6 +30,46 @@ from .models import (
     Mention,
     Relation,
 )
+from .outputs import (
+    AskSourceOut,
+    CasesOut,
+    ConfirmOut,
+    ConnectionsOut,
+    ConsistencyOut,
+    CrosswalkOut,
+    DeletedOut,
+    EntriesOut,
+    EntryOut,
+    EvaluateOut,
+    ExampleOut,
+    ExamplesOut,
+    FeedbackOut,
+    GroundOut,
+    GuidelineOut,
+    GuidelinesOut,
+    IdentifyOut,
+    KeyHelpOut,
+    KgxOut,
+    LearningContextOut,
+    NeighboursOut,
+    ProposalOut,
+    ProposalsOut,
+    ReadTestOut,
+    ReferToOut,
+    RemovedOut,
+    RunOut,
+    RunsOut,
+    RunTestsOut,
+    ScanOut,
+    ScoreOut,
+    SourceOut,
+    SourcesOut,
+    StatusOut,
+    SuiteOut,
+    SupportOut,
+    TermOut,
+    ValidateOut,
+)
 from .pipeline import BrainUnavailable, Engine
 from .security import quiet_http_logs
 from .sources import SourceError
@@ -256,7 +296,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
 
     # ================================================================ shared
     @tool()
-    def status() -> dict:
+    def status() -> StatusOut:
         """Which brain is active (client = you reason; anything else = the server's own model, e.g. anthropic,
         openai, ollama), the model, knowledge counts, routes."""
         return engine().status()
@@ -265,7 +305,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     if "analyze" in settings.routes:
 
         @tool()
-        async def what_does_this_refer_to(text: str, focus: str | None = None) -> dict:
+        async def what_does_this_refer_to(text: str, focus: str | None = None) -> ReferToOut:
             """START HERE. "What does this description refer to?" Returns the diseases, phenotypes, genes,
             functions/processes, pathways, tissues, cell types, chemicals, organisms and assays it names or
             implies, each with a verified ontology ID, its medical codes (OMIM, ICD-10/11, MeSH, UMLS,
@@ -278,7 +318,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        async def identify_ids(text: str) -> dict:
+        async def identify_ids(text: str) -> IdentifyOut:
             """Find identifiers already written in a text - OMIM 219700, ICD-10 E84.0, Orphanet 586,
             rs113993960, CAS 60-18-4, ENSG00000001626, HGNC:1884, UniProt P13569, MeSH D003550,
             UMLS C0010674, MONDO:0009061, Reactome R-HSA-..., PMID 12345 - and say what each refers to.
@@ -286,7 +326,9 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return await engine().identify(text)
 
         @tool()
-        async def find_literature_connections(run_id: str | None = None, curies: list[str] | None = None) -> dict:
+        async def find_literature_connections(
+            run_id: str | None = None, curies: list[str] | None = None
+        ) -> ConnectionsOut:
             """How the genes, diseases and chemicals of a saved run (run_id) - or a list of IDs (curies) -
             are connected in PubMed, from PubTator3's mined relations (treat, cause, associate, inhibit,
             stimulate, interact, ...), with paper counts and example papers (PMID, title, journal).
@@ -303,7 +345,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         async def find_literature_neighbours(
             curie: str, target_kind: str = "gene", relation: str | None = None, limit: int = 10
-        ) -> dict:
+        ) -> NeighboursOut:
             """One hop out from one term: the genes, diseases or chemicals (target_kind) PubMed connects it
             to, strongest first, mapped back to NCBIGene / MONDO / ChEBI. Works both ways: what a chemical
             treats (curie=the chemical, target_kind=disease, relation=treat) and what treats a disease
@@ -313,13 +355,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return await engine().literature_neighbours(curie, target_kind, relation, limit)
 
         @tool()
-        async def get_scan_result(scan_id: str, wait_seconds: float = 30) -> dict:
+        async def get_scan_result(scan_id: str, wait_seconds: float = 30) -> ScanOut:
             """Result of a background text scan (from scan_text_with_sources or what_does_this_refer_to):
             terms the outside annotators found, with positions. Waits up to wait_seconds if still running."""
             return await engine().scan_result(scan_id, min(max(wait_seconds, 0), 120))
 
         @tool()
-        async def analyze_text(text: str, focus: str | None = None) -> dict:
+        async def analyze_text(text: str, focus: str | None = None) -> RunOut:
             """Full pipeline: read the description, infer function/mechanism/why and connection points,
             ground every named and implied concept to ontology IDs, verify them, add MONDO<->DOID equivalents,
             and save the run (returns run_id for feedback). Needs a server-side model (status: brain is not client).
@@ -331,13 +373,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def get_learning_context(text: str) -> dict:
+        def get_learning_context(text: str) -> LearningContextOut:
             """Worked examples similar to this text, curation guidelines, earlier curator verdicts on phrases
             in it, and which ontologies each concept kind is searched in. Read this before reasoning yourself."""
             return engine().learning_context(text)
 
         @tool()
-        async def ground_terms(terms: list[TermQuery], ontologies: list[str] | None = None) -> dict:
+        async def ground_terms(terms: list[TermQuery], ontologies: list[str] | None = None) -> GroundOut:
             """Search live ontologies for each concept and return ranked candidates (ID, label, synonyms,
             definition, curator prior). `ontologies` overrides the per-kind defaults, e.g. ['mondo'] or ['mp']."""
             mentions = [
@@ -350,7 +392,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return {"results": [g.model_dump() for g in gs]}
 
         @tool()
-        async def lookup_term(curie: str) -> dict:
+        async def lookup_term(curie: str) -> TermOut:
             """Details for one ID (e.g. MONDO:0010679, GO:0005254, NCBIGene:4780, Reactome:R-HSA-9759194):
             label, definition, synonyms, cross-references, obsolete status."""
             try:
@@ -361,14 +403,14 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
 
         # ------------------------------------------------------------ outside help
         @tool()
-        def list_sources() -> dict:
+        def list_sources() -> SourcesOut:
             """The catalogue of outside APIs this server can ask: what each is good for and not for, which
             concept kinds it covers, the IDs it returns, terms of use, and whether it is active (or why not,
             e.g. it needs an API key)."""
             return {"sources": engine().list_sources()}
 
         @tool()
-        async def ask_source(source: str, query: str, kind: EntityKind = "other", limit: int = 5) -> dict:
+        async def ask_source(source: str, query: str, kind: EntityKind = "other", limit: int = 5) -> AskSourceOut:
             """Ask one outside source directly, e.g. ask_source('pubtator', 'Nrf2', 'gene') or
             ask_source('reactome', 'thyroid hormone synthesis', 'pathway'). Returns candidates (ID, label,
             synonyms, xrefs). Use list_sources to pick the right one. Answers are suggestions: anything you
@@ -376,7 +418,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return await engine().ask_source(source, query, kind, limit)
 
         @tool()
-        async def scan_text_with_sources(text: str, wait_seconds: float = 45) -> dict:
+        async def scan_text_with_sources(text: str, wait_seconds: float = 45) -> ScanOut:
             """Run the active outside text annotators (PubTator3, BioPortal) over a whole text and return the
             terms they found, with character positions and IDs. A cross-check for concepts you may have missed;
             judge them against the meaning of the text. PubTator can take 1-2 minutes: if status is 'running',
@@ -384,13 +426,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return await engine().scan_text(text, min(max(wait_seconds, 0), 120))
 
         @tool()
-        def request_api_key(source: str) -> dict:
+        def request_api_key(source: str) -> KeyHelpOut:
             """How a person enables a source that needs an API key (where to get one and the command to
             store it). Pass these instructions on to the user. Never ask for the key in the chat."""
             return engine().key_help(source)
 
         @tool()
-        async def crosswalk_term(curie: str, target: str = "DOID") -> dict:
+        async def crosswalk_term(curie: str, target: str = "DOID") -> CrosswalkOut:
             """Equivalent IDs in another ontology, verified by cross-references, e.g. MONDO:0010679 -> DOID."""
             return {"curie": curie, "target": target, "equivalents": await engine().ols.crosswalk(curie, target)}
 
@@ -403,7 +445,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             why: str,
             annotations: list[ChosenAnnotation],
             relations: list[Relation] | None = None,
-        ) -> dict:
+        ) -> RunOut:
             """Save an analysis you reasoned out yourself (client-brain mode). Every ID is re-checked against
             the ontology service, equivalents are added, low-confidence items are flagged for review.
             Returns the saved run with run_id."""
@@ -422,7 +464,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         async def check_support(
             run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
-        ) -> dict:
+        ) -> SupportOut:
             """The backward check: read each chosen ID back from its ontology (label, definition, synonyms,
             parents) and judge whether the text really says that: exact, broader, narrower, related or
             unsupported, with the supporting words quoted (and checked word for word). Give a run_id, or a text
@@ -433,7 +475,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        async def check_consistency(run_id: str | None = None, curies: list[str] | None = None) -> dict:
+        async def check_consistency(run_id: str | None = None, curies: list[str] | None = None) -> ConsistencyOut:
             """Do the grounded terms agree with each other, by curated knowledge? Phenotypes vs the chosen disease
             (each compared with the disease's curated phenotypes, Monarch semantic similarity), phenotypes vs the
             gene (human or mouse), gene vs each GO function or process (QuickGO annotations, incl. NOT), and disease
@@ -444,13 +486,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def get_test_cases(example_ids: list[str] | None = None) -> dict:
+        def get_test_cases(example_ids: list[str] | None = None) -> CasesOut:
             """The worked examples as questions, without their answers. Answer one the usual way (ending with
             record_analysis), then call score_answer(example_id, run_id) to see how you did."""
             return {"cases": engine().test_cases(example_ids)}
 
         @tool()
-        async def score_answer(example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> dict:
+        async def score_answer(example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> ScoreOut:
             """Score an answer to a worked example: a saved run (run_id) or a list of IDs. Reports what was
             found, missed, extra, and forbidden (IDs or phrases the example says must not be in the answer),
             near misses (the parent, a child or a sibling of the expected term), precision, recall, Jaccard."""
@@ -460,20 +502,20 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        async def validate_knowledge(live: bool = True) -> dict:
+        async def validate_knowledge(live: bool = True) -> ValidateOut:
             """Check the knowledge files (examples, dictionary, guidelines, config): every file well formed, no
             unknown fields, and (live) every ID exists, is current and carries the label written next to it."""
             return await checks.validate_knowledge(engine(), live)
 
         @tool()
-        def list_tests() -> dict:
+        def list_tests() -> SuiteOut:
             """How the project tests itself: every test file, what it checks, and its tests. Read one with read_test."""
             return checks.list_tests(
                 engine().store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
             )
 
         @tool()
-        def read_test(name: str) -> dict:
+        def read_test(name: str) -> ReadTestOut:
             """The source of a test file ('test_core.py') or one test ('test_core.py::test_name'), to see exactly
             what is checked and with what recorded data (conftest.py holds the recorded outside services)."""
             try:
@@ -482,13 +524,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def get_run(run_id: str) -> dict:
+        def get_run(run_id: str) -> RunOut:
             """A saved analysis by run_id."""
             r = engine().store.get_run(run_id)
             return r.model_dump() if r else {"error": f"run {run_id} not found"}
 
         @tool()
-        def export_run_kgx(run_id: str) -> dict:
+        def export_run_kgx(run_id: str) -> KgxOut:
             """A saved run as a KGX knowledge graph (the Biolink format Monarch and NCATS Translator use): the
             grounded terms as nodes, and as edges the curated links (Monarch, MAxO annotations), the literature
             connections (PubTator3) and the relations the model read, each with its provenance
@@ -499,13 +541,13 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return run_to_kgx(r) if r else {"error": f"run {run_id} not found"}
 
         @tool()
-        def list_runs(status: str | None = None, limit: int = 20) -> dict:
+        def list_runs(status: str | None = None, limit: int = 20) -> RunsOut:
             """Recent analyses. status: 'needs_review' (the review queue), 'auto' or 'reviewed'."""
             return {"runs": engine().store.list_runs(status, limit)}
 
         # ------------------------------------------------------------ the plus: learning dictionary
         @tool()
-        async def learn_term(phrase: str, curie: str, kind: EntityKind | None = None, note: str = "") -> dict:
+        async def learn_term(phrase: str, curie: str, kind: EntityKind | None = None, note: str = "") -> EntryOut:
             """Teach the dictionary that `phrase` means `curie` (e.g. 'ob/ob' -> MP:0001261, or a lab's
             shorthand). The ID is checked against the ontology service first. It is stored as 'learned'
             (a hint that ranks it higher next time) until a person confirms or rejects it.
@@ -515,7 +557,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return await engine().learn_term(phrase, curie, kind, note, status="learned", source="ai")
 
         @tool()
-        def lookup_dictionary(phrase: str) -> dict:
+        def lookup_dictionary(phrase: str) -> EntriesOut:
             """What the dictionary has for a phrase (exact or near-identical wording): confirmed, learned
             and rejected IDs, with how often each was seen."""
             return {"entries": [e.model_dump() for e in engine().store.entries_for_phrase(phrase)]}
@@ -524,7 +566,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     if "refine" in settings.routes:
 
         @tool()
-        async def refine_feedback(corrections: list[Correction], run_id: str | None = None) -> dict:
+        async def refine_feedback(corrections: list[Correction], run_id: str | None = None) -> FeedbackOut:
             """Teach it from a mistake. For each mention give correct_curie and/or wrong_curie (+ a note on why).
             Correct IDs are verified, then stored as confirmed/rejected entries in the learning dictionary (knowledge/dictionary.yaml) and
             shown as precedent in future analyses. If run_id is given, the run is corrected and marked reviewed."""
@@ -534,7 +576,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def refine_confirm_run(run_id: str, note: str = "") -> dict:
+        def refine_confirm_run(run_id: str, note: str = "") -> ConfirmOut:
             """The run is right: accept all its mappings as priors and mark it reviewed."""
             try:
                 return engine().confirm_run(run_id, note)
@@ -542,7 +584,9 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def refine_promote_to_example(run_id: str, title: str, notes: str = "", tags: list[str] | None = None) -> dict:
+        def refine_promote_to_example(
+            run_id: str, title: str, notes: str = "", tags: list[str] | None = None
+        ) -> ExampleOut:
             """Save a (reviewed) run as a worked example in knowledge/examples/ so similar texts learn from it."""
             try:
                 return engine().promote_run(run_id, title, notes, tags).model_dump()
@@ -561,7 +605,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             notes: str = "",
             tags: list[str] | None = None,
             forbidden: list[ForbiddenAnnotation] | None = None,
-        ) -> dict:
+        ) -> ExampleOut:
             """Add a worked example by hand: an input text, the terms a good answer must contain, and
             (forbidden) what it must NOT contain: look-alike IDs, or phrases that must stay ungrounded such as
             a negated finding. An example with no annotations says nothing in the text should be grounded."""
@@ -582,7 +626,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return store.save_example(ex).model_dump()
 
         @tool()
-        def refine_update_example(example_id: str, changes: dict) -> dict:
+        def refine_update_example(example_id: str, changes: dict) -> ExampleOut:
             """Edit fields of an example (title, text, summary, function, mechanism, why, annotations, forbidden, notes, tags)."""
             store = engine().store
             ex = store.get_example(example_id)
@@ -593,12 +637,12 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return store.save_example(Example.model_validate(data)).model_dump()
 
         @tool()
-        def refine_delete_example(example_id: str) -> dict:
+        def refine_delete_example(example_id: str) -> DeletedOut:
             """Delete a worked example."""
             return {"deleted": engine().store.delete_example(example_id)}
 
         @tool()
-        def refine_list_examples() -> dict:
+        def refine_list_examples() -> ExamplesOut:
             """All worked examples (id, title, number of expected terms)."""
             return {
                 "examples": [
@@ -608,41 +652,41 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             }
 
         @tool()
-        def refine_get_example(example_id: str) -> dict:
+        def refine_get_example(example_id: str) -> ExampleOut:
             """One worked example in full."""
             ex = engine().store.get_example(example_id)
             return ex.model_dump() if ex else {"error": f"example {example_id} not found"}
 
         @tool()
-        def refine_add_guideline(text: str, kinds: list[str] | None = None) -> dict:
+        def refine_add_guideline(text: str, kinds: list[str] | None = None) -> GuidelineOut:
             """Add a plain-language curation rule, e.g. 'For mouse models, ground phenotypes to MP rather than HP.'
             `kinds` limits it to concept kinds (e.g. ['phenotype'])."""
             return engine().store.add_guideline(text, kinds).model_dump()
 
         @tool()
-        def refine_list_guidelines() -> dict:
+        def refine_list_guidelines() -> GuidelinesOut:
             """All curation guidelines."""
             return {"guidelines": [g.model_dump() for g in engine().store.list_guidelines()]}
 
         @tool()
-        def refine_remove_guideline(guideline_id: str) -> dict:
+        def refine_remove_guideline(guideline_id: str) -> RemovedOut:
             """Remove a guideline by id."""
             return {"removed": engine().store.remove_guideline(guideline_id)}
 
         @tool()
-        def refine_list_dictionary(status: str | None = None) -> dict:
+        def refine_list_dictionary(status: str | None = None) -> EntriesOut:
             """The learning dictionary. status: 'learned' (picked up from use, awaiting review),
             'confirmed' or 'rejected'; omit for all. Most-seen entries first."""
             entries = sorted(engine().store.list_dictionary(status), key=lambda e: -e.count)
             return {"entries": [e.model_dump() for e in entries]}
 
         @tool()
-        def refine_review_entry(phrase: str, curie: str, verdict: str, note: str = "") -> dict:
+        def refine_review_entry(phrase: str, curie: str, verdict: str, note: str = "") -> EntryOut:
             """A person's verdict on a dictionary entry: verdict='confirmed' or 'rejected'."""
             return engine().review_entry(phrase, curie, verdict, note)
 
         @tool()
-        def refine_remove_entry(phrase: str, curie: str) -> dict:
+        def refine_remove_entry(phrase: str, curie: str) -> RemovedOut:
             """Delete a dictionary entry entirely."""
             return {"removed": engine().store.remove_entry(phrase, curie)}
 
@@ -653,7 +697,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             kinds: list[str] | None = None,
             notes: str | None = None,
             helps_with: str | None = None,
-        ) -> dict:
+        ) -> SourceOut:
             """Edit an outside source's catalogue entry: turn it on or off, change which concept kinds it is
             asked about, or record what you have learned about it in `notes` (e.g. 'good for drug trade names,
             weak on chemical classes'). API keys are never set here."""
@@ -662,7 +706,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return updated if updated is not None else {"error": f"no source '{source}'"}
 
         @tool()
-        async def refine_evaluate(example_ids: list[str] | None = None) -> dict:
+        async def refine_evaluate(example_ids: list[str] | None = None) -> EvaluateOut:
             """Re-run every worked example (each hidden from itself) and score it: precision, recall, F1, lenient
             recall (half credit for a parent or child of the expected term), forbidden IDs found, and per-example
             misses with how near they were. Use it before and after a change. Needs a server-side model; in client
@@ -674,7 +718,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
 
         # ------------------------------------------------------------ improving it, with people reviewing
         @tool()
-        def run_tests(selection: list[str] | None = None, live: bool = False) -> dict:
+        def run_tests(selection: list[str] | None = None, live: bool = False) -> RunTestsOut:
             """Run the project's own test suite (offline by default; live=True also asks the real services).
             selection: test files or tests from list_tests, e.g. ['test_core.py'] or ['test_llm.py::test_name'].
             Needs a source checkout. Returns pass/fail and the failure output to diagnose."""
@@ -684,7 +728,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 return _err(exc)
 
         @tool()
-        def propose_change(proposal: checks.Proposal) -> dict:
+        def propose_change(proposal: checks.Proposal) -> ProposalOut:
             """Propose a fix or improvement for people to review: a new or corrected worked example, a dictionary
             or guideline change, a source note, a better test, or a code change (as a diff or description). It is
             saved under knowledge/proposals/ and you get a pre-filled GitHub issue link. Nothing is sent or
@@ -694,7 +738,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             return checks.propose_change(store.root, proposal, repo)
 
         @tool()
-        def list_proposals() -> dict:
+        def list_proposals() -> ProposalsOut:
             """Proposals saved on this machine and not yet removed."""
             return {"proposals": checks.list_proposals(engine().store.root)}
 

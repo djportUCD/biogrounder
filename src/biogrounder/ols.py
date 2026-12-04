@@ -110,19 +110,21 @@ class OLSClient:
             docs = (data or {}).get("response", {}).get("docs", [])
         out: list[Candidate] = []
         seen: set[str] = set()
-        for rank, doc in enumerate([*exact, *docs]):
+        for doc in [*exact, *docs]:
             cand = self._doc_to_candidate(doc)
             if cand and cand.curie not in seen:
                 seen.add(cand.curie)
-                cand.score = 1.0 / (1 + rank)
+                cand.score = 1.0 / (1 + len(out))  # rank among distinct terms
                 out.append(cand)
-        return out
+        return out[:rows]
 
     async def _exact(self, query: str, ontologies: list[str]) -> list[dict]:
         """Terms whose label or a synonym is exactly the phrase (or its singular), for phrases of up to 4 words."""
         if len(query.split()) > 4:
             return []
-        phrases = list(dict.fromkeys([query.strip(), normalize(query)]))
+        phrases = [query.strip()]
+        if not any(len(w) > 1 and w.isupper() for w in query.split()):  # "SARS" is not the plural of "sar"
+            phrases = list(dict.fromkeys([*phrases, normalize(query)]))
         params = {
             "ontology": ",".join(ontologies),
             "rows": 5,

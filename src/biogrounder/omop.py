@@ -71,7 +71,10 @@ def run_to_omop(run: AnalysisResult) -> dict[str, Any]:
     skipped: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for a in run.annotations:
-        if not a.curie or a.id_check not in {"valid", "replaced", None}:
+        if not a.curie:
+            continue
+        if a.id_check not in {"valid", "replaced", None}:
+            skipped.append({"id": a.curie, "mention": a.mention, "why": f"id_check is {a.id_check}"})
             continue
         if a.kind not in DOMAIN:
             skipped.append({"id": a.curie, "mention": a.mention, "why": f"{a.kind} terms have no OMOP condition code"})
@@ -96,7 +99,7 @@ def run_to_omop(run: AnalysisResult) -> dict[str, Any]:
                     "source_vocabulary_id": vocabulary,
                     "source_code_description": a.label or a.mention,
                     "target_concept_id": 0,
-                    "target_vocabulary_id": "",
+                    "target_vocabulary_id": "None",  # the CDM's vocabulary of concept 0, "No matching concept"
                     "valid_start_date": "1970-01-01",
                     "valid_end_date": "2099-12-31",
                     "invalid_reason": None,
@@ -130,20 +133,22 @@ def map_with_athena(export: dict[str, Any], athena: Path) -> dict[str, Any]:
     for v, c in list(wanted):
         if v in CODE_PREFIX and c.startswith(CODE_PREFIX[v]):
             wanted.add((v, c[len(CODE_PREFIX[v]) :]))
+    # Three streaming passes, keeping only the concepts this export needs: a full download has millions.
     source_ids: dict[tuple[str, str], str] = {}
-    concepts: dict[str, dict[str, str]] = {}
     for c in _read_tsv(athena / "CONCEPT.csv"):
         key = (c["vocabulary_id"], c["concept_code"])
         if key in wanted:
             source_ids[key] = c["concept_id"]
-        concepts_needed = c.get("standard_concept") == "S"
-        if concepts_needed:
-            concepts[c["concept_id"]] = {"vocabulary_id": c["vocabulary_id"], "domain_id": c["domain_id"]}
     maps_to: dict[str, str] = {}
     source_set = set(source_ids.values())
     for r in _read_tsv(athena / "CONCEPT_RELATIONSHIP.csv"):
         if r["relationship_id"] == "Maps to" and r["concept_id_1"] in source_set and not r.get("invalid_reason"):
             maps_to.setdefault(r["concept_id_1"], r["concept_id_2"])
+    needed = source_set | set(maps_to.values())
+    concepts: dict[str, dict[str, str]] = {}
+    for c in _read_tsv(athena / "CONCEPT.csv"):
+        if c["concept_id"] in needed and c.get("standard_concept") == "S" and not c.get("invalid_reason"):
+            concepts[c["concept_id"]] = {"vocabulary_id": c["vocabulary_id"], "domain_id": c["domain_id"]}
     mapped = 0
     for row in rows:
         v, code = row["source_vocabulary_id"], row["source_code"]

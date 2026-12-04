@@ -126,6 +126,9 @@ def run_to_phenopacket(run: AnalysisResult) -> dict[str, Any]:
         elif a.kind == "organism" and prefix == "NCBITAXON" and taxonomy is None:
             taxonomy = _term(a)
         else:
+            left_out.append(
+                {"id": a.curie, "mention": a.mention, "why": f"a phenopacket has no place for {a.kind} terms"}
+            )
             continue
         prefixes.add(prefix)
 

@@ -97,10 +97,10 @@ class PhenotypeFit(TypedDict, total=False):
 @_open
 class RunSummary(TypedDict, total=False):
     run_id: str
-    created: str
-    status: str
-    summary: str
-    text_preview: str
+    created: str | None
+    status: str | None
+    summary: str | None
+    text_preview: str | None
     review_reasons: list[str]
 
 
@@ -167,7 +167,7 @@ class ReferToOut(Out, total=False):
     mode: str
     identifiers_in_text: list[IdentifierFound]
     context: dict[str, Any]
-    outside_scan: dict[str, Any] | None
+    outside_scan: dict[str, Any] | str | None  # a string says why there was no scan
     steps: list[str]
 
 
@@ -245,7 +245,7 @@ class KeyHelpOut(Out, total=False):
     source: str
     how_to_get_a_key: str
     store_it: str
-    or_set_env: str
+    or_set_env: str | None
     important: str
     status: dict[str, Any]
 
@@ -293,13 +293,13 @@ class ScoreOut(Out, total=False):
     extra: list[dict[str, Any]]
     near_misses: list[dict[str, Any]]
     forbidden_found: list[dict[str, Any]]
-    unsupported_by_text: list[dict[str, Any]]
+    unsupported_by_text: list[str]  # the CURIEs
     tp: int
     fp: int
     fn: int
     half_credit: float
-    precision: float
-    recall: float
+    precision: float | None  # None when nothing was chosen
+    recall: float | None  # None when the example expects nothing
     jaccard: float
     passed: bool
     note: str

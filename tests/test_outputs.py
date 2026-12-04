@@ -146,3 +146,42 @@ def test_answers_from_a_server_side_model_pass_through_their_schemas(knowledge_d
         await engine.aclose()
 
     asyncio.run(go())
+
+
+def test_edge_answers_pass_through_their_schemas(knowledge_dir, fake_services):
+    """Answers off the happy path: nothing chosen (precision is None), a term the text does not support,
+    and no text annotator active (outside_scan is a sentence, not a scan)."""
+    src = (knowledge_dir / "sources.yaml").read_text(encoding="utf-8")
+    off = "adapter: pubtator_text\n    enabled: false"
+    src = src.replace("adapter: pubtator_text\n    enabled: true", off)
+    assert off in src
+    (knowledge_dir / "sources.yaml").write_text(src, encoding="utf-8")
+    server = build_server(Settings())
+    call = _checker(server, set())
+
+    async def go():
+        empty = await call("score_answer", example_id="duchenne-dystrophin", curies=[])
+        run = await call(
+            "record_analysis",
+            text="Duchenne muscular dystrophy.",
+            summary="s",
+            function="f",
+            mechanism="m",
+            why="w",
+            annotations=[
+                ChosenAnnotation(
+                    mention="Duchenne muscular dystrophy", kind="disease", curie="MONDO:0010679", confidence=0.9
+                ),
+                ChosenAnnotation(
+                    mention="proximal muscle weakness", kind="phenotype", curie="HP:0003701", confidence=0.9
+                ),
+            ],
+        )
+        unsupported = await call("score_answer", example_id="duchenne-dystrophin", run_id=run["run_id"])
+        refer = await call("what_does_this_refer_to", text=TEXT)
+        return empty, unsupported, refer
+
+    empty, unsupported, refer = asyncio.run(go())
+    assert empty["precision"] is None
+    assert unsupported["unsupported_by_text"] == ["HP:0003701"]
+    assert refer["outside_scan"] == "no text annotator active"

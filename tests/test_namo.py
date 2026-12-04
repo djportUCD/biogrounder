@@ -52,3 +52,21 @@ def test_a_namo_answer_is_grounded_and_verified(knowledge_dir, fake_services):
     assert "namo:Organoid" in [c.curie for c in g.candidates]
     [a] = res.annotations
     assert a.curie == "namo:Organoid" and a.id_check == "valid" and a.label == "organoid"
+
+
+def test_a_changed_file_format_keeps_yesterdays_copy(knowledge_dir, fake_services, monkeypatch):
+    """If the daily download no longer parses (or parses to nothing), the last good copy stays in use."""
+
+    async def go():
+        engine = Engine(Settings())
+        namo = engine.sources.adapter("namo")
+        good = await namo._ensure_index()
+        namo._loaded -= 86401  # a day later
+        monkeypatch.setattr(namo, "_build_index", lambda text: {})
+        after = await namo._ensure_index()
+        failed = namo._failed
+        await engine.aclose()
+        return good, after, failed
+
+    good, after, failed = run(go())
+    assert good and after is good and failed > 0

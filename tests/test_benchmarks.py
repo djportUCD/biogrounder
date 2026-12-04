@@ -150,3 +150,21 @@ def test_an_exact_synonym_is_found_even_when_relevance_search_misses_it(knowledg
 
     g = asyncio.run(go())
     assert g.candidates and g.candidates[0].curie == "MONDO:0010679"
+
+
+def test_ols_ranks_distinct_terms_and_keeps_to_the_limit(knowledge_dir, fake_services):
+    """The exact pass and the relevance search return the same term: it counts once, the next term is
+    second (score 0.5), and the answer never exceeds the rows asked for."""
+    from biogrounder.ols import OLSClient
+
+    async def go():
+        ols = OLSClient()
+        hits = await ols.search("Duchenne muscular dystrophy", ["mondo"], rows=2)
+        await ols.aclose()
+        return hits
+
+    hits = asyncio.run(go())
+    assert len(hits) <= 2 and hits[0].curie == "MONDO:0010679" and hits[0].score == 1.0
+    assert len({h.curie for h in hits}) == len(hits)
+    if len(hits) == 2:
+        assert hits[1].score == 0.5

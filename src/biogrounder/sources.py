@@ -1053,15 +1053,21 @@ class CuratedTableAdapter(Adapter):
                         text = await self._request("GET", self.spec.params.get("file") or self.base, text=True)
                         if not text:
                             raise SourceError(f"{self.spec.id}: the file is missing or empty")
+                        try:
+                            index = self._build_index(text)
+                        except Exception as exc:
+                            raise SourceError(f"{self.spec.id}: the file no longer parses ({exc})") from exc
+                        if not index:  # the format changed under us: nothing recognisable in it
+                            raise SourceError(f"{self.spec.id}: the file parsed to nothing; has its format changed?")
                     except Exception:
                         self._failed = time.monotonic()
                         self._cache.clear()
                         if self._index is None:
                             raise
-                        text = None  # keep yesterday's copy rather than nothing
-                    if text:
-                        self._index, self._loaded = self._build_index(text), time.monotonic()
-                        self._cache.clear()  # the parsed index is kept; the raw file is not
+                        index = None  # keep yesterday's copy rather than nothing
+                    if index:
+                        self._index, self._loaded = index, time.monotonic()
+                    self._cache.clear()  # the parsed index is kept; the raw file is not
         return self._index or {}
 
 
@@ -1132,6 +1138,8 @@ class NamoAdapter(CuratedTableAdapter):
 
     def _build_index(self, text: str) -> dict[str, list[dict]]:
         schema = yaml.safe_load(text) or {}
+        if not isinstance(schema, dict):
+            raise ValueError("not a LinkML schema")
         classes = schema.get("classes") or {}
         base = (schema.get("prefixes") or {}).get("namo", "https://w3id.org/monarch-initiative/namo/")
 

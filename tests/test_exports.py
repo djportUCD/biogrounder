@@ -96,3 +96,19 @@ def test_omop_concept_ids_come_from_the_users_athena_download(knowledge_dir, fak
     assert rows["MONDO:0010679"]["target_concept_id"] == 4001  # through "Maps to" to the standard SNOMED concept
     assert rows["MONDO:0010679"]["target_vocabulary_id"] == "SNOMED"
     assert rows["HP:0003701"]["target_concept_id"] == 900002  # already standard: maps to itself
+
+
+def test_what_cannot_be_exported_is_listed_not_dropped(knowledge_dir, fake_services):
+    run = _run(
+        [
+            *DUCHENNE,
+            {"mention": "sarcolemma", "kind": "cellular_component", "curie": "GO:0042383", "confidence": 0.9},
+        ]
+    )
+    run.annotations[0].id_check = "obsolete"  # as if the disease ID had been retired since
+    pp = run_to_phenopacket(run)
+    why = {x["id"]: x["why"] for x in pp["left_out"]}
+    assert "obsolete" in why["MONDO:0010679"] and "cellular_component" in why["GO:0042383"]
+    omop = run_to_omop(run)
+    assert "obsolete" in {x["id"]: x["why"] for x in omop["not_exported"]}["MONDO:0010679"]
+    assert all(r["target_vocabulary_id"] == "None" for r in omop["source_to_concept_map"])  # CDM: NOT NULL

@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from .httpcache import RequestCache, client_limits
 from .models import Candidate
 
 _SEARCH_FIELDS = "iri,label,obo_id,ontology_name,ontology_prefix,description,synonym,type,is_obsolete"
@@ -34,8 +35,8 @@ class TermDetail(Candidate):
 class OLSClient:
     def __init__(self, base_url: str = "https://www.ebi.ac.uk/ols4", timeout: float = 30.0):
         self.base = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout, headers={"Accept": "application/json"})
-        self._cache: dict[tuple, Any] = {}
+        self._client = httpx.AsyncClient(timeout=timeout, limits=client_limits(), headers={"Accept": "application/json"})
+        self._cache = RequestCache()
         self._sem = asyncio.Semaphore(4)  # be polite to a free public service
 
     async def aclose(self) -> None:
@@ -43,27 +44,23 @@ class OLSClient:
 
     async def _get(self, path: str, params: dict[str, Any]) -> Any:
         key = (path, tuple(sorted(params.items())))
-        if key in self._cache:
-            return self._cache[key]
-        async with self._sem:
-            for attempt in range(3):
-                try:
+        return await self._cache.get(key, lambda: self._fetch(path, params))
+
+    async def _fetch(self, path: str, params: dict[str, Any]) -> Any:
+        for attempt in range(3):
+            try:
+                async with self._sem:  # held for the request only, not during the back-off
                     r = await self._client.get(f"{self.base}{path}", params=params)
-                    if r.status_code == 404:
-                        data = None
-                        break
-                    r.raise_for_status()
-                    data = r.json()
-                    break
-                except (httpx.TransportError, httpx.HTTPStatusError) as exc:
-                    status = getattr(getattr(exc, "response", None), "status_code", 0)
-                    if attempt == 2 or (400 <= status < 500 and status != 429):
-                        raise
-                    await asyncio.sleep(1.5 * (attempt + 1))
-        if len(self._cache) > 5000:
-            self._cache.clear()
-        self._cache[key] = data
-        return data
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                return r.json()
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", 0)
+                if attempt == 2 or (400 <= status < 500 and status != 429):
+                    raise
+                await asyncio.sleep(1.5 * (attempt + 1))
+        return None
 
     @staticmethod
     def _doc_to_candidate(doc: dict) -> Candidate | None:

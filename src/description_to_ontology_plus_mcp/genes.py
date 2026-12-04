@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
+
+from .httpcache import client_limits
 
 from .models import Candidate
 
@@ -21,11 +25,25 @@ def _ids(obj, field: str) -> list[str]:
 class GeneClient:
     def __init__(self, base_url: str = "https://mygene.info/v3", timeout: float = 30.0):
         self.base = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._client = httpx.AsyncClient(timeout=timeout, limits=client_limits())
         self._cache: dict[str, list[Candidate]] = {}
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def _send(self, url: str, params: dict | None = None) -> httpx.Response:
+        """GET with two retries on a dropped connection or a server error, so a hiccup is not
+        mistaken for 'gene not found'."""
+        for attempt in range(3):
+            try:
+                r = await self._client.get(url, params=params)
+                if r.status_code < 500 or attempt == 2:
+                    return r
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+            await asyncio.sleep(1.0 * (attempt + 1))
+        raise httpx.TransportError("unreachable")
 
     async def get(self, curie: str) -> Candidate | None:
         """Look one gene up by NCBIGene CURIE."""
@@ -36,7 +54,7 @@ class GeneClient:
             hit = self._cache[f"id:{gene_id}"]
             return hit[0].model_copy() if hit else None
         try:
-            r = await self._client.get(
+            r = await self._send(
                 f"{self.base}/gene/{gene_id}", params={"fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"}
             )
             if r.status_code == 404:
@@ -86,7 +104,7 @@ class GeneClient:
             hit = self._cache[key]
             return hit[0].model_copy() if hit else None
         try:
-            r = await self._client.get(f"{self.base}/query", params={
+            r = await self._send(f"{self.base}/query", params={
                 "q": q, "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary", "size": 1})
             r.raise_for_status()
             hits = [h for h in r.json().get("hits", []) if h.get("entrezgene")]
@@ -113,7 +131,7 @@ class GeneClient:
         hits: list = []
         try:
             for attempt in attempts:
-                r = await self._client.get(f"{self.base}/query", params={**params, "q": attempt})
+                r = await self._send(f"{self.base}/query", params={**params, "q": attempt})
                 r.raise_for_status()
                 hits = r.json().get("hits", [])
                 if hits:

@@ -25,6 +25,12 @@ from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import normalize
 
 
+def _background(coro) -> None:
+    """Start a coroutine without waiting for it; its errors are swallowed (a later call retries)."""
+    task = asyncio.ensure_future(coro)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+
 class BrainUnavailable(RuntimeError):
     pass
 
@@ -118,6 +124,7 @@ class Engine:
         focus: str | None = None,
         exclude_examples: set[str] | None = None,
         save: bool = True,
+        light: bool = False,  # skip the slow text scan and literature connections (evaluate only scores IDs)
     ) -> AnalysisResult:
         if self.brain is None:
             raise BrainUnavailable(
@@ -133,7 +140,7 @@ class Engine:
 
         # Fast annotators (e.g. BioPortal) inform the reading; slow ones (PubTator) run alongside it.
         fast = await self.sources.annotate(text, fast_only=True)
-        slow = asyncio.create_task(self.sources.annotate(text, slow_only=True))
+        slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True))
         reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
         mentions = _dedupe_mentions(reading.mentions)
         groundings = await self.grounder.ground_many(mentions)
@@ -171,21 +178,31 @@ class Engine:
         for g in groundings:
             for w in g.warnings:
                 result.review_reasons.append(f"'{g.mention.text}': {w}")
-        try:
-            late = await asyncio.wait_for(slow, timeout=float((self.store.config.get("literature") or {}).get("scan_wait_seconds", 120)))
-        except (asyncio.TimeoutError, Exception):
-            late = {"hints": [], "warnings": ["slow text annotator did not finish"]}
+        lit_cfg = self.store.config.get("literature") or {}
+
+        async def wait_for_scan() -> dict:
+            if slow is None:
+                return {"hints": []}
+            try:
+                return await asyncio.wait_for(slow, timeout=float(lit_cfg.get("scan_wait_seconds", 120)))
+            except (asyncio.TimeoutError, Exception):
+                return {"hints": [], "warnings": ["slow text annotator did not finish"]}
+
+        async def connect() -> list[dict]:
+            if light or not lit_cfg.get("connections_in_analysis", True):
+                return []
+            try:
+                return (await self.literature_connections([a.model_dump() for a in result.annotations if a.curie]))["connections"]
+            except Exception:
+                return []
+
+        late, connections = await asyncio.gather(wait_for_scan(), connect())  # independent: run together
+        result.literature_connections = connections
         result.outside_annotations = fast.get("hints", []) + late.get("hints", [])
         grounded = {a.curie for a in result.annotations if a.curie}
         missed = [h for h in result.outside_annotations if h["curie"] not in grounded and ":?" not in h["curie"]]
         if missed:
             result.possibly_missed = list({h["curie"]: h for h in missed}.values())[:30]
-        if (self.store.config.get("literature") or {}).get("connections_in_analysis", True):
-            try:
-                result.literature_connections = (await self.literature_connections(
-                    [a.model_dump() for a in result.annotations if a.curie]))["connections"]
-            except Exception:
-                pass
         if result.review_reasons:
             result.status = "needs_review"
         if save:
@@ -269,6 +286,8 @@ class Engine:
                 ann.match_type, ann.confidence = "none", 0.0
                 return ann
             chosen = next((c for c in cands if c.curie == ann.curie), None)
+            if ann.curie.split(":")[0].upper() in self.MONARCH_PREFIXES and (mon := self.sources.adapter("monarch")):
+                _background(mon.entity(ann.curie))  # warms the shared cache for add_monarch below
             if groundings is not None and chosen is None:
                 reasons.append(f"'{ann.mention}': model chose {ann.curie}, which was not a candidate; dropped")
                 ann.rationale = f"[dropped {ann.curie}: not among retrieved candidates] {ann.rationale}"
@@ -405,20 +424,25 @@ class Engine:
             ent["labels"].append(t.get("label") or e["name"])
         rows: dict[tuple, dict] = {}
         ids = list(entities)
-        for i in range(len(ids)):
-            for j in range(i + 1, len(ids)):  # one call per pair of distinct entities covers both directions
-                a, b = ids[i], ids[j]
+        sem = asyncio.Semaphore(int(cfg.get("parallel_requests", 4)))  # PubTator still paces request starts
+
+        async def pair(a: str, b: str) -> tuple[str, str, list[dict]]:
+            async with sem:
                 try:
-                    rels = await lit.relations(a, b)
+                    return a, b, await lit.relations(a, b)
                 except Exception:
-                    continue
-                for r in rels:
-                    typ, n = r.get("type") or "associate", int(r.get("publications") or 0)
-                    src = a if r.get("source") == a else b
-                    dst = b if src == a else a
-                    key = (frozenset((a, b)), typ) if typ in self.SYMMETRIC else (src, dst, typ)
-                    if key not in rows or n > rows[key]["n"]:  # the two directions overlap: keep the larger
-                        rows[key] = {"typ": typ, "n": n, "src": src, "dst": dst}
+                    return a, b, []
+
+        # One call per pair of distinct entities covers both directions.
+        pairs = [(ids[i], ids[j]) for i in range(len(ids)) for j in range(i + 1, len(ids))]
+        for a, b, rels in await asyncio.gather(*(pair(a, b) for a, b in pairs)):
+            for r in rels:
+                typ, n = r.get("type") or "associate", int(r.get("publications") or 0)
+                src = a if r.get("source") == a else b
+                dst = b if src == a else a
+                key = (frozenset((a, b)), typ) if typ in self.SYMMETRIC else (src, dst, typ)
+                if key not in rows or n > rows[key]["n"]:  # the two directions overlap: keep the larger
+                    rows[key] = {"typ": typ, "n": n, "src": src, "dst": dst}
         connections, weak = [], 0
         for r in rows.values():
             if r["n"] < min_pubs:
@@ -433,12 +457,16 @@ class Engine:
         connections.sort(key=lambda c: (-pair_total[c["_q"][3]], -c["publications"]))  # strongest pairs first
         if with_papers:
             n_papers = int(cfg.get("papers_per_connection", 3))
-            for c in connections[: int(cfg.get("papers_for_top", 5))]:
+
+            async def papers(c: dict) -> None:
                 src, dst, typ, _ = c["_q"]
-                try:  # papers for this relation type, not every paper on the pair
-                    c["example_papers"] = (await lit.papers(src, dst, typ, n=n_papers))["top"]
-                except Exception:
-                    pass
+                async with sem:
+                    try:  # papers for this relation type, not every paper on the pair
+                        c["example_papers"] = (await lit.papers(src, dst, typ, n=n_papers))["top"]
+                    except Exception:
+                        pass
+
+            await asyncio.gather(*(papers(c) for c in connections[: int(cfg.get("papers_for_top", 5))]))
         for c in connections:
             c.pop("_q", None)
         return {
@@ -624,7 +652,7 @@ class Engine:
             return []
         min_conf = float(learning.get("min_confidence", 0.85))
         flagged = " ".join(result.review_reasons)
-        out = []
+        rows = []
         for a in result.annotations:
             if not a.curie or a.implied or a.match_type != "exact" or a.confidence < min_conf:
                 continue
@@ -632,13 +660,10 @@ class Engine:
                 continue
             if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(a.mention):
                 continue
-            entry, changed = self.store.upsert_entry(
-                a.mention, a.curie, "learned", source=source, kind=a.kind, label=a.label or "",
-                note=f"from run {result.run_id}",
-            )
-            if changed:
-                out.append(f"{entry.phrase} -> {entry.curie} ({entry.status}, x{entry.count})")
-        return out
+            rows.append(dict(phrase=a.mention, curie=a.curie, status="learned", source=source, kind=a.kind,
+                             label=a.label or "", note=f"from run {result.run_id}"))
+        return [f"{e.phrase} -> {e.curie} ({e.status}, x{e.count})"
+                for e, changed in self.store.upsert_entries(rows) if changed]
 
     async def learn_term(
         self, phrase: str, curie: str, kind: str | None = None, note: str = "", status: str = "learned",
@@ -696,11 +721,10 @@ class Engine:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run {run_id} not found")
-        n = 0
-        for a in run.annotations:
-            if a.curie:
-                self.store.upsert_entry(a.mention, a.curie, "confirmed", "curator", a.kind, a.label or "", note)
-                n += 1
+        rows = [dict(phrase=a.mention, curie=a.curie, status="confirmed", source="curator", kind=a.kind,
+                     label=a.label or "", note=note) for a in run.annotations if a.curie]
+        self.store.upsert_entries(rows)
+        n = len(rows)
         run.status, run.review_reasons = "reviewed", []
         self.store.save_run(run)
         return {"run_id": run_id, "confirmed": n}
@@ -751,7 +775,7 @@ class Engine:
         for ex in examples:
             expected = {a.curie for a in ex.annotations}
             try:
-                res = await self.analyze(ex.text, exclude_examples={ex.id}, save=False)
+                res = await self.analyze(ex.text, exclude_examples={ex.id}, save=False, light=True)
             except BrainError as exc:
                 rows.append({"example": ex.id, "error": str(exc)})
                 continue

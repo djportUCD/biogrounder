@@ -7,6 +7,7 @@ only knows how to run a regex and the handful of lookup kinds ("via") the YAML c
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -120,8 +121,7 @@ class IdentifierFinder:
 
     async def resolve(self, text: str) -> list[dict]:
         """Find identifiers in the text and say what each refers to (or that it could not be resolved)."""
-        out = []
-        for f in self.find(text):
+        async def one(f: dict) -> dict:
             pat, groups = f.pop("_pattern"), f.pop("_groups")
             refers: dict[str, Any] | None = None
             for step in pat.get("resolve") or []:
@@ -135,5 +135,7 @@ class IdentifierFinder:
             f["refers_to"] = refers
             if refers is None:
                 f["note"] = "recognised, but no source could say what it refers to"
-            out.append(f)
-        return out
+            return f
+
+        # All at once, in text order; each service still paces its own requests.
+        return list(await asyncio.gather(*(one(f) for f in self.find(text))))

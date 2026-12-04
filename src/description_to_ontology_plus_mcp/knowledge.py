@@ -13,6 +13,7 @@ as a pull request:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -67,8 +68,17 @@ def _atomic_write(path: Path, content: str) -> None:
     os.replace(tmp, path)
 
 
+# libyaml's C loader and dumper when installed: about ten times faster than the pure-Python ones.
+_Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_Dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
+def _load_yaml(text: str):
+    return yaml.load(text, Loader=_Loader)  # noqa: S506 - a safe loader
+
+
 def _dump_yaml(data) -> str:
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
+    return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)
 
 
 class KnowledgeStore:
@@ -78,15 +88,41 @@ class KnowledgeStore:
         self.runs_dir = self.root / "runs"
         self._lock = threading.RLock()
         self._index: TfidfIndex | None = None
+        self._index_sig: tuple = ()
+        self._examples_sig: tuple = ()
+        self._files: dict[Path, tuple] = {}  # path -> (file signature, parsed value)
         self.root.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------ file cache
+    def _cached(self, path: Path, build):
+        """The parsed file, re-read only when it changes on disk (so hand edits are still picked up).
+        Callers must not modify what they get back."""
+        try:
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            sig = None
+        hit = self._files.get(path)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        value = build(sig is not None)
+        self._files[path] = (sig, value)
+        return value
+
+    def _write(self, path: Path, content: str) -> None:
+        _atomic_write(path, content)
+        self._files.pop(path, None)
 
     # ------------------------------------------------------------ config
     @property
     def config(self) -> dict:
+        return self._cached(self.root / "config.yaml", self._read_config)
+
+    def _read_config(self, exists: bool) -> dict:
         path = self.root / "config.yaml"
         cfg = dict(DEFAULT_CONFIG)
-        if path.exists():
-            loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if exists:
+            loaded = _load_yaml(path.read_text(encoding="utf-8")) or {}
             for k, v in loaded.items():
                 if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                     cfg[k] = {**cfg[k], **v}
@@ -100,11 +136,14 @@ class KnowledgeStore:
 
     # ------------------------------------------------------------ outside sources (sources.yaml)
     def list_sources_raw(self) -> list[dict]:
+        """The catalogue entries (cached until sources.yaml changes; do not modify them)."""
         path = self.root / "sources.yaml"
-        if not path.exists():
-            return []
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return [s for s in data.get("sources") or [] if isinstance(s, dict) and s.get("id")]
+
+        def read(exists: bool) -> list[dict]:
+            data = (_load_yaml(path.read_text(encoding="utf-8")) or {}) if exists else {}
+            return [s for s in data.get("sources") or [] if isinstance(s, dict) and s.get("id")]
+
+        return self._cached(path, read)
 
     def update_source(self, source_id: str, changes: dict) -> dict | None:
         """Edit one catalogue entry in place, keeping the file's header comments."""
@@ -113,37 +152,39 @@ class KnowledgeStore:
             text = path.read_text(encoding="utf-8") if path.exists() else ""
             m = re.search(r"^sources:", text, flags=re.M)
             header = text[: m.start()] if m else ""
-            items = self.list_sources_raw()
+            items = copy.deepcopy(self.list_sources_raw())
             target = next((s for s in items if s["id"] == source_id), None)
             if target is None:
                 return None
             target.update({k: v for k, v in changes.items() if v is not None})
-            _atomic_write(path, header + _dump_yaml({"sources": items}))
+            self._write(path, header + _dump_yaml({"sources": items}))
             return target
 
     # ------------------------------------------------------------ examples
+    def _read_example(self, p: Path) -> Example | None:
+        def read(exists: bool) -> Example | None:
+            if not exists:
+                return None
+            data = _load_yaml(p.read_text(encoding="utf-8")) or {}
+            data.setdefault("id", p.stem)
+            return Example.model_validate(data)
+
+        return self._cached(p, read)
+
     def list_examples(self) -> list[Example]:
-        out = []
-        if self.examples_dir.exists():
-            for p in sorted(self.examples_dir.glob("*.yaml")):
-                data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-                data.setdefault("id", p.stem)
-                out.append(Example.model_validate(data))
+        paths = sorted(self.examples_dir.glob("*.yaml")) if self.examples_dir.exists() else []
+        out = [e for e in (self._read_example(p) for p in paths) if e is not None]
+        self._examples_sig = tuple((p.name, self._files.get(p, (None,))[0]) for p in paths)
         return out
 
     def get_example(self, example_id: str) -> Example | None:
-        p = self.examples_dir / f"{slugify(example_id)}.yaml"
-        if not p.exists():
-            return None
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        data.setdefault("id", p.stem)
-        return Example.model_validate(data)
+        return self._read_example(self.examples_dir / f"{slugify(example_id)}.yaml")
 
     def save_example(self, example: Example) -> Example:
         with self._lock:
             example.id = slugify(example.id or example.title)
             data = example.model_dump(exclude_defaults=False)
-            _atomic_write(self.examples_dir / f"{example.id}.yaml", _dump_yaml(data))
+            self._write(self.examples_dir / f"{example.id}.yaml", _dump_yaml(data))
             self._index = None
             return example
 
@@ -168,8 +209,9 @@ class KnowledgeStore:
         examples = {e.id: e for e in self.list_examples()}
         if not examples or k <= 0:
             return []
-        if self._index is None or set(self._index.ids) != set(examples):
+        if self._index is None or self._index_sig != self._examples_sig:  # rebuilt when any example changes
             self._index = TfidfIndex({i: f"{e.title}\n{e.text}" for i, e in examples.items()})
+            self._index_sig = self._examples_sig
         picked = [i for i, _ in self._index.query(text, k=k, exclude=exclude)]
         # Pad with other examples so the brain always sees the expected style and depth.
         for i in examples:
@@ -182,13 +224,15 @@ class KnowledgeStore:
     # ------------------------------------------------------------ guidelines
     def list_guidelines(self) -> list[Guideline]:
         p = self.root / "guidelines.yaml"
-        if not p.exists():
-            return []
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        return [Guideline.model_validate(g) for g in data.get("guidelines", [])]
+
+        def read(exists: bool) -> list[Guideline]:
+            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if exists else {}
+            return [Guideline.model_validate(g) for g in data.get("guidelines", [])]
+
+        return list(self._cached(p, read))
 
     def _write_guidelines(self, items: list[Guideline]) -> None:
-        _atomic_write(
+        self._write(
             self.root / "guidelines.yaml",
             "# Plain-language curation rules. Edit freely; the brain reads all of them.\n"
             + _dump_yaml({"guidelines": [g.model_dump() for g in items]}),
@@ -220,17 +264,23 @@ class KnowledgeStore:
         return [g for g in self.list_guidelines() if not g.kinds or not kinds or set(g.kinds) & kinds]
 
     # ------------------------------------------------------------ the learning dictionary
-    def list_dictionary(self, status: str | None = None) -> list[DictionaryEntry]:
+    def _dictionary(self) -> list[tuple[str, DictionaryEntry]]:
+        """(normalised phrase, entry) pairs, cached until dictionary.yaml changes."""
         p = self.root / "dictionary.yaml"
-        if not p.exists():
-            return []
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        items = [DictionaryEntry.model_validate(d) for d in data.get("entries") or []]
-        return [e for e in items if not status or e.status == status]
+
+        def read(exists: bool) -> list[tuple[str, DictionaryEntry]]:
+            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if exists else {}
+            items = [DictionaryEntry.model_validate(d) for d in data.get("entries") or []]
+            return [(normalize(e.phrase), e) for e in items]
+
+        return self._cached(p, read)
+
+    def list_dictionary(self, status: str | None = None) -> list[DictionaryEntry]:
+        return [e for _, e in self._dictionary() if not status or e.status == status]
 
     def _write_dictionary(self, items: list[DictionaryEntry]) -> None:
         items = sorted(items, key=lambda e: (normalize(e.phrase), e.curie))
-        _atomic_write(
+        self._write(
             self.root / "dictionary.yaml",
             "# The learning dictionary: phrase -> ontology ID, grown by using the MCP.\n"
             "#   confirmed = a person said so (strong prior)\n"
@@ -256,35 +306,50 @@ class KnowledgeStore:
         A person's verdict (confirmed / rejected) always overrides; automatic learning only adds
         new 'learned' entries or reinforces existing ones, and never touches a rejected entry.
         """
+        return self.upsert_entries([dict(phrase=phrase, curie=curie, status=status, source=source, kind=kind,
+                                         label=label, note=note)])[0]
+
+    def upsert_entries(self, rows: list[dict]) -> list[tuple[DictionaryEntry, bool]]:
+        """upsert_entry for several entries, with one write of the file."""
         with self._lock:
-            items = self.list_dictionary()
-            key = normalize(phrase)
-            for e in items:
-                if normalize(e.phrase) != key or e.curie != curie:
-                    continue
-                if status == "learned":
-                    if e.status == "rejected":
-                        return e, False
-                    e.count += 1  # reinforcement, also for confirmed entries
-                elif e.status == status:
-                    e.count += 1
-                else:  # a person changed the verdict: latest wins
-                    e.status, e.count = status, 1
-                if source == "curator":
-                    e.source = "curator"
-                e.note = note or e.note
-                e.label = label or e.label
-                e.kind = kind or e.kind
-                e.updated = now()
+            items = [e.model_copy() for e in self.list_dictionary()]  # never edit the cached ones
+            out, changed_any = [], False
+            for row in rows:
+                res = self._upsert(items, **row)
+                changed_any = changed_any or res[1]
+                out.append(res)
+            if changed_any:
                 self._write_dictionary(items)
-                return e, True
-            e = DictionaryEntry(
-                phrase=phrase.strip(), curie=curie, status=status, source=source,
-                kind=kind, label=label, note=note, updated=now(),
-            )
-            items.append(e)
-            self._write_dictionary(items)
+            return out
+
+    @staticmethod
+    def _upsert(items: list[DictionaryEntry], phrase: str, curie: str, status: str, source: str = "curator",
+                kind: str | None = None, label: str = "", note: str = "") -> tuple[DictionaryEntry, bool]:
+        key = normalize(phrase)
+        for e in items:
+            if normalize(e.phrase) != key or e.curie != curie:
+                continue
+            if status == "learned":
+                if e.status == "rejected":
+                    return e, False
+                e.count += 1  # reinforcement, also for confirmed entries
+            elif e.status == status:
+                e.count += 1
+            else:  # a person changed the verdict: latest wins
+                e.status, e.count = status, 1
+            if source == "curator":
+                e.source = "curator"
+            e.note = note or e.note
+            e.label = label or e.label
+            e.kind = kind or e.kind
+            e.updated = now()
             return e, True
+        e = DictionaryEntry(
+            phrase=phrase.strip(), curie=curie, status=status, source=source,
+            kind=kind, label=label, note=note, updated=now(),
+        )
+        items.append(e)
+        return e, True
 
     def remove_entry(self, phrase: str, curie: str) -> bool:
         with self._lock:
@@ -300,17 +365,16 @@ class KnowledgeStore:
         """Entries for the same or a near-identical phrase (same words, or >= 75% token overlap)."""
         key = normalize(phrase)
         out = []
-        for e in self.list_dictionary():
+        for ek, e in self._dictionary():
             if kind and e.kind and e.kind != kind:
                 continue
-            ek = normalize(e.phrase)
             if ek == key or jaccard(ek, key) >= 0.75:
                 out.append(e)
         return out
 
     def entries_in_text(self, text: str, limit: int = 40) -> list[DictionaryEntry]:
         body = f" {normalize(text)} "
-        hits = [e for e in self.list_dictionary() if f" {normalize(e.phrase)} " in body]
+        hits = [e for ek, e in self._dictionary() if f" {ek} " in body]
         order = {"confirmed": 0, "rejected": 1, "learned": 2}
         hits.sort(key=lambda e: (order[e.status], -e.count))
         return hits[:limit]
@@ -320,7 +384,7 @@ class KnowledgeStore:
         return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
     def save_run(self, result: AnalysisResult) -> None:
-        _atomic_write(self.runs_dir / f"{result.run_id}.json", result.model_dump_json(indent=2))
+        self._write(self.runs_dir / f"{result.run_id}.json", result.model_dump_json(indent=2))
 
     def get_run(self, run_id: str) -> AnalysisResult | None:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id or ""):
@@ -335,20 +399,22 @@ class KnowledgeStore:
             return []
         out = []
         for p in sorted(self.runs_dir.glob("*.json"), reverse=True):
-            try:
-                r = AnalysisResult.model_validate(json.loads(p.read_text(encoding="utf-8")))
+            try:  # read the few fields listed, without validating the whole run
+                r = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(r, dict) or not r.get("run_id"):
+                    continue
             except Exception:
                 continue
-            if status and r.status != status:
+            if status and r.get("status") != status:
                 continue
             out.append(
                 {
-                    "run_id": r.run_id,
-                    "created": r.created,
-                    "status": r.status,
-                    "summary": r.summary,
-                    "text_preview": r.text[:160],
-                    "review_reasons": r.review_reasons,
+                    "run_id": r["run_id"],
+                    "created": r.get("created", ""),
+                    "status": r.get("status", ""),
+                    "summary": r.get("summary", ""),
+                    "text_preview": str(r.get("text", ""))[:160],
+                    "review_reasons": r.get("review_reasons", []),
                 }
             )
             if len(out) >= limit:

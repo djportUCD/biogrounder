@@ -155,5 +155,6 @@ literature:
   max_entities: 8                 # pairs grow fast; PubTator asks for at most 3 requests/second
   papers_for_top: 5               # fetch example papers for the strongest connections
   min_publications: 3             # leave out relations seen in fewer papers (often mining noise)
+  parallel_requests: 4            # PubTator calls in flight at once (their starts are still paced)
   papers_per_connection: 3
   scan_wait_seconds: 120          # how long an analysis waits for slow text annotators (PubTator)

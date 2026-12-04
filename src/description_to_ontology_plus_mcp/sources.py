@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from . import credentials
 from .genes import GeneClient
+from .httpcache import RequestCache, client_limits
 from .knowledge import KnowledgeStore
 from .models import Candidate, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
@@ -106,8 +107,9 @@ class Adapter:
         self.spec = spec
         self.key = key
         self.base = spec.url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers={"Accept": "application/json"})
-        self._cache: dict[tuple, Any] = {}
+        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, limits=client_limits(),
+                                         headers={"Accept": "application/json"})
+        self._cache = RequestCache()
         self._lock = asyncio.Lock()
         self._last = 0.0
         self._interval = 1.0 / max(spec.rate_limit, 0.1)
@@ -117,9 +119,11 @@ class Adapter:
 
     async def _request(self, method: str, url: str, *, params: dict | None = None, data: dict | None = None,
                        headers: dict | None = None, text: bool = False) -> Any:
-        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())))
-        if key in self._cache:
-            return self._cache[key]
+        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())), text)
+        return await self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text))
+
+    async def _fetch(self, method: str, url: str, params: dict | None, data: dict | None, headers: dict | None,
+                     text: bool) -> Any:
         result: Any = None
         for attempt in range(3):
             async with self._lock:  # space requests out to respect the service's rate limit
@@ -142,9 +146,6 @@ class Adapter:
                 if attempt == 2 or (400 <= status < 500 and status != 429):
                     raise SourceError(f"{self.spec.id}: {type(exc).__name__} {status or ''}".strip()) from exc
                 await asyncio.sleep(1.5 * (attempt + 1))
-        if len(self._cache) > 2000:
-            self._cache.clear()
-        self._cache[key] = result
         return result
 
     async def _get(self, path: str, params: dict | None = None, headers: dict | None = None) -> Any:
@@ -415,8 +416,8 @@ class PubTatorAdapter(Adapter):
             return []
         data = await self._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": limit})
         species = {s.strip().lower() for s in str(self.store.config.get("gene_species", "")).split(",") if s.strip()}
-        out: list[Candidate] = []
-        for i, h in enumerate(data or []):
+
+        async def one(i: int, h: dict) -> Candidate | None:
             db, ident = h.get("db"), str(h.get("db_id") or "")
             cand: Candidate | None = None
             if db == "ncbi_gene" and ident.isdigit():
@@ -432,10 +433,9 @@ class PubTatorAdapter(Adapter):
                     cand = hits[0] if hits else None
                 if cand:
                     cand.xrefs = list(dict.fromkeys([*cand.xrefs, f"MESH:{ident}"]))
-            if cand:
-                cand = cand.model_copy(update={"score": 1.0 / (1 + i), "source": "pubtator"})
-                out.append(cand)
-        return out
+            return cand.model_copy(update={"score": 1.0 / (1 + i), "source": "pubtator"}) if cand else None
+
+        return [c for c in await asyncio.gather(*(one(i, h) for i, h in enumerate(data or []))) if c]
 
 
 class MyVariantAdapter(Adapter):
@@ -626,7 +626,7 @@ class PubTatorTextAdapter(Adapter):
         return await self._parse(body)
 
     async def _parse(self, body: str) -> list[Hint]:
-        hints: list[Hint] = []
+        rows = []
         for line in body.splitlines():
             cols = line.split("\t")
             if len(cols) < 6:
@@ -635,18 +635,22 @@ class PubTatorTextAdapter(Adapter):
             prefix = self.TYPES.get(typ, typ)
             for one in [i for i in re.split(r"[;,]", ident) if i] or [""]:
                 one = one.split(":", 1)[-1] if one.upper().startswith(("MESH:", "TAXID:")) else one
-                curie = f"{prefix}:{one}" if one else f"{prefix}:?"
-                label, note = "", ""
-                if prefix == "NCBIGene" and one.isdigit():
-                    g = await self.genes.get(curie)
-                    label = g.label if g else ""
-                elif prefix == "MESH" and typ == "Disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
-                    c = await md.mondo_for_xref("mesh", one)
-                    if c:
-                        note, curie, label = f"MeSH {one}", c.curie, c.label
-                hints.append(Hint(text=span, curie=curie, label=label or note, source=self.spec.id,
-                                  start=int(start) if start.isdigit() else None, end=int(end) if end.isdigit() else None))
-        return hints
+                rows.append((start, end, span, typ, prefix, one))
+
+        async def hint(start: str, end: str, span: str, typ: str, prefix: str, one: str) -> Hint:
+            curie = f"{prefix}:{one}" if one else f"{prefix}:?"
+            label, note = "", ""
+            if prefix == "NCBIGene" and one.isdigit():
+                g = await self.genes.get(curie)
+                label = g.label if g else ""
+            elif prefix == "MESH" and typ == "Disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
+                c = await md.mondo_for_xref("mesh", one)
+                if c:
+                    note, curie, label = f"MeSH {one}", c.curie, c.label
+            return Hint(text=span, curie=curie, label=label or note, source=self.spec.id,
+                        start=int(start) if start.isdigit() else None, end=int(end) if end.isdigit() else None)
+
+        return list(await asyncio.gather(*(hint(*r) for r in rows)))
 
 
 class BioPortalAdapter(Adapter):
@@ -756,6 +760,7 @@ class SourceRegistry:
         self.store, self.ols, self.genes, self.timeout = store, ols, genes, timeout
         self._adapters: dict[str, tuple[str, Adapter]] = {}
         self._scans: dict[str, tuple[float, asyncio.Task]] = {}
+        self._specs: tuple[list, list[SourceSpec]] | None = None
 
     async def aclose(self) -> None:
         await asyncio.gather(*(a.aclose() for _, a in self._adapters.values()), return_exceptions=True)
@@ -763,12 +768,16 @@ class SourceRegistry:
 
     # ------------------------------------------------------------ catalogue
     def specs(self) -> list[SourceSpec]:
+        raw_list = self.store.list_sources_raw()  # cached by the store until sources.yaml changes
+        if self._specs is not None and self._specs[0] is raw_list:
+            return self._specs[1]
         out = []
-        for raw in self.store.list_sources_raw():
+        for raw in raw_list:
             try:
                 out.append(SourceSpec(**raw))
             except Exception:
                 continue  # a malformed entry is skipped, not fatal
+        self._specs = (raw_list, out)
         return out
 
     def spec(self, source_id: str) -> SourceSpec | None:

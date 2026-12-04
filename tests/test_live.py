@@ -93,8 +93,14 @@ def test_live_identifiers_and_literature_connections():
 
     async def go():
         e = Engine(Settings())
-        ids = {i["id"]: (i.get("refers_to") or {}).get("curie") for i in (await e.identify(
-            "Cystic fibrosis (OMIM 219700; ICD-10 E84.0) from CFTR (HGNC:1884); tyrosine CAS 60-18-4."))["identifiers"]}
+        ids = {
+            i["id"]: (i.get("refers_to") or {}).get("curie")
+            for i in (
+                await e.identify(
+                    "Cystic fibrosis (OMIM 219700; ICD-10 E84.0) from CFTR (HGNC:1884); tyrosine CAS 60-18-4."
+                )
+            )["identifiers"]
+        }
         lit = await e.literature_for_ids(["NCBIGene:4780", "MONDO:0006525", "CHEBI:16731"])
         await e.aclose()
         return ids, lit
@@ -117,10 +123,18 @@ def test_live_mondo_and_monarch_codes(knowledge_dir):
     async def go():
         e = Engine(Settings())
         res = await e.record_client_analysis(
-            "CFTR mutations cause cystic fibrosis.", "s", "f", "m", "w", [],
-            [{"mention": "cystic fibrosis", "kind": "disease", "curie": "MONDO:0009061", "confidence": 0.95},
-             {"mention": "Duchenne", "kind": "disease", "curie": "DOID:11723", "confidence": 0.9},
-             {"mention": "CFTR", "kind": "gene", "curie": "NCBIGene:1080", "confidence": 0.95}])
+            "CFTR mutations cause cystic fibrosis.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
+            [
+                {"mention": "cystic fibrosis", "kind": "disease", "curie": "MONDO:0009061", "confidence": 0.95},
+                {"mention": "Duchenne", "kind": "disease", "curie": "DOID:11723", "confidence": 0.9},
+                {"mention": "CFTR", "kind": "gene", "curie": "NCBIGene:1080", "confidence": 0.95},
+            ],
+        )
         await e.aclose()
         return res.annotations
 

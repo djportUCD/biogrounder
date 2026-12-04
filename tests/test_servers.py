@@ -19,11 +19,29 @@ def _tool_names(server) -> set[str]:
 
 def test_mcp_has_both_routes(knowledge_dir):
     names = _tool_names(build_server(Settings()))
-    assert {"analyze_text", "ground_terms", "record_analysis", "lookup_term", "learn_term", "lookup_dictionary"} <= names
-    assert {"refine_feedback", "refine_add_example", "refine_evaluate", "refine_list_dictionary", "refine_review_entry"} <= names
+    assert {
+        "analyze_text",
+        "ground_terms",
+        "record_analysis",
+        "lookup_term",
+        "learn_term",
+        "lookup_dictionary",
+    } <= names
+    assert {
+        "refine_feedback",
+        "refine_add_example",
+        "refine_evaluate",
+        "refine_list_dictionary",
+        "refine_review_entry",
+    } <= names
     assert {"list_sources", "ask_source", "scan_text_with_sources", "request_api_key", "refine_update_source"} <= names
-    assert {"what_does_this_refer_to", "identify_ids", "find_literature_connections", "find_literature_neighbours",
-            "get_scan_result"} <= names
+    assert {
+        "what_does_this_refer_to",
+        "identify_ids",
+        "find_literature_connections",
+        "find_literature_neighbours",
+        "get_scan_result",
+    } <= names
     instructions = build_server(Settings()).instructions or ""
     assert instructions.startswith("THE QUESTION THIS SERVER ANSWERS")
 

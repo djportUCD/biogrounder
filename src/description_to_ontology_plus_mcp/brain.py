@@ -95,8 +95,9 @@ def check_prompt(text: str, terms: list[dict]) -> tuple[str, str]:
     lines = []
     for t in terms:
         lines.append(
-            f"- {t['curie']} \"{t.get('label') or ''}\" (chosen for: \"{t.get('mention', '')}\""
-            + (", implied" if t.get("implied") else "") + ")\n"
+            f'- {t["curie"]} "{t.get("label") or ""}" (chosen for: "{t.get("mention", "")}"'
+            + (", implied" if t.get("implied") else "")
+            + ")\n"
             + (f"    definition: {t['definition']}\n" if t.get("definition") else "")
             + (f"    synonyms: {'; '.join(t['synonyms'][:8])}\n" if t.get("synonyms") else "")
             + (f"    is a / part of: {'; '.join(t['parents'][:6])}\n" if t.get("parents") else "")
@@ -109,13 +110,19 @@ def _fmt_examples(examples: list[Example]) -> str:
         return "(none yet)"
     blocks = []
     for e in examples:
-        anns = "\n".join(f"    - {a.mention} -> {a.curie} {a.label}".rstrip()
-                         + (f" (also fine: {', '.join(a.acceptable)})" if a.acceptable else "") for a in e.annotations)
+        anns = "\n".join(
+            f"    - {a.mention} -> {a.curie} {a.label}".rstrip()
+            + (f" (also fine: {', '.join(a.acceptable)})" if a.acceptable else "")
+            for a in e.annotations
+        )
         wrong = "\n".join(
-            "    - " + " -> ".join(x for x in (f.mention, f.curie or "(leave ungrounded)") if x)
-            + (f": {f.reason}" if f.reason else "") for f in e.forbidden)
+            "    - "
+            + " -> ".join(x for x in (f.mention, f.curie or "(leave ungrounded)") if x)
+            + (f": {f.reason}" if f.reason else "")
+            for f in e.forbidden
+        )
         blocks.append(
-            f"<example id=\"{e.id}\" title=\"{e.title}\">\n"
+            f'<example id="{e.id}" title="{e.title}">\n'
             f"  text: {e.text.strip()}\n"
             f"  summary: {e.summary}\n  function: {e.function}\n  mechanism: {e.mechanism}\n  why: {e.why}\n"
             f"  expected terms:\n{anns or '    (none)'}\n"
@@ -147,7 +154,7 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
     for i, (g, ontos) in enumerate(zip(groundings, ontologies, strict=False)):
         m = g.mention
         lines.append(
-            f"[{i}] \"{m.text}\" kind={m.kind}{' (implied)' if m.implied else ''} query=\"{m.query}\" "
+            f'[{i}] "{m.text}" kind={m.kind}{" (implied)" if m.implied else ""} query="{m.query}" '
             f"ontologies={','.join(ontos)}"
         )
         if m.evidence:
@@ -158,20 +165,24 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
             syn = f" | synonyms: {'; '.join(c.synonyms[:6])}" if c.synonyms else ""
             prior = f" | dictionary: {c.prior} ({c.prior_note})" if c.prior else ""
             definition = f" | def: {c.definition[:280]}" if c.definition else ""
-            lines.append(f"    - {c.curie} \"{c.label}\"{syn}{definition}{prior}")
+            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}')
     return "\n".join(lines)
 
 
 def _stable(examples: list[Example], guidelines: list[Guideline]) -> str:
     """The part both calls share for one text, sent first so providers can cache it."""
-    return (f"<curation_guidelines>\n{_fmt_guidelines(guidelines)}\n</curation_guidelines>\n\n"
-            f"<worked_examples>\n{_fmt_examples(examples)}\n</worked_examples>\n\n")
+    return (
+        f"<curation_guidelines>\n{_fmt_guidelines(guidelines)}\n</curation_guidelines>\n\n"
+        f"<worked_examples>\n{_fmt_examples(examples)}\n</worked_examples>\n\n"
+    )
 
 
 def read_prompt(text, examples, guidelines, dictionary, focus=None, hints=None) -> tuple[str, str]:
     hint_block = ""
     if hints:
-        seen = dict.fromkeys(f"- '{h['text']}' -> {h['curie']} {h.get('label', '')} ({h.get('source', '')})" for h in hints[:60])
+        seen = dict.fromkeys(
+            f"- '{h['text']}' -> {h['curie']} {h.get('label', '')} ({h.get('source', '')})" for h in hints[:60]
+        )
         hint_block = (
             "<terms_an_outside_annotator_found>\n" + "\n".join(seen) + "\n</terms_an_outside_annotator_found>\n"
             "(String matches from an outside service, not checked for meaning. Use them to notice concepts you "
@@ -227,7 +238,9 @@ class Brain:
         focus: str | None = None,
         hints: list[dict] | None = None,
     ) -> Reading:
-        return await self._parse(READ_SYSTEM, *read_prompt(text, examples, guidelines, dictionary, focus, hints), Reading)
+        return await self._parse(
+            READ_SYSTEM, *read_prompt(text, examples, guidelines, dictionary, focus, hints), Reading
+        )
 
     async def choose(
         self,
@@ -238,8 +251,9 @@ class Brain:
         examples: list[Example],
         guidelines: list[Guideline],
     ) -> Adjudication:
-        return await self._parse(CHOOSE_SYSTEM, *choose_prompt(text, reading, groundings, ontologies, examples, guidelines),
-                                 Adjudication)
+        return await self._parse(
+            CHOOSE_SYSTEM, *choose_prompt(text, reading, groundings, ontologies, examples, guidelines), Adjudication
+        )
 
     async def check(self, text: str, terms: list[dict]) -> SupportReport:
         return await self._parse(CHECK_SYSTEM, *check_prompt(text, terms), SupportReport)
@@ -278,10 +292,15 @@ class AnthropicBrain(Brain):
             "model": self.model,
             "max_tokens": 16000,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            "messages": [{"role": "user", "content": [
-                *([{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}] if stable else []),
-                {"type": "text", "text": variable},
-            ]}],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        *([{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}] if stable else []),
+                        {"type": "text", "text": variable},
+                    ],
+                }
+            ],
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": self.effort},
             "output_format": schema,
@@ -294,8 +313,10 @@ class AnthropicBrain(Brain):
             else:
                 response = await self.client.beta.messages.parse(**kwargs)
         except sdk.AuthenticationError as exc:
-            raise BrainError("Anthropic credentials were rejected. Store a key with: "
-                             "description-to-ontology-plus-mcp keys set anthropic (or set ANTHROPIC_API_KEY).") from exc
+            raise BrainError(
+                "Anthropic credentials were rejected. Store a key with: "
+                "description-to-ontology-plus-mcp keys set anthropic (or set ANTHROPIC_API_KEY)."
+            ) from exc
         except sdk.RateLimitError as exc:
             raise BrainError("Anthropic rate limit reached; try again shortly.") from exc
         except sdk.APIStatusError as exc:
@@ -325,29 +346,66 @@ class Provider:
     how_to_get: str = ""
 
 
-PROVIDERS: dict[str, Provider] = {p.id: p for p in [
-    Provider("anthropic", "Anthropic Claude", None, "ANTHROPIC_API_KEY", how_to_get="https://console.anthropic.com/"),
-    Provider("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY",
-             how_to_get="https://platform.openai.com/api-keys"),
-    Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
-             how_to_get="https://aistudio.google.com/apikey"),
-    Provider("mistral", "Mistral AI", "https://api.mistral.ai/v1", "MISTRAL_API_KEY",
-             how_to_get="https://console.mistral.ai/api-keys"),
-    Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", how_to_get="https://console.groq.com/keys"),
-    Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY",
-             how_to_get="https://platform.deepseek.com/api_keys"),
-    Provider("xai", "xAI Grok", "https://api.x.ai/v1", "XAI_API_KEY", how_to_get="https://console.x.ai/"),
-    Provider("openrouter", "OpenRouter (many models, one key)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
-             how_to_get="https://openrouter.ai/keys"),
-    Provider("together", "Together AI", "https://api.together.xyz/v1", "TOGETHER_API_KEY",
-             how_to_get="https://api.together.ai/settings/api-keys"),
-    Provider("ollama", "Ollama (local)", "http://localhost:11434/v1", local=True),
-    Provider("lmstudio", "LM Studio (local)", "http://localhost:1234/v1", local=True),
-    Provider("llamacpp", "llama.cpp server (local)", "http://localhost:8080/v1", local=True),
-    # vLLM's own default port is 8000, which this project's REST API also uses: start vLLM with --port 8001.
-    Provider("vllm", "vLLM (local)", "http://localhost:8001/v1", local=True),
-    Provider("openai-compatible", "Any other OpenAI-compatible server", None, "DESCRIPTION_TO_ONTOLOGY_LLM_KEY"),
-]}
+PROVIDERS: dict[str, Provider] = {
+    p.id: p
+    for p in [
+        Provider(
+            "anthropic", "Anthropic Claude", None, "ANTHROPIC_API_KEY", how_to_get="https://console.anthropic.com/"
+        ),
+        Provider(
+            "openai",
+            "OpenAI",
+            "https://api.openai.com/v1",
+            "OPENAI_API_KEY",
+            how_to_get="https://platform.openai.com/api-keys",
+        ),
+        Provider(
+            "gemini",
+            "Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+            how_to_get="https://aistudio.google.com/apikey",
+        ),
+        Provider(
+            "mistral",
+            "Mistral AI",
+            "https://api.mistral.ai/v1",
+            "MISTRAL_API_KEY",
+            how_to_get="https://console.mistral.ai/api-keys",
+        ),
+        Provider(
+            "groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", how_to_get="https://console.groq.com/keys"
+        ),
+        Provider(
+            "deepseek",
+            "DeepSeek",
+            "https://api.deepseek.com/v1",
+            "DEEPSEEK_API_KEY",
+            how_to_get="https://platform.deepseek.com/api_keys",
+        ),
+        Provider("xai", "xAI Grok", "https://api.x.ai/v1", "XAI_API_KEY", how_to_get="https://console.x.ai/"),
+        Provider(
+            "openrouter",
+            "OpenRouter (many models, one key)",
+            "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY",
+            how_to_get="https://openrouter.ai/keys",
+        ),
+        Provider(
+            "together",
+            "Together AI",
+            "https://api.together.xyz/v1",
+            "TOGETHER_API_KEY",
+            how_to_get="https://api.together.ai/settings/api-keys",
+        ),
+        Provider("ollama", "Ollama (local)", "http://localhost:11434/v1", local=True),
+        Provider("lmstudio", "LM Studio (local)", "http://localhost:1234/v1", local=True),
+        Provider("llamacpp", "llama.cpp server (local)", "http://localhost:8080/v1", local=True),
+        # vLLM's own default port is 8000, which this project's REST API also uses: start vLLM with --port 8001.
+        Provider("vllm", "vLLM (local)", "http://localhost:8001/v1", local=True),
+        Provider("openai-compatible", "Any other OpenAI-compatible server", None, "DESCRIPTION_TO_ONTOLOGY_LLM_KEY"),
+    ]
+}
 
 
 def _json_from(text: str) -> str:
@@ -357,7 +415,7 @@ def _json_from(text: str) -> str:
     if fenced:
         return fenced.group(1)
     start, end = text.find("{"), text.rfind("}")
-    return text[start:end + 1] if start != -1 and end > start else text
+    return text[start : end + 1] if start != -1 and end > start else text
 
 
 class OpenAICompatibleBrain(Brain):
@@ -368,8 +426,16 @@ class OpenAICompatibleBrain(Brain):
 
     MODES = ("json_schema", "json_object", "prompt")
 
-    def __init__(self, provider: Provider, model: str, base_url: str, api_key: str | None = None,
-                 timeout: float = 300.0, max_tokens: int | None = None, client: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        provider: Provider,
+        model: str,
+        base_url: str,
+        api_key: str | None = None,
+        timeout: float = 300.0,
+        max_tokens: int | None = None,
+        client: httpx.AsyncClient | None = None,
+    ):
         self.provider, self.model, self.base = provider, model, base_url.rstrip("/")
         self.max_tokens = max_tokens
         self.client = client or httpx.AsyncClient(timeout=timeout)
@@ -391,12 +457,16 @@ class OpenAICompatibleBrain(Brain):
             hint = "Is the local server running?" if self.provider.local else "Check the network and the URL."
             raise BrainError(f"Could not reach {self.provider.name} at {self.base}. {hint}") from exc
         if r.status_code in (401, 403):
-            raise BrainError(f"{self.provider.name} rejected the credentials. Store a key with: "
-                             f"description-to-ontology-plus-mcp keys set {self.provider.id}")
+            raise BrainError(
+                f"{self.provider.name} rejected the credentials. Store a key with: "
+                f"description-to-ontology-plus-mcp keys set {self.provider.id}"
+            )
         if r.status_code == 429:
             raise BrainError(f"{self.provider.name} rate limit or quota reached; try again shortly.")
         if r.status_code == 404 and path == "/chat/completions":
-            raise BrainError(f"{self.provider.name}: model '{self.model}' or the chat endpoint was not found at {self.base}.")
+            raise BrainError(
+                f"{self.provider.name}: model '{self.model}' or the chat endpoint was not found at {self.base}."
+            )
         return r
 
     async def models(self) -> list[str]:
@@ -410,11 +480,15 @@ class OpenAICompatibleBrain(Brain):
         if self.model:
             return
         if not self.provider.local:
-            raise BrainError(f"Choose a {self.provider.name} model: set DESCRIPTION_TO_ONTOLOGY_MODEL "
-                             "(`description-to-ontology-plus-mcp llm models` lists them).")
+            raise BrainError(
+                f"Choose a {self.provider.name} model: set DESCRIPTION_TO_ONTOLOGY_MODEL "
+                "(`description-to-ontology-plus-mcp llm models` lists them)."
+            )
         available = await self.models()
         if not available:
-            raise BrainError(f"{self.provider.name} has no model loaded; load one or set DESCRIPTION_TO_ONTOLOGY_MODEL.")
+            raise BrainError(
+                f"{self.provider.name} has no model loaded; load one or set DESCRIPTION_TO_ONTOLOGY_MODEL."
+            )
         self.model = available[0]  # a local server usually has the one model you loaded
 
     async def _chat(self, system: str, messages: list[dict], schema) -> str:
@@ -422,11 +496,15 @@ class OpenAICompatibleBrain(Brain):
             body: dict = {"model": self.model}
             sys_text = system
             if self.mode == "json_schema":
-                body["response_format"] = {"type": "json_schema", "json_schema": {
-                    "name": schema.__name__, "schema": schema.model_json_schema(), "strict": False}}
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema(), "strict": False},
+                }
             else:
-                sys_text += ("\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n"
-                             + json.dumps(schema.model_json_schema()))
+                sys_text += (
+                    "\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n"
+                    + json.dumps(schema.model_json_schema())
+                )
                 if self.mode == "json_object":
                     body["response_format"] = {"type": "json_object"}
             if self.max_tokens:
@@ -444,8 +522,10 @@ class OpenAICompatibleBrain(Brain):
             if message.get("refusal"):
                 raise BrainError("The model declined this request.")
             if choice.get("finish_reason") == "length":
-                raise BrainError("The model ran out of output tokens; try a shorter text or raise "
-                                 "DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS.")
+                raise BrainError(
+                    "The model ran out of output tokens; try a shorter text or raise "
+                    "DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS."
+                )
             return message.get("content") or ""
 
     async def _parse(self, system: str, stable: str, variable: str, schema):
@@ -457,12 +537,19 @@ class OpenAICompatibleBrain(Brain):
                 return schema.model_validate_json(_json_from(content))
             except ValidationError as exc:
                 if attempt:
-                    raise BrainError(f"{self.name} did not return a valid structured answer "
-                                     f"({exc.errors()[0].get('msg', 'invalid')}). Try a larger model.") from exc
+                    raise BrainError(
+                        f"{self.name} did not return a valid structured answer "
+                        f"({exc.errors()[0].get('msg', 'invalid')}). Try a larger model."
+                    ) from exc
                 problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:8])
-                messages += [{"role": "assistant", "content": content},
-                             {"role": "user", "content": f"That answer did not match the schema ({problems}). "
-                                                         "Reply again with only the corrected JSON object."}]
+                messages += [
+                    {"role": "assistant", "content": content},
+                    {
+                        "role": "user",
+                        "content": f"That answer did not match the schema ({problems}). "
+                        "Reply again with only the corrected JSON object.",
+                    },
+                ]
         raise BrainError("no valid answer")
 
 
@@ -485,9 +572,13 @@ def make_brain(settings) -> Brain | None:
         return AnthropicBrain(settings.model or "claude-opus-5-5", settings.effort, settings.fallbacks, client)
     base = settings.llm_url or provider.base_url
     if not base:
-        raise BrainError("Set DESCRIPTION_TO_ONTOLOGY_LLM_URL to the server's OpenAI-compatible base URL "
-                         "(for example http://localhost:8001/v1).")
+        raise BrainError(
+            "Set DESCRIPTION_TO_ONTOLOGY_LLM_URL to the server's OpenAI-compatible base URL "
+            "(for example http://localhost:8001/v1)."
+        )
     if provider.key_env and not key and not provider.local and provider.id != "openai-compatible":
-        raise BrainError(f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
-                         f"`description-to-ontology-plus-mcp keys set {provider.id}` (or set {provider.key_env}).")
+        raise BrainError(
+            f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
+            f"`description-to-ontology-plus-mcp keys set {provider.id}` (or set {provider.key_env})."
+        )
     return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens)

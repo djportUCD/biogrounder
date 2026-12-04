@@ -92,9 +92,12 @@ class Candidate(BaseModel):
 class Grounding(BaseModel):
     mention: Mention
     candidates: list[Candidate]
-    warnings: list[str] = Field(default_factory=list, description="Lookups that failed; empty means the search was complete.")
+    warnings: list[str] = Field(
+        default_factory=list, description="Lookups that failed; empty means the search was complete."
+    )
     helper_notes: list[str] = Field(
-        default_factory=list, description="Outside helpers that could not answer (does not flag the run: the core search still ran)."
+        default_factory=list,
+        description="Outside helpers that could not answer (does not flag the run: the core search still ran).",
     )
 
 
@@ -112,7 +115,9 @@ class Hint(BaseModel):
 # ---------------------------------------------------------------- LLM step 2: choosing
 class Decision(BaseModel):
     mention_index: int = Field(description="Index into the numbered mention list.")
-    curie: str | None = Field(description="Chosen candidate CURIE, copied exactly from that mention's candidate list; null if none fits.")
+    curie: str | None = Field(
+        description="Chosen candidate CURIE, copied exactly from that mention's candidate list; null if none fits."
+    )
     match_type: MatchType
     confidence: float = Field(description="0.0 to 1.0")
     rationale: str
@@ -135,7 +140,9 @@ class Annotation(BaseModel):
     confidence: float = 0.0
     rationale: str = ""
     evidence: str = ""
-    xrefs: list[str] = Field(default_factory=list, description="Equivalent IDs in other ontologies (e.g. MONDO -> DOID).")
+    xrefs: list[str] = Field(
+        default_factory=list, description="Equivalent IDs in other ontologies (e.g. MONDO -> DOID)."
+    )
     codes: dict[str, list[str]] = Field(
         default_factory=dict,
         description="Medical codes and other identifiers for this term, by system (OMIM, ICD-10-CM, MeSH, UMLS, SNOMED CT, ...).",
@@ -143,15 +150,17 @@ class Annotation(BaseModel):
     related: list[dict] = Field(
         default_factory=list,
         description="Linked terms from the Monarch Initiative knowledge graph: the MONDO diseases a gene "
-                    "causes, or the genes that cause a disease. Each: relation, id, label, source.",
+        "causes, or the genes that cause a disease. Each: relation, id, label, source.",
     )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
-    id_check: IdCheck | None = Field(default=None, description="Whether the ID exists and is current: valid, replaced, obsolete or unverified.")
+    id_check: IdCheck | None = Field(
+        default=None, description="Whether the ID exists and is current: valid, replaced, obsolete or unverified."
+    )
     text_support: TextSupport | None = Field(
         default=None,
         description="Where the text supports the term, checked word for word: its label, a synonym, the quoted "
-                    "evidence, implied (not named, by design) or none.",
+        "evidence, implied (not named, by design) or none.",
     )
 
 
@@ -171,7 +180,8 @@ class AnalysisResult(BaseModel):
     examples_used: list[str] = Field(default_factory=list)
     learned: list[str] = Field(default_factory=list, description="Dictionary entries added or reinforced by this run.")
     identifiers_in_text: list[dict] = Field(
-        default_factory=list, description="IDs and codes already written in the text (OMIM, rsID, ICD, CAS, ...), and what each refers to."
+        default_factory=list,
+        description="IDs and codes already written in the text (OMIM, rsID, ICD, CAS, ...), and what each refers to.",
     )
     outside_annotations: list[dict] = Field(
         default_factory=list, description="Terms outside text annotators (BioPortal, PubTator) found in the text."
@@ -180,18 +190,28 @@ class AnalysisResult(BaseModel):
         default_factory=list, description="Outside annotations whose IDs are not among the chosen terms: worth a look."
     )
     literature_connections: list[dict] = Field(
-        default_factory=list, description="How the grounded genes/diseases/chemicals are connected in PubMed (PubTator3), with paper counts."
+        default_factory=list,
+        description="How the grounded genes/diseases/chemicals are connected in PubMed (PubTator3), with paper counts.",
     )
 
     def references(self) -> dict[str, list[dict]]:
         """The answer to 'what does this description refer to?', grouped by category."""
         groups = {
-            "diseases": {"disease"}, "phenotypes": {"phenotype"}, "genes": {"gene"},
-            "functions and processes": {"molecular_function", "biological_process"}, "pathways": {"pathway"},
-            "cell locations": {"cellular_component"}, "tissues and anatomy": {"anatomy"}, "cell types": {"cell_type"},
-            "chemicals": {"chemical"}, "organisms": {"organism"}, "assays and methods": {"assay"},
-            "treatments and medical actions": {"medical_action"}, "genotypes and zygosity": {"genotype"},
-            "chromosomes and bands": {"chromosome"}, "other": {"other"},
+            "diseases": {"disease"},
+            "phenotypes": {"phenotype"},
+            "genes": {"gene"},
+            "functions and processes": {"molecular_function", "biological_process"},
+            "pathways": {"pathway"},
+            "cell locations": {"cellular_component"},
+            "tissues and anatomy": {"anatomy"},
+            "cell types": {"cell_type"},
+            "chemicals": {"chemical"},
+            "organisms": {"organism"},
+            "assays and methods": {"assay"},
+            "treatments and medical actions": {"medical_action"},
+            "genotypes and zygosity": {"genotype"},
+            "chromosomes and bands": {"chromosome"},
+            "other": {"other"},
         }
         out: dict[str, list[dict]] = {}
         for a in self.annotations:
@@ -199,15 +219,21 @@ class AnalysisResult(BaseModel):
                 continue
             cat = next((g for g, kinds in groups.items() if a.kind in kinds), "other")
             entry = {
-                "mention": a.mention, "id": a.curie, "label": a.label, "implied": a.implied,
-                "equivalents": a.xrefs, "codes": a.codes, "confidence": a.confidence,
+                "mention": a.mention,
+                "id": a.curie,
+                "label": a.label,
+                "implied": a.implied,
+                "equivalents": a.xrefs,
+                "codes": a.codes,
+                "confidence": a.confidence,
             }
             if a.related:
                 entry["related"] = a.related
             out.setdefault(cat, []).append(entry)
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [
-                {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")} for i in self.identifiers_in_text
+                {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")}
+                for i in self.identifiers_in_text
             ]
         return out
 
@@ -219,9 +245,11 @@ class SupportVerdict(BaseModel):
     curie: str = Field(description="The term being checked, copied exactly.")
     relation: Literal["exact", "broader", "narrower", "related", "unsupported"] = Field(
         description="How the term relates to what the text says: exact; broader or narrower than what the text "
-                    "means; related but a different concept; or unsupported (the text does not say this)."
+        "means; related but a different concept; or unsupported (the text does not say this)."
     )
-    evidence_span: str = Field(default="", description="The words in the text that support it, copied exactly; empty if none.")
+    evidence_span: str = Field(
+        default="", description="The words in the text that support it, copied exactly; empty if none."
+    )
     explanation: str = Field(description="One sentence: why.")
 
 
@@ -246,8 +274,13 @@ class ExpectedAnnotation(BaseModel):
 class ForbiddenAnnotation(BaseModel):
     """Something a good answer must NOT contain: a wrong ID, or a phrase that must stay ungrounded."""
 
-    curie: str | None = Field(default=None, description="An ID that would be wrong here (a look-alike, a sibling, the human term for a mouse text...).")
-    mention: str = Field(default="", description="A phrase that must not be grounded at all, e.g. a negated finding ('no seizures').")
+    curie: str | None = Field(
+        default=None,
+        description="An ID that would be wrong here (a look-alike, a sibling, the human term for a mouse text...).",
+    )
+    mention: str = Field(
+        default="", description="A phrase that must not be grounded at all, e.g. a negated finding ('no seizures')."
+    )
     reason: str = Field(default="", description="Why it is wrong. The model reads this.")
 
 
@@ -263,7 +296,8 @@ class Example(BaseModel):
     why: str = ""
     annotations: list[ExpectedAnnotation] = Field(default_factory=list)
     forbidden: list[ForbiddenAnnotation] = Field(
-        default_factory=list, description="What must not be in the answer. An example with no annotations means nothing should be grounded."
+        default_factory=list,
+        description="What must not be in the answer. An example with no annotations means nothing should be grounded.",
     )
     notes: str = ""
     tags: list[str] = Field(default_factory=list)

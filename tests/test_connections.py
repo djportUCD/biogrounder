@@ -42,12 +42,20 @@ def test_connections_are_merged_directed_only_for_chemicals_and_floored(knowledg
     assert all(e1 != e2 for e1, e2, _ in fake_services.relation_calls)  # never an entity with itself
     first, second = out["connections"]
     # Both directions of 'associate' merged into one, the larger count kept; listed gene first.
-    assert (first["subject_id"], first["relation"], first["object_id"], first["publications"]) == \
-        ("NCBIGene:3952", "associate", "MONDO:0011122", 5000)
+    assert (first["subject_id"], first["relation"], first["object_id"], first["publications"]) == (
+        "NCBIGene:3952",
+        "associate",
+        "MONDO:0011122",
+        5000,
+    )
     assert first["directed"] is False and first["object_ids"] == ["MONDO:0011122", "HP:0001513"]
     # A chemical acting on a disease keeps PubTator's direction.
-    assert (second["subject_id"], second["relation"], second["object_id"], second["directed"]) == \
-        ("CHEBI:6801", "treat", "MONDO:0011122", True)
+    assert (second["subject_id"], second["relation"], second["object_id"], second["directed"]) == (
+        "CHEBI:6801",
+        "treat",
+        "MONDO:0011122",
+        True,
+    )
     assert out["below_min_publications"] == 1  # 'obesity stimulate LEP' in 2 papers is left out
     # Example papers are for that relation type, not every paper on the pair.
     assert second["example_papers"][0]["journal"] == "relations:treat|@CHEMICAL_Metformin|@DISEASE_Obesity"
@@ -57,7 +65,8 @@ def test_connections_are_merged_directed_only_for_chemicals_and_floored(knowledg
 def test_terms_over_the_limit_are_reported_as_skipped_not_unmapped(knowledge_dir, fake_services):
     (knowledge_dir / "config.yaml").write_text(
         (knowledge_dir / "config.yaml").read_text(encoding="utf-8").replace("max_entities: 8", "max_entities: 1"),
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     out = connect(TERMS)
     assert [e["pubtator_id"] for e in out["entities"]] == ["@GENE_LEP"]  # genes go first
     assert "MONDO:0011122" in out["skipped_over_limit"] and not out["not_mapped"]

@@ -112,8 +112,9 @@ class Adapter:
         self.spec = spec
         self.key = key
         self.base = spec.url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, limits=client_limits(),
-                                         headers={"Accept": "application/json"})
+        self._client = httpx.AsyncClient(
+            timeout=timeout, follow_redirects=True, limits=client_limits(), headers={"Accept": "application/json"}
+        )
         self._cache = RequestCache()
         self._lock = asyncio.Lock()
         self._last = 0.0
@@ -122,14 +123,37 @@ class Adapter:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _request(self, method: str, url: str, *, params: dict | None = None, data: dict | None = None,
-                       headers: dict | None = None, text: bool = False, json_body: Any = None) -> Any:
-        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())), text,
-               json.dumps(json_body, sort_keys=True) if json_body is not None else None)
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict | None = None,
+        data: dict | None = None,
+        headers: dict | None = None,
+        text: bool = False,
+        json_body: Any = None,
+    ) -> Any:
+        key = (
+            method,
+            url,
+            tuple(sorted((params or {}).items())),
+            tuple(sorted((data or {}).items())),
+            text,
+            json.dumps(json_body, sort_keys=True) if json_body is not None else None,
+        )
         return await self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text, json_body))
 
-    async def _fetch(self, method: str, url: str, params: dict | None, data: dict | None, headers: dict | None,
-                     text: bool, json_body: Any = None) -> Any:
+    async def _fetch(
+        self,
+        method: str,
+        url: str,
+        params: dict | None,
+        data: dict | None,
+        headers: dict | None,
+        text: bool,
+        json_body: Any = None,
+    ) -> Any:
         result: Any = None
         for attempt in range(3):
             async with self._lock:  # space requests out to respect the service's rate limit
@@ -218,9 +242,14 @@ class MyDiseaseAdapter(Adapter):
                 x = str(x)
                 xrefs.append(x if ":" in x else f"{db.upper()}:{x}")
         return Candidate(
-            curie=m["mondo"], label=m.get("label") or "", ontology="mondo",
-            definition=str(m.get("definition") or "")[:600], synonyms=[str(s) for s in syn][:12],
-            xrefs=xrefs[:20], score=1.0 / (1 + rank), source="mydisease",
+            curie=m["mondo"],
+            label=m.get("label") or "",
+            ontology="mondo",
+            definition=str(m.get("definition") or "")[:600],
+            synonyms=[str(s) for s in syn][:12],
+            xrefs=xrefs[:20],
+            score=1.0 / (1 + rank),
+            source="mydisease",
         )
 
     async def search(self, query, kind, limit=5):
@@ -245,11 +274,18 @@ class MonarchAdapter(Adapter):
         for i, it in enumerate((data or {}).get("items", [])):
             if not it.get("id"):
                 continue
-            out.append(Candidate(
-                curie=it["id"], label=it.get("name") or "", ontology=curie_prefix(it["id"]).lower(),
-                definition=str(it.get("description") or "")[:600], synonyms=_as_list(it.get("synonym"))[:12],
-                xrefs=_as_list(it.get("xref"))[:20], score=1.0 / (1 + i), source="monarch",
-            ))
+            out.append(
+                Candidate(
+                    curie=it["id"],
+                    label=it.get("name") or "",
+                    ontology=curie_prefix(it["id"]).lower(),
+                    definition=str(it.get("description") or "")[:600],
+                    synonyms=_as_list(it.get("synonym"))[:12],
+                    xrefs=_as_list(it.get("xref"))[:20],
+                    score=1.0 / (1 + i),
+                    source="monarch",
+                )
+            )
         return out
 
     async def entity(self, curie: str) -> dict | None:
@@ -258,37 +294,52 @@ class MonarchAdapter(Adapter):
         data = await self._get(f"/entity/{curie}")
         if not isinstance(data, dict) or not data.get("id"):
             return None
-        ids = [*_as_list(data.get("xref")),
-               *(m.get("id") for m in _as_list(data.get("mappings")) if isinstance(m, dict))]
+        ids = [
+            *_as_list(data.get("xref")),
+            *(m.get("id") for m in _as_list(data.get("mappings")) if isinstance(m, dict)),
+        ]
 
         def linked(field: str, relation: str) -> list[dict]:
-            return [{"relation": relation, "id": x["id"], "label": x.get("name") or "", "source": "monarch"}
-                    for x in _as_list(data.get(field)) if isinstance(x, dict) and x.get("id")]
+            return [
+                {"relation": relation, "id": x["id"], "label": x.get("name") or "", "source": "monarch"}
+                for x in _as_list(data.get(field))
+                if isinstance(x, dict) and x.get("id")
+            ]
 
-        return {"id": data["id"], "label": data.get("name") or "",
-                "xrefs": [i for i in dict.fromkeys(ids) if i and i != data["id"]],
-                "related": linked("causes_disease", "causes") + linked("causal_gene", "caused by")}
+        return {
+            "id": data["id"],
+            "label": data.get("name") or "",
+            "xrefs": [i for i in dict.fromkeys(ids) if i and i != data["id"]],
+            "related": linked("causes_disease", "causes") + linked("causal_gene", "caused by"),
+        }
 
     # Semantic similarity over PHENIO (Monarch's merged ontology: HP, MP, uPheno, MONDO, GO, UBERON, CL, ...),
     # computed by semsimian on Monarch's servers. Works across species: an MP term against an HP term.
     SEMSIM_PREFIXES = frozenset({"HP", "MP", "ZP", "MONDO", "GO", "UBERON", "CL", "UPHENO"})
 
-    async def semsim_compare(self, subjects: list[str], objects: list[str],
-                             metric: str = "jaccard_similarity") -> dict[str, dict]:
+    async def semsim_compare(
+        self, subjects: list[str], objects: list[str], metric: str = "jaccard_similarity"
+    ) -> dict[str, dict]:
         """For each subject term, its best match among the objects: {subject: {match, score, subsumer, label}}."""
         if not subjects or not objects:
             return {}
         data = await self._get(f"/semsim/compare/{','.join(subjects)}/{','.join(objects)}", {"metric": metric})
         out = {}
         for sid, m in ((data or {}).get("subject_best_matches") or {}).items():
-            out[sid] = {"match": m.get("match_target"), "label": m.get("match_target_label"),
-                        "score": round(float(m.get("score") or 0), 3),
-                        "subsumer": m.get("match_subsumer"), "subsumer_label": m.get("match_subsumer_label")}
+            out[sid] = {
+                "match": m.get("match_target"),
+                "label": m.get("match_target_label"),
+                "score": round(float(m.get("score") or 0), 3),
+                "subsumer": m.get("match_subsumer"),
+                "subsumer_label": m.get("match_subsumer_label"),
+            }
         return out
 
-    PHENOTYPE_CATEGORY: ClassVar[dict[str, str]] = {"MONDO": "biolink:DiseaseToPhenotypicFeatureAssociation",
-                          "HGNC": "biolink:GeneToPhenotypicFeatureAssociation",
-                          "MGI": "biolink:GeneToPhenotypicFeatureAssociation"}
+    PHENOTYPE_CATEGORY: ClassVar[dict[str, str]] = {
+        "MONDO": "biolink:DiseaseToPhenotypicFeatureAssociation",
+        "HGNC": "biolink:GeneToPhenotypicFeatureAssociation",
+        "MGI": "biolink:GeneToPhenotypicFeatureAssociation",
+    }
 
     async def phenotypes_of(self, curie: str, limit: int = 500) -> list[dict]:
         """The curated phenotypes of a disease (MONDO) or gene (HGNC, MGI): [{id, label}]."""
@@ -307,10 +358,18 @@ class MonarchAdapter(Adapter):
         group: Human Diseases, Human Genes, Mouse Genes, Rat Genes, Zebrafish Genes, C. Elegans Genes."""
         if not termset:
             return []
-        data = await self._request("POST", f"{self.base}/semsim/search",
-                                   json_body={"termset": termset, "group": group, "limit": limit})
-        return [{"id": (x.get("subject") or {}).get("id"), "label": (x.get("subject") or {}).get("name") or "",
-                 "score": round(float(x.get("score") or 0), 2)} for x in (data or []) if (x.get("subject") or {}).get("id")]
+        data = await self._request(
+            "POST", f"{self.base}/semsim/search", json_body={"termset": termset, "group": group, "limit": limit}
+        )
+        return [
+            {
+                "id": (x.get("subject") or {}).get("id"),
+                "label": (x.get("subject") or {}).get("name") or "",
+                "score": round(float(x.get("score") or 0), 2),
+            }
+            for x in (data or [])
+            if (x.get("subject") or {}).get("id")
+        ]
 
 
 class MyChemAdapter(Adapter):
@@ -326,21 +385,35 @@ class MyChemAdapter(Adapter):
                 continue
             # One compound can carry several ChEBI forms (neutral, zwitterion, ion): prefer the
             # one named like the query, then a neutral-looking name.
-            best = max(chebis, key=lambda c: (
-                normalize(c.get("name", "")) == qn,
-                jaccard(c.get("name", ""), query),
-                not re.search(r"zwitterion|anion|cation|\(\d?[+-]\)", c.get("name", "")),
-            ))
+            best = max(
+                chebis,
+                key=lambda c: (
+                    normalize(c.get("name", "")) == qn,
+                    jaccard(c.get("name", ""), query),
+                    not re.search(r"zwitterion|anion|cation|\(\d?[+-]\)", c.get("name", "")),
+                ),
+            )
             if best["id"] in seen:
                 continue
             seen.add(best["id"])
-            xrefs = [f"PUBCHEM.COMPOUND:{p['cid']}" for p in _as_list(h.get("pubchem")) if isinstance(p, dict) and p.get("cid")]
+            xrefs = [
+                f"PUBCHEM.COMPOUND:{p['cid']}"
+                for p in _as_list(h.get("pubchem"))
+                if isinstance(p, dict) and p.get("cid")
+            ]
             xrefs += [f"DRUGBANK:{d['id']}" for d in _as_list(h.get("drugbank")) if isinstance(d, dict) and d.get("id")]
             others = [c.get("name", "") for c in chebis if c is not best and c.get("name")]
-            out.append(Candidate(
-                curie=best["id"], label=best.get("name", ""), ontology="chebi", synonyms=others[:6],
-                xrefs=xrefs[:10], score=1.0 / (1 + i), source="mychem",
-            ))
+            out.append(
+                Candidate(
+                    curie=best["id"],
+                    label=best.get("name", ""),
+                    ontology="chebi",
+                    synonyms=others[:6],
+                    xrefs=xrefs[:10],
+                    score=1.0 / (1 + i),
+                    source="mychem",
+                )
+            )
         return out
 
     async def search(self, query, kind, limit=5):
@@ -392,10 +465,16 @@ class ReactomeAdapter(Adapter):
                 st = e.get("stId") or e.get("id")
                 if not st:
                     continue
-                out.append(Candidate(
-                    curie=f"Reactome:{st}", label=self._plain(e.get("name")), ontology="reactome",
-                    definition=self._plain(e.get("summation"))[:600], score=1.0 / (1 + len(out)), source="reactome",
-                ))
+                out.append(
+                    Candidate(
+                        curie=f"Reactome:{st}",
+                        label=self._plain(e.get("name")),
+                        ontology="reactome",
+                        definition=self._plain(e.get("summation"))[:600],
+                        score=1.0 / (1 + len(out)),
+                        source="reactome",
+                    )
+                )
         return out
 
     async def get(self, curie):
@@ -406,9 +485,13 @@ class ReactomeAdapter(Adapter):
         summ = _as_list(data.get("summation"))
         text = summ[0].get("text", "") if summ and isinstance(summ[0], dict) else ""
         return TermDetail(
-            curie=f"Reactome:{data['stId']}", label=data.get("displayName") or "", ontology="reactome",
-            definition=self._plain(text)[:800], synonyms=[n for n in _as_list(data.get("name")) if n != data.get("displayName")],
-            source="reactome", obsolete=False,
+            curie=f"Reactome:{data['stId']}",
+            label=data.get("displayName") or "",
+            ontology="reactome",
+            definition=self._plain(text)[:800],
+            synonyms=[n for n in _as_list(data.get("name")) if n != data.get("displayName")],
+            source="reactome",
+            obsolete=False,
         )
 
 
@@ -422,8 +505,9 @@ class NCBITaxonomyAdapter(Adapter):
             return []
         import xml.etree.ElementTree as ET
 
-        xml = await self._request("GET", f"{self.base}/efetch.fcgi",
-                                  params={"db": "taxonomy", "id": ",".join(ids), **self._auth()}, text=True)
+        xml = await self._request(
+            "GET", f"{self.base}/efetch.fcgi", params={"db": "taxonomy", "id": ",".join(ids), **self._auth()}, text=True
+        )
         try:
             root = ET.fromstring(xml or "<TaxaSet/>")
         except ET.ParseError as exc:
@@ -434,18 +518,32 @@ class NCBITaxonomyAdapter(Adapter):
             if not tid:
                 continue
             names = t.find("OtherNames")
-            syn = [] if names is None else [
-                e.text for e in names if e.tag in ("GenbankCommonName", "CommonName", "Synonym", "EquivalentName") and e.text
-            ]
-            out.append(Candidate(
-                curie=f"NCBITaxon:{tid}", label=t.findtext("ScientificName") or "", ontology="ncbitaxon",
-                definition=", ".join(x for x in [t.findtext("Rank"), t.findtext("Division")] if x),
-                synonyms=list(dict.fromkeys(syn))[:12], score=1.0 / (1 + i), source="ncbi_taxonomy",
-            ))
+            syn = (
+                []
+                if names is None
+                else [
+                    e.text
+                    for e in names
+                    if e.tag in ("GenbankCommonName", "CommonName", "Synonym", "EquivalentName") and e.text
+                ]
+            )
+            out.append(
+                Candidate(
+                    curie=f"NCBITaxon:{tid}",
+                    label=t.findtext("ScientificName") or "",
+                    ontology="ncbitaxon",
+                    definition=", ".join(x for x in [t.findtext("Rank"), t.findtext("Division")] if x),
+                    synonyms=list(dict.fromkeys(syn))[:12],
+                    score=1.0 / (1 + i),
+                    source="ncbi_taxonomy",
+                )
+            )
         return out
 
     async def search(self, query, kind, limit=5):
-        data = await self._get("/esearch.fcgi", {"db": "taxonomy", "term": query, "retmode": "json", "retmax": limit, **self._auth()})
+        data = await self._get(
+            "/esearch.fcgi", {"db": "taxonomy", "term": query, "retmode": "json", "retmax": limit, **self._auth()}
+        )
         ids = ((data or {}).get("esearchresult") or {}).get("idlist", [])
         return await self._records(ids[:limit])
 
@@ -454,8 +552,9 @@ class PubTatorAdapter(Adapter):
     """Literature normalisation. Gene hits are NCBI Gene IDs; disease and chemical hits are MeSH,
     which are bridged to MONDO / ChEBI so the result is always an ID the pipeline can verify."""
 
-    def __init__(self, spec, timeout, genes: GeneClient, store: KnowledgeStore,
-                 bridge: Callable[[str], Adapter | None]):
+    def __init__(
+        self, spec, timeout, genes: GeneClient, store: KnowledgeStore, bridge: Callable[[str], Adapter | None]
+    ):
         super().__init__(spec, timeout)
         self.genes, self.store, self.bridge = genes, store, bridge
 
@@ -502,12 +601,18 @@ class MyVariantAdapter(Adapter):
             snp = h.get("dbsnp") or {}
             rsid = snp.get("rsid")
             curie = f"dbSNP:{rsid}" if rsid else f"HGVS:{h.get('_id')}"
-            genes = list(dict.fromkeys(g.get("symbol") for g in _as_list(snp.get("gene")) if isinstance(g, dict) and g.get("symbol")))
+            genes = list(
+                dict.fromkeys(
+                    g.get("symbol") for g in _as_list(snp.get("gene")) if isinstance(g, dict) and g.get("symbol")
+                )
+            )
             conditions, significance = [], []
             for rcv in _as_list((h.get("clinvar") or {}).get("rcv")):
                 if not isinstance(rcv, dict):
                     continue
-                conditions += [c.get("name") for c in _as_list(rcv.get("conditions")) if isinstance(c, dict) and c.get("name")]
+                conditions += [
+                    c.get("name") for c in _as_list(rcv.get("conditions")) if isinstance(c, dict) and c.get("name")
+                ]
                 if rcv.get("clinical_significance"):
                     significance.append(rcv["clinical_significance"])
             if curie in seen:
@@ -520,11 +625,17 @@ class MyVariantAdapter(Adapter):
                 desc.append("ClinVar: " + "; ".join(dict.fromkeys(conditions[:5])))
             if significance:
                 desc.append("(" + ", ".join(dict.fromkeys(significance[:3])) + ")")
-            out.append(Candidate(
-                curie=curie, label=f"{rsid or h.get('_id')}" + (f" ({', '.join(genes)})" if genes else ""),
-                ontology="dbsnp" if rsid else "hgvs", definition=" ".join(desc)[:600], synonyms=genes,
-                score=1.0 / (1 + i), source="myvariant",
-            ))
+            out.append(
+                Candidate(
+                    curie=curie,
+                    label=f"{rsid or h.get('_id')}" + (f" ({', '.join(genes)})" if genes else ""),
+                    ontology="dbsnp" if rsid else "hgvs",
+                    definition=" ".join(desc)[:600],
+                    synonyms=genes,
+                    score=1.0 / (1 + i),
+                    source="myvariant",
+                )
+            )
         return out
 
 
@@ -540,15 +651,27 @@ class PubTatorLiterature:
     - Direction is canonical by entity type, not meaning: gene-disease rows always run disease -> gene.
     """
 
-    CONCEPTS: ClassVar[dict[str, str]] = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL", "phenotype": "DISEASE"}
-    PREFIX_KIND: ClassVar[dict[str, str]] = {"@GENE_": "gene", "@DISEASE_": "disease", "@CHEMICAL_": "chemical", "@VARIANT_": "variant"}
+    CONCEPTS: ClassVar[dict[str, str]] = {
+        "gene": "GENE",
+        "disease": "DISEASE",
+        "chemical": "CHEMICAL",
+        "phenotype": "DISEASE",
+    }
+    PREFIX_KIND: ClassVar[dict[str, str]] = {
+        "@GENE_": "gene",
+        "@DISEASE_": "disease",
+        "@CHEMICAL_": "chemical",
+        "@VARIANT_": "variant",
+    }
 
     def __init__(self, adapter: Adapter, bridge: Callable[[str], Adapter | None] | None = None):
         self.a = adapter
         self.bridge = bridge or (lambda _source_id: None)
 
     async def _autocomplete(self, query: str, concept: str, limit: int) -> list[dict]:
-        return list(await self.a._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": limit}) or [])
+        return list(
+            await self.a._get("/entity/autocomplete/", {"query": query, "concept": concept, "limit": limit}) or []
+        )
 
     async def _mesh_codes(self, term: dict) -> set[str]:
         mesh = set((term.get("codes") or {}).get("MeSH") or [])
@@ -589,7 +712,9 @@ class PubTatorLiterature:
                     return {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "MeSH"}
             if by_name is None:  # no shared ID to check: only the same name (or synonym) as asked
                 exact = next((h for h in hits if f"<m>{query.lower()}</m>" in str(h.get("match", "")).lower()), None)
-                close = next((h for h in hits if jaccard(h.get("name", ""), query) >= 0.75), None)  # same words, reordered
+                close = next(
+                    (h for h in hits if jaccard(h.get("name", ""), query) >= 0.75), None
+                )  # same words, reordered
                 if exact or close:
                     h = exact or close
                     by_name = {"pubtator_id": h["_id"], "name": h.get("name", ""), "matched_by": "name"}
@@ -618,8 +743,15 @@ class PubTatorLiterature:
         data = await self.a._get("/search/", {"text": f"relations:{rel_type}|{e1}|{e2}"}) or {}
         return {
             "count": data.get("count"),
-            "top": [{"pmid": r.get("pmid"), "title": r.get("title"), "journal": r.get("journal"),
-                     "year": str(r.get("date") or "")[:4]} for r in (data.get("results") or [])[:n]],
+            "top": [
+                {
+                    "pmid": r.get("pmid"),
+                    "title": r.get("title"),
+                    "journal": r.get("journal"),
+                    "year": str(r.get("date") or "")[:4],
+                }
+                for r in (data.get("results") or [])[:n]
+            ],
         }
 
 
@@ -631,8 +763,16 @@ class PubTatorTextAdapter(Adapter):
 
     can_annotate = True
     slow = True
-    TYPES: ClassVar[dict[str, str]] = {"Gene": "NCBIGene", "Species": "NCBITaxon", "Disease": "MESH", "Chemical": "MESH",
-             "SNP": "dbSNP", "DNAMutation": "HGVS", "ProteinMutation": "HGVS", "CellLine": "Cellosaurus"}
+    TYPES: ClassVar[dict[str, str]] = {
+        "Gene": "NCBIGene",
+        "Species": "NCBITaxon",
+        "Disease": "MESH",
+        "Chemical": "MESH",
+        "SNP": "dbSNP",
+        "DNAMutation": "HGVS",
+        "ProteinMutation": "HGVS",
+        "CellLine": "Cellosaurus",
+    }
 
     def __init__(self, spec, timeout, genes: GeneClient, bridge: Callable[[str], Adapter | None]):
         super().__init__(spec, timeout)
@@ -694,8 +834,14 @@ class PubTatorTextAdapter(Adapter):
                 c = await md.mondo_for_xref("mesh", one)
                 if c:
                     note, curie, label = f"MeSH {one}", c.curie, c.label
-            return Hint(text=span, curie=curie, label=label or note, source=self.spec.id,
-                        start=int(start) if start.isdigit() else None, end=int(end) if end.isdigit() else None)
+            return Hint(
+                text=span,
+                curie=curie,
+                label=label or note,
+                source=self.spec.id,
+                start=int(start) if start.isdigit() else None,
+                end=int(end) if end.isdigit() else None,
+            )
 
         return list(await asyncio.gather(*(hint(*r) for r in rows)))
 
@@ -719,11 +865,17 @@ class BioPortalAdapter(Adapter):
             curie = iri_to_curie(c.get("@id", ""))
             if not curie:
                 continue
-            out.append(Candidate(
-                curie=curie, label=c.get("prefLabel") or "", ontology=curie_prefix(curie).lower(),
-                definition=" ".join(_as_list(c.get("definition")))[:600], synonyms=_as_list(c.get("synonym"))[:12],
-                score=1.0 / (1 + i), source="bioportal",
-            ))
+            out.append(
+                Candidate(
+                    curie=curie,
+                    label=c.get("prefLabel") or "",
+                    ontology=curie_prefix(curie).lower(),
+                    definition=" ".join(_as_list(c.get("definition")))[:600],
+                    synonyms=_as_list(c.get("synonym"))[:12],
+                    score=1.0 / (1 + i),
+                    source="bioportal",
+                )
+            )
         return out
 
     async def annotate(self, text):
@@ -738,11 +890,16 @@ class BioPortalAdapter(Adapter):
             if not curie:
                 continue
             for span in a.get("annotations") or [{}]:
-                hints.append(Hint(
-                    text=span.get("text", "").strip() or cls.get("prefLabel", ""), curie=curie,
-                    label=cls.get("prefLabel") or "", source="bioportal",
-                    start=span.get("from"), end=span.get("to"),
-                ))
+                hints.append(
+                    Hint(
+                        text=span.get("text", "").strip() or cls.get("prefLabel", ""),
+                        curie=curie,
+                        label=cls.get("prefLabel") or "",
+                        source="bioportal",
+                        start=span.get("from"),
+                        end=span.get("to"),
+                    )
+                )
         return hints
 
 
@@ -764,10 +921,13 @@ class RestJsonAdapter(Adapter):
         prefix = p.get("id_prefix") or self.spec.id
         curie = str(ident) if ":" in str(ident) else f"{prefix}:{ident}"
         return Candidate(
-            curie=curie, label=str(_dig(item, p.get("label")) or ""), ontology=prefix.lower(),
+            curie=curie,
+            label=str(_dig(item, p.get("label")) or ""),
+            ontology=prefix.lower(),
             definition=str(_dig(item, p.get("definition")) or "")[:600],
             synonyms=[str(s) for s in _as_list(_dig(item, p.get("synonyms")))][:12],
-            score=1.0 / (1 + rank), source=self.spec.id,
+            score=1.0 / (1 + rank),
+            source=self.spec.id,
         )
 
     async def search(self, query, kind, limit=5):
@@ -776,7 +936,9 @@ class RestJsonAdapter(Adapter):
             return []
         data = await self._get(p["search_path"], self._fill(p.get("search_params") or {}, query=query, limit=limit))
         items = _dig(data, p.get("results")) if p.get("results") else data
-        return [c for i, it in enumerate(_as_list(items)[:limit]) if isinstance(it, dict) and (c := self._candidate(it, i))]
+        return [
+            c for i, it in enumerate(_as_list(items)[:limit]) if isinstance(it, dict) and (c := self._candidate(it, i))
+        ]
 
     async def get(self, curie):
         p = self.spec.params
@@ -797,20 +959,35 @@ class QuickGOAdapter(Adapter):
 
     async def annotations(self, uniprot: str, go_id: str, limit: int = 25) -> dict:
         acc = uniprot.split(":", 1)[-1]
-        data = await self._get("/annotation/search", {
-            "geneProductId": f"UniProtKB:{acc}", "goId": go_id, "goUsage": "descendants",
-            "goUsageRelationships": "is_a,part_of,occurs_in", "limit": limit,
-        })
+        data = await self._get(
+            "/annotation/search",
+            {
+                "geneProductId": f"UniProtKB:{acc}",
+                "goId": go_id,
+                "goUsage": "descendants",
+                "goUsageRelationships": "is_a,part_of,occurs_in",
+                "limit": limit,
+            },
+        )
         rows = (data or {}).get("results") or []
         positive = [r for r in rows if not str(r.get("qualifier") or "").startswith("NOT")]
         negative = [r for r in rows if str(r.get("qualifier") or "").startswith("NOT")]
 
         def brief(r: dict) -> dict:
-            return {"go_id": r.get("goId"), "qualifier": r.get("qualifier"), "evidence": r.get("goEvidence"),
-                    "eco": r.get("evidenceCode"), "reference": r.get("reference"), "assigned_by": r.get("assignedBy")}
+            return {
+                "go_id": r.get("goId"),
+                "qualifier": r.get("qualifier"),
+                "evidence": r.get("goEvidence"),
+                "eco": r.get("evidenceCode"),
+                "reference": r.get("reference"),
+                "assigned_by": r.get("assignedBy"),
+            }
 
-        return {"hits": int((data or {}).get("numberOfHits") or 0), "positive": [brief(r) for r in positive[:8]],
-                "negated": [brief(r) for r in negative[:8]]}
+        return {
+            "hits": int((data or {}).get("numberOfHits") or 0),
+            "positive": [brief(r) for r in positive[:8]],
+            "negated": [brief(r) for r in negative[:8]],
+        }
 
 
 class CuratedTableAdapter(Adapter):
@@ -850,10 +1027,17 @@ class MaxoAnnotationsAdapter(CuratedTableAdapter):
     async def for_disease(self, mondo: str) -> list[dict]:
         out = []
         for r in await self.rows_for(mondo):
-            out.append({"relation": r.get("relation") or "related to", "id": r.get("maxo_id"),
-                        "label": r.get("maxo_name") or "", "source": "maxo-annotations",
-                        "for_phenotype": r.get("hpo_id") or None, "evidence": r.get("evidence") or None,
-                        "reference": r.get("source_id") or None})
+            out.append(
+                {
+                    "relation": r.get("relation") or "related to",
+                    "id": r.get("maxo_id"),
+                    "label": r.get("maxo_name") or "",
+                    "source": "maxo-annotations",
+                    "for_phenotype": r.get("hpo_id") or None,
+                    "evidence": r.get("evidence") or None,
+                    "reference": r.get("source_id") or None,
+                }
+            )
         return [x for x in out if x["id"]]
 
 
@@ -868,10 +1052,14 @@ class DisMechAdapter(CuratedTableAdapter):
         if not rows:
             return None
         r = rows[0]
-        return {"relation": "mechanism described in", "id": r.get("dismech_url"),
-                "label": f"DisMech: {r.get('mondo_label') or mondo}", "source": "dismech",
-                "summary": (r.get("dismech_definition") or "")[:600],
-                "references": [p for p in (r.get("dismech_pmids") or "").split("|") if p][:8]}
+        return {
+            "relation": "mechanism described in",
+            "id": r.get("dismech_url"),
+            "label": f"DisMech: {r.get('mondo_label') or mondo}",
+            "source": "dismech",
+            "summary": (r.get("dismech_definition") or "")[:600],
+            "references": [p for p in (r.get("dismech_pmids") or "").split("|") if p][:8],
+        }
 
 
 ADAPTERS = {
@@ -981,8 +1169,11 @@ class SourceRegistry:
 
     def helpers_for(self, kind: str) -> list[SourceSpec]:
         """Active outside helpers (not the core OLS/MyGene search) that cover this kind."""
-        return [s for s in self.specs() if s.id not in CORE and s.adapter not in CORE and s.covers(kind)
-                and self.state(s)["active"]]
+        return [
+            s
+            for s in self.specs()
+            if s.id not in CORE and s.adapter not in CORE and s.covers(kind) and self.state(s)["active"]
+        ]
 
     def owner_of(self, curie: str) -> SourceSpec | None:
         return next((s for s in self.specs() if s.owns(curie) and self.state(s)["active"]), None)
@@ -994,13 +1185,21 @@ class SourceRegistry:
             return {"error": f"no source '{source_id}'", "sources": [s.id for s in self.specs()]}
         st = self.state(spec)
         if not st["active"]:
-            return {"error": f"{source_id} is not active: {st['reason']}", **({"how_to_enable": st["how_to_enable"]} if "how_to_enable" in st else {})}
+            return {
+                "error": f"{source_id} is not active: {st['reason']}",
+                **({"how_to_enable": st["how_to_enable"]} if "how_to_enable" in st else {}),
+            }
         try:
             cands = await self.adapter(source_id).search(query, kind, limit=max(1, min(limit, 20)))
         except SourceError as exc:
             return {"error": str(exc)}
-        return {"source": source_id, "query": query, "kind": kind, "candidates": [c.model_dump(exclude={"prior", "prior_note"}) for c in cands],
-                "note": "Outside answers are suggestions: IDs are verified again when an analysis is recorded."}
+        return {
+            "source": source_id,
+            "query": query,
+            "kind": kind,
+            "candidates": [c.model_dump(exclude={"prior", "prior_note"}) for c in cands],
+            "note": "Outside answers are suggestions: IDs are verified again when an analysis is recorded.",
+        }
 
     async def resolve(self, curie: str) -> TermDetail | None:
         """Look one ID up in the service that is the authority for it (OLS unless a source owns the prefix)."""
@@ -1028,8 +1227,9 @@ class SourceRegistry:
         """Run the active text annotators over the text, in parallel, and wait for them."""
         hints: list[Hint] = []
         notes: list[str] = []
-        annotators = [(sid, a) for sid, a in self._annotators()
-                      if not (fast_only and a.slow) and not (slow_only and not a.slow)]
+        annotators = [
+            (sid, a) for sid, a in self._annotators() if not (fast_only and a.slow) and not (slow_only and not a.slow)
+        ]
         used = [sid for sid, _ in annotators]
         results = await asyncio.gather(*(a.annotate(text) for _, a in annotators), return_exceptions=True)
         for (sid, _), res in zip(annotators, results, strict=False):
@@ -1044,9 +1244,11 @@ class SourceRegistry:
         if not used and not (fast_only or slow_only):
             out["note"] = "No text annotator is active." + (
                 f" {', '.join(inactive)} needs an API key: ask a person to run "
-                f"`description-to-ontology-plus-mcp keys set {inactive[0]}` in a terminal." if inactive else "")
+                f"`description-to-ontology-plus-mcp keys set {inactive[0]}` in a terminal."
+                if inactive
+                else ""
+            )
         return out
-
 
     # ------------------------------------------------------------ background scans (slow annotators)
     def start_scan(self, text: str) -> str:
@@ -1070,8 +1272,12 @@ class SourceRegistry:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(task), timeout=wait_seconds)
         if not task.done():
-            return {"scan_id": scan_id, "status": "running", "elapsed_seconds": round(time.monotonic() - t0),
-                    "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-2 minutes)"}
+            return {
+                "scan_id": scan_id,
+                "status": "running",
+                "elapsed_seconds": round(time.monotonic() - t0),
+                "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-2 minutes)",
+            }
         try:
             return {"scan_id": scan_id, "status": "done", **task.result()}
         except Exception as exc:
@@ -1092,5 +1298,5 @@ def key_help(spec: SourceSpec) -> dict:
         "store_it": f"description-to-ontology-plus-mcp keys set {spec.id}",
         "or_set_env": k.env,
         "important": "Run the command in a terminal; it asks for the key with hidden input and keeps it in the "
-                     "system credential store. Do not paste API keys into the chat.",
+        "system credential store. Do not paste API keys into the chat.",
     }

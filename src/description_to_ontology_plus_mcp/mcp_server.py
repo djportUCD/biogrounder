@@ -175,8 +175,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             return {"error": "give run_id or curies"}
 
         @mcp.tool()
-        async def find_literature_neighbours(curie: str, target_kind: str = "gene", relation: str | None = None,
-                                             limit: int = 10) -> dict:
+        async def find_literature_neighbours(
+            curie: str, target_kind: str = "gene", relation: str | None = None, limit: int = 10
+        ) -> dict:
             """One hop out from one term: the genes, diseases or chemicals (target_kind) PubMed connects it
             to, strongest first, mapped back to NCBIGene / MONDO / ChEBI. Works both ways: what a chemical
             treats (curie=the chemical, target_kind=disease, relation=treat) and what treats a disease
@@ -290,7 +291,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
 
         # ------------------------------------------------------------ checking answers, both ways
         @mcp.tool()
-        async def check_support(run_id: str | None = None, text: str | None = None, curies: list[str] | None = None) -> dict:
+        async def check_support(
+            run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
+        ) -> dict:
             """The backward check: read each chosen ID back from its ontology (label, definition, synonyms,
             parents) and judge whether the text really says that: exact, broader, narrower, related or
             unsupported, with the supporting words quoted (and checked word for word). Give a run_id, or a text
@@ -336,7 +339,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         @mcp.tool()
         def list_tests() -> dict:
             """How the project tests itself: every test file, what it checks, and its tests. Read one with read_test."""
-            return checks.list_tests(engine().store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY))
+            return checks.list_tests(
+                engine().store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
+            )
 
         @mcp.tool()
         def read_test(name: str) -> dict:

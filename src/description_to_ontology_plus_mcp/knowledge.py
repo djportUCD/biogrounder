@@ -308,8 +308,19 @@ class KnowledgeStore:
         A person's verdict (confirmed / rejected) always overrides; automatic learning only adds
         new 'learned' entries or reinforces existing ones, and never touches a rejected entry.
         """
-        return self.upsert_entries([{"phrase": phrase, "curie": curie, "status": status, "source": source, "kind": kind,
-                                         "label": label, "note": note}])[0]
+        return self.upsert_entries(
+            [
+                {
+                    "phrase": phrase,
+                    "curie": curie,
+                    "status": status,
+                    "source": source,
+                    "kind": kind,
+                    "label": label,
+                    "note": note,
+                }
+            ]
+        )[0]
 
     def upsert_entries(self, rows: list[dict]) -> list[tuple[DictionaryEntry, bool]]:
         """upsert_entry for several entries, with one write of the file."""
@@ -325,8 +336,16 @@ class KnowledgeStore:
             return out
 
     @staticmethod
-    def _upsert(items: list[DictionaryEntry], phrase: str, curie: str, status: str, source: str = "curator",
-                kind: str | None = None, label: str = "", note: str = "") -> tuple[DictionaryEntry, bool]:
+    def _upsert(
+        items: list[DictionaryEntry],
+        phrase: str,
+        curie: str,
+        status: str,
+        source: str = "curator",
+        kind: str | None = None,
+        label: str = "",
+        note: str = "",
+    ) -> tuple[DictionaryEntry, bool]:
         key = normalize(phrase)
         for e in items:
             if normalize(e.phrase) != key or e.curie != curie:
@@ -347,8 +366,14 @@ class KnowledgeStore:
             e.updated = now()
             return e, True
         e = DictionaryEntry(
-            phrase=phrase.strip(), curie=curie, status=status, source=source,
-            kind=kind, label=label, note=note, updated=now(),
+            phrase=phrase.strip(),
+            curie=curie,
+            status=status,
+            source=source,
+            kind=kind,
+            label=label,
+            note=note,
+            updated=now(),
         )
         items.append(e)
         return e, True

@@ -26,8 +26,9 @@ TEXT = "Boys with Duchenne muscular dystrophy have proximal weakness; no cardiom
 
 
 def ann(curie, mention="", xrefs=(), support=None, label=None):
-    return Annotation(mention=mention or curie, kind="other", curie=curie, xrefs=list(xrefs), text_support=support,
-                      label=label)
+    return Annotation(
+        mention=mention or curie, kind="other", curie=curie, xrefs=list(xrefs), text_support=support, label=label
+    )
 
 
 # ------------------------------------------------------------------ word-for-word support
@@ -43,7 +44,9 @@ def test_text_support_is_word_for_word():
 
 # ------------------------------------------------------------------ scoring: present, absent, near
 EXAMPLE = Example(
-    id="dmd-boys", title="DMD", text=TEXT,
+    id="dmd-boys",
+    title="DMD",
+    text=TEXT,
     annotations=[
         ExpectedAnnotation(mention="Duchenne muscular dystrophy", curie="MONDO:0010679", kind="disease"),
         ExpectedAnnotation(mention="proximal weakness", curie="HP:0003701", kind="phenotype"),
@@ -58,11 +61,11 @@ EXAMPLE = Example(
 
 def test_score_counts_equivalents_acceptable_and_forbidden():
     answer = [
-        ann("DOID:11723", xrefs=["MONDO:0010679"]),     # the DO equivalent counts as finding the MONDO term
-        ann("NCBITaxon:9605"),                          # an accepted alternative
-        ann("MONDO:1010199"),                           # forbidden look-alike
-        ann("HP:0001638", mention="cardiomyopathy"),    # a negated finding that must stay ungrounded
-        ann("HP:0001324", support="none"),              # a near miss for HP:0003701, unsupported by the text
+        ann("DOID:11723", xrefs=["MONDO:0010679"]),  # the DO equivalent counts as finding the MONDO term
+        ann("NCBITaxon:9605"),  # an accepted alternative
+        ann("MONDO:1010199"),  # forbidden look-alike
+        ann("HP:0001638", mention="cardiomyopathy"),  # a negated finding that must stay ungrounded
+        ann("HP:0001324", support="none"),  # a near miss for HP:0003701, unsupported by the text
     ]
     ancestors = {"HP:0003701": {"HP:0001324", "HP:0003011"}, "HP:0001324": {"HP:0003011"}}
     parents = {"HP:0003701": {"HP:0001324"}, "HP:0001324": {"HP:0003011"}}
@@ -70,7 +73,9 @@ def test_score_counts_equivalents_acceptable_and_forbidden():
     assert {f["expected"] for f in row["found"]} == {"MONDO:0010679", "NCBITaxon:9606"}
     assert [m["curie"] for m in row["missed"]] == ["HP:0003701"]
     assert {f.get("curie") or f.get("mention") for f in row["forbidden_found"]} == {"MONDO:1010199", "cardiomyopathy"}
-    assert row["near_misses"] == [{"expected": "HP:0003701", "label": "", "chosen": "HP:0001324", "chosen_is": "broader"}]
+    assert row["near_misses"] == [
+        {"expected": "HP:0003701", "label": "", "chosen": "HP:0001324", "chosen_is": "broader"}
+    ]
     assert row["unsupported_by_text"] == ["HP:0001324"] and not row["passed"]
     total = summarize([row, {"example": "broken", "error": "model unavailable"}])
     assert total["errors"] == 1 and total["recall"] == round(2 / 3, 3)
@@ -90,12 +95,27 @@ def test_obsolete_ids_are_replaced_and_unsupported_terms_flagged(knowledge_dir, 
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "Dystrophin sits at the sarcolemma.", "", "", "", "", [],
+            "Dystrophin sits at the sarcolemma.",
+            "",
+            "",
+            "",
+            "",
+            [],
             [
-                {"mention": "sarcolemma", "kind": "cellular_component", "curie": "GO:0005636", "confidence": 0.9,
-                 "evidence": "the sarcolemma"},
-                {"mention": "weakness", "kind": "phenotype", "curie": "HP:0001324", "confidence": 0.9,
-                 "evidence": "the arms are weak"},
+                {
+                    "mention": "sarcolemma",
+                    "kind": "cellular_component",
+                    "curie": "GO:0005636",
+                    "confidence": 0.9,
+                    "evidence": "the sarcolemma",
+                },
+                {
+                    "mention": "weakness",
+                    "kind": "phenotype",
+                    "curie": "HP:0001324",
+                    "confidence": 0.9,
+                    "evidence": "the arms are weak",
+                },
             ],
         )
         await engine.aclose()
@@ -126,19 +146,42 @@ def test_score_answer_uses_the_hierarchy_for_near_misses(knowledge_dir, fake_ser
 
 def test_check_support_backward_with_a_model(knowledge_dir, fake_services, monkeypatch):
     """The backward check: terms are read back from the ontology and judged; a quote not in the text is overruled."""
-    verdicts = {"verdicts": [
-        {"curie": "MONDO:0010679", "relation": "exact", "evidence_span": "Duchenne muscular dystrophy", "explanation": "named"},
-        {"curie": "HP:0001324", "relation": "exact", "evidence_span": "severe weakness of the arms", "explanation": "?"},
-    ]}
+    verdicts = {
+        "verdicts": [
+            {
+                "curie": "MONDO:0010679",
+                "relation": "exact",
+                "evidence_span": "Duchenne muscular dystrophy",
+                "explanation": "named",
+            },
+            {
+                "curie": "HP:0001324",
+                "relation": "exact",
+                "evidence_span": "severe weakness of the arms",
+                "explanation": "?",
+            },
+        ]
+    }
     bodies = []
 
     def chat(request):
         bodies.append(json.loads(request.content))
-        return Response(200, json={"choices": [{"index": 0, "finish_reason": "stop",
-                                                "message": {"role": "assistant", "content": json.dumps(verdicts)}}]})
+        return Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": json.dumps(verdicts)},
+                    }
+                ]
+            },
+        )
 
     fake_services.get("http://localhost:11434/v1/models").mock(
-        return_value=Response(200, json={"data": [{"id": "llama-test"}]}))
+        return_value=Response(200, json={"data": [{"id": "llama-test"}]})
+    )
     fake_services.post("http://localhost:11434/v1/chat/completions").mock(side_effect=chat)
     monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", "ollama")
 
@@ -180,7 +223,9 @@ def test_knowledge_check_catches_typos_and_contradictions(knowledge_dir, fake_se
         "annotations:\n- {mention: Duchenne muscular dystrophy, curie: MONDO:0010679, label: DMD disease}\n"
         "- {mention: weak, curie: HP:9999999}\n"
         "forbiden:\n- {curie: MONDO:1010199}\n"
-        "forbidden:\n- {curie: MONDO:0010679, reason: oops}\n", encoding="utf-8")
+        "forbidden:\n- {curie: MONDO:0010679, reason: oops}\n",
+        encoding="utf-8",
+    )
 
     async def go():
         engine = Engine(Settings())
@@ -216,12 +261,13 @@ def test_tests_are_listed_and_readable():
 
 def test_a_proposal_is_saved_and_linked_never_sent(knowledge_dir):
     p = checks.Proposal(
-        kind="example", title="Mouse obesity should be MP, not HP",
+        kind="example",
+        title="Mouse obesity should be MP, not HP",
         problem="Run abc grounded 'obese' in a mouse text to HP:0001513.",
         diagnosis="The choose step ignored the mouse-phenotypes-mp guideline.",
         change="id: ob-mouse\ntitle: ob mouse\ntext: Obese ob/ob mice.\n"
-               "annotations:\n- {mention: obese, curie: MP:0001261}\n"
-               "forbidden:\n- {curie: HP:0001513, reason: human phenotype term in a mouse text}\n",
+        "annotations:\n- {mention: obese, curie: MP:0001261}\n"
+        "forbidden:\n- {curie: HP:0001513, reason: human phenotype term in a mouse text}\n",
         evidence=["run abc"],
     )
     res = checks.propose_change(knowledge_dir, p, "someone/fork")
@@ -237,7 +283,10 @@ def test_a_proposal_is_saved_and_linked_never_sent(knowledge_dir):
     form = (checks.REPO_ROOT / ".github/ISSUE_TEMPLATE/proposal.yml").read_text(encoding="utf-8")
     assert all(f"id: {k}" in form for k in ("problem", "diagnosis", "change", "evidence"))  # the link fills real fields
     long = checks.propose_change(knowledge_dir, p.model_copy(update={"change": "x" * 20000}), "someone/fork")
-    assert len(long["submit_url"]) < 16000 and "attach that file" in parse_qs(urlparse(long["submit_url"]).query)["change"][0]
+    assert (
+        len(long["submit_url"]) < 16000
+        and "attach that file" in parse_qs(urlparse(long["submit_url"]).query)["change"][0]
+    )
     bad = checks.propose_change(knowledge_dir, p.model_copy(update={"change": "annotations: [oops"}), "someone/fork")
     assert bad["format_problems"] and len(checks.list_proposals(knowledge_dir)) == 3
 
@@ -246,12 +295,15 @@ def test_the_committed_json_schemas_are_current():
     """schemas/*.json are generated from the models (`description-to-ontology-plus-mcp schemas`); keep them in step."""
     for name, schema in checks.json_schemas().items():
         committed = json.loads((checks.REPO_ROOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
-        assert committed == schema, f"schemas/{name}.schema.json is stale: run `description-to-ontology-plus-mcp schemas`"
+        assert committed == schema, (
+            f"schemas/{name}.schema.json is stale: run `description-to-ontology-plus-mcp schemas`"
+        )
 
 
 # ------------------------------------------------------------------ Monarch: similarity and consistency
 def test_a_cross_species_near_miss_is_recognised_by_semantic_similarity(knowledge_dir, fake_services):
     """MP:0000747 (mouse) for HP:0003701 (human): no shared hierarchy, but close by Monarch semsim."""
+
     async def go():
         engine = Engine(Settings())
         engine.store.save_example(EXAMPLE.model_copy(update={"id": "dmd-boys"}))
@@ -260,8 +312,9 @@ def test_a_cross_species_near_miss_is_recognised_by_semantic_similarity(knowledg
         return row
 
     row = run(go())
-    assert row["near_misses"] == [{"expected": "HP:0003701", "label": "", "chosen": "MP:0000747",
-                                   "chosen_is": "similar", "similarity": 0.62}]
+    assert row["near_misses"] == [
+        {"expected": "HP:0003701", "label": "", "chosen": "MP:0000747", "chosen_is": "similar", "similarity": 0.62}
+    ]
     assert row["half_credit"] == 0  # similar is reported, not credited
     assert next(e for e in row["extra"] if e["curie"] == "HP:0001513")["near"] is None  # 0.21: unrelated
 
@@ -269,9 +322,19 @@ def test_a_cross_species_near_miss_is_recognised_by_semantic_similarity(knowledg
 def test_consistency_between_grounded_terms(knowledge_dir, fake_services):
     async def go():
         engine = Engine(Settings())
-        res = await engine.check_consistency(curies=[
-            "MONDO:0010679", "HP:0001324", "HP:0003701", "HP:0001513", "NCBIGene:1756",
-            "GO:0003779", "GO:0006096", "MAXO:0000011", "MAXO:0000999"])
+        res = await engine.check_consistency(
+            curies=[
+                "MONDO:0010679",
+                "HP:0001324",
+                "HP:0003701",
+                "HP:0001513",
+                "NCBIGene:1756",
+                "GO:0003779",
+                "GO:0006096",
+                "MAXO:0000011",
+                "MAXO:0000999",
+            ]
+        )
         await engine.aclose()
         return res
 
@@ -280,8 +343,11 @@ def test_consistency_between_grounded_terms(knowledge_dir, fake_services):
     assert disease["term"] == "MONDO:0010679" and disease["verdict"] == "fits"
     assert disease["curated_phenotypes"] == 3 and disease["phenotypes_matched"] == "2/3"
     match = {m["phenotype"]: (m["closest"], m["match"]) for m in disease["matches"]}
-    assert match == {"HP:0003701": ("HP:0003701", "exact"), "HP:0001324": ("HP:0003701", "close"),
-                     "HP:0001513": (match["HP:0001513"][0], "none")}  # obesity is not part of Duchenne
+    assert match == {
+        "HP:0003701": ("HP:0003701", "exact"),
+        "HP:0001324": ("HP:0003701", "close"),
+        "HP:0001513": (match["HP:0001513"][0], "none"),
+    }  # obesity is not part of Duchenne
     [gene] = res["phenotypes_vs_gene"]
     assert gene["term"] == "NCBIGene:1756" and gene["via"] == "HGNC:2928"  # compared through its HGNC ID
     assert gene["verdict"] == "fits"
@@ -309,17 +375,37 @@ def test_a_run_exports_as_a_kgx_graph_with_provenance(knowledge_dir, fake_servic
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "Loss of DMD causes Duchenne muscular dystrophy.", "", "", "", "",
-            [Relation(subject="DMD", predicate="causes", object="Duchenne muscular dystrophy", evidence="Loss of DMD causes")],
-            [{"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
-             {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95}],
+            "Loss of DMD causes Duchenne muscular dystrophy.",
+            "",
+            "",
+            "",
+            "",
+            [
+                Relation(
+                    subject="DMD",
+                    predicate="causes",
+                    object="Duchenne muscular dystrophy",
+                    evidence="Loss of DMD causes",
+                )
+            ],
+            [
+                {
+                    "mention": "Duchenne muscular dystrophy",
+                    "kind": "disease",
+                    "curie": "MONDO:0010679",
+                    "confidence": 0.95,
+                },
+                {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
+            ],
         )
         await engine.aclose()
         return res
 
     graph = run_to_kgx(run(go()))
     nodes = {n["id"]: n for n in graph["nodes"]}
-    assert nodes["MONDO:0010679"]["category"] == ["biolink:Disease"] and nodes["NCBIGene:1756"]["category"] == ["biolink:Gene"]
+    assert nodes["MONDO:0010679"]["category"] == ["biolink:Disease"] and nodes["NCBIGene:1756"]["category"] == [
+        "biolink:Gene"
+    ]
     edges = {(e["subject"], e["predicate"], e["object"]): e for e in graph["edges"]}
     curated = edges[("HGNC:2928", "biolink:causes", "MONDO:0010679")]
     assert curated["agent_type"] == "manual_agent" and curated["knowledge_level"] == "knowledge_assertion"

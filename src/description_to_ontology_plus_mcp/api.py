@@ -165,7 +165,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         expected = f"Bearer {settings.admin_token}"
         if not authorization or not secrets.compare_digest(authorization, expected):
-            raise HTTPException(401, "refine endpoints need 'Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>'")
+            raise HTTPException(
+                401, "refine endpoints need 'Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>'"
+            )
 
     @app.get("/status", tags=["shared"])
     def status() -> dict:

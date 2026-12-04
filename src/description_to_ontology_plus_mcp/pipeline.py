@@ -65,16 +65,23 @@ class Engine:
             self.brain_error = str(exc)
 
     async def aclose(self) -> None:
-        await asyncio.gather(self.ols.aclose(), self.genes.aclose(), self.sources.aclose(),
-                             *([self.brain.aclose()] if self.brain is not None else []), return_exceptions=True)
+        await asyncio.gather(
+            self.ols.aclose(),
+            self.genes.aclose(),
+            self.sources.aclose(),
+            *([self.brain.aclose()] if self.brain is not None else []),
+            return_exceptions=True,
+        )
 
     # ================================================================ analyze route
     def _no_brain(self) -> str:
         if self.brain_error:
             return f"The server-side model is not ready: {self.brain_error}"
-        return ("No server-side model is set (DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic, openai, gemini, ollama, ...). "
-                "In 'client' mode the calling AI does the reading: call get_learning_context, then ground_terms, "
-                "then record_analysis.")
+        return (
+            "No server-side model is set (DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic, openai, gemini, ollama, ...). "
+            "In 'client' mode the calling AI does the reading: call get_learning_context, then ground_terms, "
+            "then record_analysis."
+        )
 
     def status(self) -> dict:
         return {
@@ -88,7 +95,10 @@ class Engine:
             "auto_learn": bool(self.store.config.get("learning", {}).get("auto_learn", True)),
             "routes": list(self.settings.routes),
             "ontology_service": self.settings.ols_base,
-            "sources": {s.id: ("active" if (st := self.sources.state(s))["active"] else st["reason"]) for s in self.sources.specs()},
+            "sources": {
+                s.id: ("active" if (st := self.sources.state(s))["active"] else st["reason"])
+                for s in self.sources.specs()
+            },
         }
 
     def learning_context(self, text: str, exclude_examples: set[str] | None = None) -> dict:
@@ -207,14 +217,16 @@ class Engine:
                 return {"hints": []}
             try:
                 return await asyncio.wait_for(slow, timeout=float(lit_cfg.get("scan_wait_seconds", 120)))
-            except (TimeoutError, Exception):
+            except TimeoutError, Exception:
                 return {"hints": [], "warnings": ["slow text annotator did not finish"]}
 
         async def connect() -> list[dict]:
             if light or not lit_cfg.get("connections_in_analysis", True):
                 return []
             try:
-                return (await self.literature_connections([a.model_dump() for a in result.annotations if a.curie]))["connections"]
+                return (await self.literature_connections([a.model_dump() for a in result.annotations if a.curie]))[
+                    "connections"
+                ]
             except Exception:
                 return []
 
@@ -316,8 +328,9 @@ class Engine:
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
             if ann.curie.startswith("NCBIGene:"):  # genes come from MyGene.info, not OLS
-                gene = (chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None) \
-                    or await self.genes.get(ann.curie)
+                gene = (
+                    chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None
+                ) or await self.genes.get(ann.curie)
                 if gene is None:
                     reasons.append(f"'{ann.mention}': {ann.curie} not found in MyGene.info; dropped")
                     ann.rationale = f"[dropped {ann.curie}: not found] {ann.rationale}"
@@ -359,11 +372,18 @@ class Engine:
                     ann.rationale = f"[{ann.curie} is obsolete; replaced by {replacement.curie}] {ann.rationale}"
                     ann.curie, term, ann.id_check = replacement.curie, replacement, "replaced"
                 else:
-                    reasons.append(f"'{ann.mention}': {ann.curie} is obsolete" + (f" (see {term.replaced_by})" if term.replaced_by else ""))
+                    reasons.append(
+                        f"'{ann.mention}': {ann.curie} is obsolete"
+                        + (f" (see {term.replaced_by})" if term.replaced_by else "")
+                    )
                     ann.confidence, ann.id_check = min(ann.confidence, 0.3), "obsolete"
             ann.label, ann.ontology = term.label, term.ontology
             ann.text_support = text_support(
-                text, term.label, [*term.synonyms, *(chosen.synonyms if chosen is not None else [])], ann.evidence, ann.implied
+                text,
+                term.label,
+                [*term.synonyms, *(chosen.synonyms if chosen is not None else [])],
+                ann.evidence,
+                ann.implied,
             )
             ann.sources = chosen.source.split(",") if chosen is not None else []
             targets = crosswalk_targets.get(ontology_for_curie(ann.curie), [])
@@ -385,8 +405,10 @@ class Engine:
             if a.curie and a.confidence < threshold:
                 reasons.append(f"'{a.mention}' -> {a.curie} has low confidence ({a.confidence:.2f})")
             if a.curie and a.text_support == "none":
-                reasons.append(f"'{a.mention}' -> {a.curie}: neither its label, its synonyms nor the quoted evidence "
-                               "appear in the text")
+                reasons.append(
+                    f"'{a.mention}' -> {a.curie}: neither its label, its synonyms nor the quoted evidence "
+                    "appear in the text"
+                )
             if not a.curie and not a.implied:
                 reasons.append(f"'{a.mention}' could not be grounded")
         return AnalysisResult(
@@ -410,8 +432,18 @@ class Engine:
     # PubTator relation types. Symmetric ones read the same both ways; for the directed ones the
     # direction only means something when a chemical acts on a gene or disease (PubTator orders
     # gene-disease rows disease -> gene whatever the meaning).
-    SYMMETRIC = frozenset({"associate", "interact", "bind", "positive_correlate", "negative_correlate",
-                           "compare", "cotreat", "drug_interact"})
+    SYMMETRIC = frozenset(
+        {
+            "associate",
+            "interact",
+            "bind",
+            "positive_correlate",
+            "negative_correlate",
+            "compare",
+            "cotreat",
+            "drug_interact",
+        }
+    )
     DIRECTED = frozenset({"treat", "cause", "prevent", "inhibit", "stimulate"})
     KIND_ORDER: ClassVar[dict[str, int]] = {"gene": 0, "chemical": 1, "disease": 2, "phenotype": 3, "variant": 4}
     LITERATURE_NOTE = (
@@ -429,7 +461,8 @@ class Engine:
         return {
             "subject": src["labels"][0] if src.get("labels") else src["name"],
             "subject_id": src["curies"][0] if src.get("curies") else src.get("curie"),
-            "relation": typ, "directed": directed,
+            "relation": typ,
+            "directed": directed,
             "object": dst["labels"][0] if dst.get("labels") else dst["name"],
             "object_id": dst["curies"][0] if dst.get("curies") else dst.get("curie"),
             "publications": n,
@@ -476,8 +509,9 @@ class Engine:
                 try:
                     return a, b, await lit.relations(a, b)
                 except Exception as exc:  # say so: a failed query must not look like "no connection"
-                    warnings.append(f"PubTator3 did not answer for {entities[a]['curies'][0]} - "
-                                    f"{entities[b]['curies'][0]}: {exc}")
+                    warnings.append(
+                        f"PubTator3 did not answer for {entities[a]['curies'][0]} - {entities[b]['curies'][0]}: {exc}"
+                    )
                     return a, b, []
 
         # One call per pair of distinct entities covers both directions.
@@ -525,8 +559,9 @@ class Engine:
             "note": self.LITERATURE_NOTE,
         }
 
-    async def literature_neighbours(self, curie: str, target_kind: str = "gene", relation: str | None = None,
-                                    limit: int = 10) -> dict:
+    async def literature_neighbours(
+        self, curie: str, target_kind: str = "gene", relation: str | None = None, limit: int = 10
+    ) -> dict:
         """One hop out from one term: the genes, diseases or chemicals the literature connects it to.
 
         Forward and backward at once: 'what does this chemical treat?' and 'what treats this disease?'
@@ -559,14 +594,25 @@ class Engine:
 
         async def one(x: dict) -> dict:
             ref = await self._from_pubtator(lit, x["other"])
-            other = {"name": ref["name"], "kind": ref["kind"], "curies": [ref["curie"]] if ref.get("curie") else [],
-                     "labels": [ref.get("label") or ref["name"]]}
+            other = {
+                "name": ref["name"],
+                "kind": ref["kind"],
+                "curies": [ref["curie"]] if ref.get("curie") else [],
+                "labels": [ref.get("label") or ref["name"]],
+            }
             c = self._connection(x["typ"], x["n"], me if x["outgoing"] else other, other if x["outgoing"] else me)
             return {**c, "neighbour": ref}
 
         neighbours = list(await asyncio.gather(*(one(x) for x in top)))
-        return {"curie": curie, "label": term.get("label"), "pubtator_id": pid, "target_kind": target_kind,
-                "relation": relation, "neighbours": neighbours, "note": self.LITERATURE_NOTE}
+        return {
+            "curie": curie,
+            "label": term.get("label"),
+            "pubtator_id": pid,
+            "target_kind": target_kind,
+            "relation": relation,
+            "neighbours": neighbours,
+            "note": self.LITERATURE_NOTE,
+        }
 
     async def _from_pubtator(self, lit, pubtator_id: str) -> dict:
         """A PubTator entity -> the ontology ID this project uses (NCBIGene, MONDO, ChEBI), when one is found."""
@@ -577,15 +623,26 @@ class Engine:
         db, db_id, kind = ref.get("db"), ref.get("db_id") or "", ref["kind"]
         try:
             if kind == "gene":  # symbol-keyed: the human gene of that symbol, else the mouse one
-                hits = [h for h in await self.genes.search(ref["name"]) if h.label.split(" (")[0].lower() == ref["name"].lower()]
+                hits = [
+                    h
+                    for h in await self.genes.search(ref["name"])
+                    if h.label.split(" (")[0].lower() == ref["name"].lower()
+                ]
                 if hits:
                     ref.update(curie=hits[0].curie, label=hits[0].label)
-            elif db == "ncbi_mesh" and kind == "disease" and isinstance(md := self.sources.adapter("mydisease"), MyDiseaseAdapter):
+            elif (
+                db == "ncbi_mesh"
+                and kind == "disease"
+                and isinstance(md := self.sources.adapter("mydisease"), MyDiseaseAdapter)
+            ):
                 if (c := await md.mondo_for_xref("mesh", db_id)) is not None:
                     ref.update(curie=c.curie, label=c.label)
-            elif (db == "ncbi_mesh" and kind == "chemical"
-                  and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter)
-                  and (c := await mc.chebi_for_mesh(db_id)) is not None):
+            elif (
+                db == "ncbi_mesh"
+                and kind == "chemical"
+                and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter)
+                and (c := await mc.chebi_for_mesh(db_id)) is not None
+            ):
                 ref.update(curie=c.curie, label=c.label)
         except Exception:
             pass
@@ -636,8 +693,11 @@ class Engine:
         (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page."""
         if ann.kind != "disease" or not ann.curie:
             return
-        mondo = ann.curie if ann.curie.startswith("MONDO:") else (
-            f"MONDO:{ann.codes['MONDO'][0]}" if ann.codes.get("MONDO") else None)
+        mondo = (
+            ann.curie
+            if ann.curie.startswith("MONDO:")
+            else (f"MONDO:{ann.codes['MONDO'][0]}" if ann.codes.get("MONDO") else None)
+        )
         if not mondo:
             return
 
@@ -660,8 +720,16 @@ class Engine:
 
     async def _terms_for_ids(self, curies: list[str]) -> list[dict]:
         """Bare IDs -> the term dicts the literature code needs: label, kind, synonyms and codes."""
-        kinds = {"ncbigene": "gene", "mondo": "disease", "doid": "disease", "orphanet": "disease", "omim": "disease",
-                 "hp": "phenotype", "mp": "phenotype", "chebi": "chemical"}
+        kinds = {
+            "ncbigene": "gene",
+            "mondo": "disease",
+            "doid": "disease",
+            "orphanet": "disease",
+            "omim": "disease",
+            "hp": "phenotype",
+            "mp": "phenotype",
+            "chebi": "chemical",
+        }
         systems = self.store.config.get("code_systems") or {}
 
         async def one(c: str) -> dict:
@@ -672,9 +740,14 @@ class Engine:
             if t is None:
                 return {"curie": c}
             onto = (t.ontology or c.split(":")[0]).lower()
-            return {"curie": c, "label": t.label, "ontology": onto, "kind": kinds.get(onto, ""),
-                    "synonyms": list(getattr(t, "synonyms", None) or []),
-                    "codes": codes_from_xrefs([c, *(t.xrefs or [])], systems)}
+            return {
+                "curie": c,
+                "label": t.label,
+                "ontology": onto,
+                "kind": kinds.get(onto, ""),
+                "synonyms": list(getattr(t, "synonyms", None) or []),
+                "codes": codes_from_xrefs([c, *(t.xrefs or [])], systems),
+            }
 
         return list(await asyncio.gather(*(one(c) for c in curies)))
 
@@ -690,17 +763,28 @@ class Engine:
         it returns everything the calling AI needs to answer it itself."""
         if self.brain is not None:
             res = await self.analyze(text, focus=focus)
-            return {"answer": res.references(), "summary": res.summary, "function": res.function,
-                   "mechanism": res.mechanism, "why": res.why, "connections": [r.model_dump() for r in res.relations],
-                   "literature_connections": res.literature_connections, "run_id": res.run_id, "status": res.status,
-                   "review_reasons": res.review_reasons}
+            return {
+                "answer": res.references(),
+                "summary": res.summary,
+                "function": res.function,
+                "mechanism": res.mechanism,
+                "why": res.why,
+                "connections": [r.model_dump() for r in res.relations],
+                "literature_connections": res.literature_connections,
+                "run_id": res.run_id,
+                "status": res.status,
+                "review_reasons": res.review_reasons,
+            }
         scan_id = self.sources.start_scan(text) if self.sources.annotators_active() else None
         return {
             "mode": "client: you (the calling AI) do the reading; this server finds, checks and records",
             "identifiers_in_text": await self.identifiers.resolve(text),
             "context": self.learning_context(text),
-            "outside_scan": ({"scan_id": scan_id, "how": "call get_scan_result(scan_id) for terms outside annotators found"}
-                             if scan_id else "no text annotator active"),
+            "outside_scan": (
+                {"scan_id": scan_id, "how": "call get_scan_result(scan_id) for terms outside annotators found"}
+                if scan_id
+                else "no text annotator active"
+            ),
             "steps": [
                 "1. Read the text: what it is, what it does (function), how (mechanism), why, and the connection points.",
                 "2. List every concept worth an ID - diseases, phenotypes, genes, functions/processes, pathways, "
@@ -731,25 +815,48 @@ class Engine:
                 continue
             if f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
-            if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(a.mention):
+            if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(
+                a.mention
+            ):
                 continue
-            rows.append({"phrase": a.mention, "curie": a.curie, "status": "learned", "source": source, "kind": a.kind,
-                             "label": a.label or "", "note": f"from run {result.run_id}"})
-        return [f"{e.phrase} -> {e.curie} ({e.status}, x{e.count})"
-                for e, changed in self.store.upsert_entries(rows) if changed]
+            rows.append(
+                {
+                    "phrase": a.mention,
+                    "curie": a.curie,
+                    "status": "learned",
+                    "source": source,
+                    "kind": a.kind,
+                    "label": a.label or "",
+                    "note": f"from run {result.run_id}",
+                }
+            )
+        return [
+            f"{e.phrase} -> {e.curie} ({e.status}, x{e.count})"
+            for e, changed in self.store.upsert_entries(rows)
+            if changed
+        ]
 
     async def learn_term(
-        self, phrase: str, curie: str, kind: str | None = None, note: str = "", status: str = "learned",
+        self,
+        phrase: str,
+        curie: str,
+        kind: str | None = None,
+        note: str = "",
+        status: str = "learned",
         source: str = "ai",
     ) -> dict:
         """Add one phrase -> ID entry to the dictionary after checking the ID exists."""
         term = await self.sources.resolve(curie)
         if term is None:
-            return {"error": f"{curie} was not found in its source (OLS, MyGene or the source that owns the prefix); nothing learned"}
+            return {
+                "error": f"{curie} was not found in its source (OLS, MyGene or the source that owns the prefix); nothing learned"
+            }
         if term.obsolete:
             return {"error": f"{curie} is obsolete" + (f"; use {term.replaced_by}" if term.replaced_by else "")}
         label = term.label
-        entry, changed = self.store.upsert_entry(phrase, curie, status, source=source, kind=kind, label=label, note=note)
+        entry, changed = self.store.upsert_entry(
+            phrase, curie, status, source=source, kind=kind, label=label, note=note
+        )
         return {"entry": entry.model_dump(), "changed": changed}
 
     # ================================================================ refine route
@@ -769,7 +876,9 @@ class Engine:
                 e, _ = self.store.upsert_entry(c.mention, c.wrong_curie, "rejected", "curator", kind, note=c.note)
                 recorded.append(e.model_dump())
             if c.correct_curie:
-                res = await self.learn_term(c.mention, c.correct_curie, kind, c.note, status="confirmed", source="curator")
+                res = await self.learn_term(
+                    c.mention, c.correct_curie, kind, c.note, status="confirmed", source="curator"
+                )
                 if "error" in res:
                     problems.append(res["error"])
                     continue
@@ -794,8 +903,19 @@ class Engine:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run {run_id} not found")
-        rows = [{"phrase": a.mention, "curie": a.curie, "status": "confirmed", "source": "curator", "kind": a.kind,
-                     "label": a.label or "", "note": note} for a in run.annotations if a.curie]
+        rows = [
+            {
+                "phrase": a.mention,
+                "curie": a.curie,
+                "status": "confirmed",
+                "source": "curator",
+                "kind": a.kind,
+                "label": a.label or "",
+                "note": note,
+            }
+            for a in run.annotations
+            if a.curie
+        ]
         self.store.upsert_entries(rows)
         n = len(rows)
         run.status, run.review_reasons = "reviewed", []
@@ -807,7 +927,11 @@ class Engine:
         if verdict not in ("confirmed", "rejected"):
             return {"error": "verdict must be 'confirmed' or 'rejected'"}
         match = next(
-            (e for e in self.store.entries_for_phrase(phrase) if e.curie == curie and normalize(e.phrase) == normalize(phrase)),
+            (
+                e
+                for e in self.store.entries_for_phrase(phrase)
+                if e.curie == curie and normalize(e.phrase) == normalize(phrase)
+            ),
             None,
         )
         if match is None:
@@ -858,11 +982,14 @@ class Engine:
         first = score_example(example, annotations)
         if not first["missed"] or not first["extra"]:
             return first
-        ancestors, parents = await self._hierarchy({m["curie"] for m in first["missed"]} | {e["curie"] for e in first["extra"]})
+        ancestors, parents = await self._hierarchy(
+            {m["curie"] for m in first["missed"]} | {e["curie"] for e in first["extra"]}
+        )
         second = score_example(example, annotations, ancestors, parents)
         near = {n["chosen"] for n in second["near_misses"]}
-        similarity = await self._similarity([e["curie"] for e in second["extra"] if e["curie"] not in near],
-                                            [m["curie"] for m in second["missed"]])
+        similarity = await self._similarity(
+            [e["curie"] for e in second["extra"] if e["curie"] not in near], [m["curie"] for m in second["missed"]]
+        )
         return score_example(example, annotations, ancestors, parents, similarity) if similarity else second
 
     async def _similarity(self, subjects: list[str], objects: list[str]) -> dict[tuple[str, str], float]:
@@ -905,12 +1032,27 @@ class Engine:
             terms = await self._terms_for_ids(ids)
             genes = await asyncio.gather(*(self.genes.get(c) for c in ids if c.startswith("NCBIGene:")))
             gene_xrefs = {g.curie: g.xrefs for g in genes if g}
-            anns = [Annotation(mention=t.get("label") or t["curie"], kind="other", curie=t["curie"], label=t.get("label"),
-                               xrefs=gene_xrefs.get(t["curie"], [])) for t in terms]
+            anns = [
+                Annotation(
+                    mention=t.get("label") or t["curie"],
+                    kind="other",
+                    curie=t["curie"],
+                    label=t.get("label"),
+                    xrefs=gene_xrefs.get(t["curie"], []),
+                )
+                for t in terms
+            ]
             for a in anns:  # the kind follows from the ID
                 p = (a.curie or "").split(":")[0].upper()
-                a.kind = {"MONDO": "disease", "DOID": "disease", "HP": "phenotype", "MP": "phenotype",
-                          "NCBIGENE": "gene", "GO": "biological_process", "MAXO": "medical_action"}.get(p, "other")
+                a.kind = {
+                    "MONDO": "disease",
+                    "DOID": "disease",
+                    "HP": "phenotype",
+                    "MP": "phenotype",
+                    "NCBIGENE": "gene",
+                    "GO": "biological_process",
+                    "MAXO": "medical_action",
+                }.get(p, "other")
         by = lambda pre: [a for a in anns if (a.curie or "").upper().startswith(pre)]  # noqa: E731
         hp, mp, mondo, go, maxo = by("HP:"), by("MP:"), by("MONDO:"), by("GO:"), by("MAXO:")
         genes = [a for a in anns if (a.curie or "").startswith("NCBIGene:")]
@@ -933,14 +1075,26 @@ class Engine:
                 except Exception as exc:
                     notes.append(f"Monarch unavailable for {t.curie} ({type(exc).__name__}); try again later")
                     return {**row, "verdict": "not checked"}
-                matches = [{"phenotype": p, "closest": b["match"], "closest_label": b.get("label"), "score": b["score"],
-                            "match": "exact" if b["score"] >= 0.999 else "close" if b["score"] >= SIMILAR else "none"}
-                           for p, b in best.items()]
+                matches = [
+                    {
+                        "phenotype": p,
+                        "closest": b["match"],
+                        "closest_label": b.get("label"),
+                        "score": b["score"],
+                        "match": "exact" if b["score"] >= 0.999 else "close" if b["score"] >= SIMILAR else "none",
+                    }
+                    for p, b in best.items()
+                ]
                 close = sum(m["match"] != "none" for m in matches)
                 share = close / len(termset)
-                return {**row, "via": key, "curated_phenotypes": len(profile), "phenotypes_matched": f"{close}/{len(termset)}",
-                        "verdict": "fits" if share >= 2 / 3 else "partly fits" if share >= 1 / 3 else "fits poorly",
-                        "matches": matches}
+                return {
+                    **row,
+                    "via": key,
+                    "curated_phenotypes": len(profile),
+                    "phenotypes_matched": f"{close}/{len(termset)}",
+                    "verdict": "fits" if share >= 2 / 3 else "partly fits" if share >= 1 / 3 else "fits poorly",
+                    "matches": matches,
+                }
 
             return list(await asyncio.gather(*(one(t) for t in targets)))
 
@@ -975,8 +1129,13 @@ class Engine:
                 res = await quickgo.annotations(acc, t.curie)
             except Exception as exc:
                 return {**row, "verdict": "not checked", "why": type(exc).__name__}
-            verdict = ("curators say NOT" if res["negated"] and not res["positive"] else
-                       "annotated" if res["positive"] else "not annotated (not curated, or not true)")
+            verdict = (
+                "curators say NOT"
+                if res["negated"] and not res["positive"]
+                else "annotated"
+                if res["positive"]
+                else "not annotated (not curated, or not true)"
+            )
             return {**row, "verdict": verdict, "evidence": (res["positive"] or res["negated"])[:4]}
 
         pairs = [(g, t) for g in genes for t in go][:16]
@@ -993,9 +1152,15 @@ class Engine:
                 known = {c["id"]: c for c in curated}
                 for m in maxo:
                     c = known.get(m.curie)
-                    treatments.append({"disease": d.curie, "action": m.curie, "label": m.label,
-                                       "verdict": f"curated: {c['relation']}" if c else "not curated for this disease",
-                                       **({"reference": c["reference"], "for_phenotype": c["for_phenotype"]} if c else {})})
+                    treatments.append(
+                        {
+                            "disease": d.curie,
+                            "action": m.curie,
+                            "label": m.label,
+                            "verdict": f"curated: {c['relation']}" if c else "not curated for this disease",
+                            **({"reference": c["reference"], "for_phenotype": c["for_phenotype"]} if c else {}),
+                        }
+                    )
         if not (hp or mp):
             notes.append("No HP or MP phenotypes: phenotype fit not checked.")
         return {
@@ -1006,10 +1171,10 @@ class Engine:
             "medical_actions": treatments,
             "notes": notes,
             "how_to_read": "Curated knowledge, not proof. Each phenotype is compared with the disease's or gene's "
-                           f"curated phenotypes in Monarch (semantic similarity; 'close' is Jaccard >= {SIMILAR}). "
-                           "'fits poorly' or 'not annotated' can mean nobody has curated it yet; it is worth a "
-                           "second look at the phenotypes or at the disease chosen. best_fitting_diseases is "
-                           "context only: generic phenotypes fit many diseases.",
+            f"curated phenotypes in Monarch (semantic similarity; 'close' is Jaccard >= {SIMILAR}). "
+            "'fits poorly' or 'not annotated' can mean nobody has curated it yet; it is worth a "
+            "second look at the phenotypes or at the disease chosen. best_fitting_diseases is "
+            "context only: generic phenotypes fit many diseases.",
         }
 
     async def evaluate(self, example_ids: list[str] | None = None) -> dict:
@@ -1017,8 +1182,11 @@ class Engine:
         not, and how near the misses were. Needs a server-side model; in client mode use get_test_cases and
         score_answer instead."""
         if self.brain is None:
-            raise BrainUnavailable("evaluate needs a server-side model. " + self._no_brain()
-                                   + " In client mode, call get_test_cases and score_answer instead.")
+            raise BrainUnavailable(
+                "evaluate needs a server-side model. "
+                + self._no_brain()
+                + " In client mode, call get_test_cases and score_answer instead."
+            )
         examples = [e for e in self.store.list_examples() if not example_ids or e.id in example_ids]
 
         async def one(ex: Example) -> dict:
@@ -1035,8 +1203,11 @@ class Engine:
 
     def test_cases(self, example_ids: list[str] | None = None) -> list[dict]:
         """The worked examples as questions only (no answers), for an AI to answer in client mode."""
-        return [{"example_id": e.id, "title": e.title, "text": e.text}
-                for e in self.store.list_examples() if not example_ids or e.id in example_ids]
+        return [
+            {"example_id": e.id, "title": e.title, "text": e.text}
+            for e in self.store.list_examples()
+            if not example_ids or e.id in example_ids
+        ]
 
     async def score_answer(self, example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> dict:
         """Score an answer to one example: a saved run (from record_analysis), or a plain list of IDs."""
@@ -1059,12 +1230,21 @@ class Engine:
 
             annotations = []
             for c, t in zip(ids, await asyncio.gather(*(term(c) for c in ids)), strict=False):
-                annotations.append(Annotation(mention=t.label if t else c, kind="other", curie=c,
-                                              label=t.label if t else None, xrefs=list(t.xrefs) if t else []))
+                annotations.append(
+                    Annotation(
+                        mention=t.label if t else c,
+                        kind="other",
+                        curie=c,
+                        label=t.label if t else None,
+                        xrefs=list(t.xrefs) if t else [],
+                    )
+                )
         row = await self.score(ex, annotations)
         return {**row, "note": SCORING_NOTE}
 
-    async def check_support(self, run_id: str | None = None, text: str | None = None, curies: list[str] | None = None) -> dict:
+    async def check_support(
+        self, run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
+    ) -> dict:
         """The backward check: read each chosen term back from its ontology (label, definition, synonyms,
         parents) and ask whether the text really says that. A server-side model judges it; in client mode the
         terms come back for the calling AI to judge."""
@@ -1096,19 +1276,25 @@ class Engine:
                 except Exception:
                     parent_labels.append(p)
             return {
-                "curie": c, "mention": a.mention, "implied": a.implied,
-                "label": term.label if term else a.label, "definition": term.definition if term else "",
-                "synonyms": term.synonyms[:8] if term else [], "parents": parent_labels,
+                "curie": c,
+                "mention": a.mention,
+                "implied": a.implied,
+                "label": term.label if term else a.label,
+                "definition": term.definition if term else "",
+                "synonyms": term.synonyms[:8] if term else [],
+                "parents": parent_labels,
                 "found": term is not None,
             }
 
         terms = list(await asyncio.gather(*(explain(a) for a in chosen)))
         if self.brain is None:
             return {
-                "text": text, "terms": terms, "checked_by": None,
+                "text": text,
+                "terms": terms,
+                "checked_by": None,
                 "instructions": "Judge each term yourself: does the text say this, given the definition? Answer exact, "
-                                "broader, narrower, related or unsupported, quoting the words that support it. Send "
-                                "any wrong one back with refine_feedback (or propose_change).",
+                "broader, narrower, related or unsupported, quoting the words that support it. Send "
+                "any wrong one back with refine_feedback (or propose_change).",
             }
         report = await self.brain.check(text or "", terms)
         t = norm(text or "")
@@ -1116,13 +1302,21 @@ class Engine:
         for v in report.verdicts:
             row = v.model_dump()
             if v.evidence_span and f" {norm(v.evidence_span)} " not in f" {t} ":
-                row["relation"], row["explanation"] = "unsupported", (
-                    f"[the quoted words are not in the text] {v.explanation}")
+                row["relation"], row["explanation"] = (
+                    "unsupported",
+                    (f"[the quoted words are not in the text] {v.explanation}"),
+                )
             out.append(row)
         flagged = [r for r in out if r["relation"] != "exact"]
-        return {"text": text, "terms": terms, "verdicts": out, "flagged": flagged, "checked_by": self.brain.name,
-                "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
-                        "is checked word for word against the text."}
+        return {
+            "text": text,
+            "terms": terms,
+            "verdicts": out,
+            "flagged": flagged,
+            "checked_by": self.brain.name,
+            "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
+            "is checked word for word against the text.",
+        }
 
 
 def _dedupe_mentions(mentions: list[Mention]) -> list[Mention]:

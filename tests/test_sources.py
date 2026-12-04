@@ -22,7 +22,18 @@ def run(coro):
 def test_catalogue_describes_every_source_and_explains_missing_keys(knowledge_dir):
     engine = Engine(Settings())
     cat = {s["id"]: s for s in engine.list_sources()}
-    assert {"ols", "mygene", "mydisease", "monarch", "mychem", "reactome", "ncbi_taxonomy", "pubtator", "bioportal", "uniprot"} <= set(cat)
+    assert {
+        "ols",
+        "mygene",
+        "mydisease",
+        "monarch",
+        "mychem",
+        "reactome",
+        "ncbi_taxonomy",
+        "pubtator",
+        "bioportal",
+        "uniprot",
+    } <= set(cat)
     for s in cat.values():
         assert s["helps_with"], s["id"]  # every entry says what it is for
     assert cat["mydisease"]["active"] is True
@@ -37,7 +48,9 @@ def test_catalogue_describes_every_source_and_explains_missing_keys(knowledge_di
 def test_helpers_agree_and_foreign_ontologies_are_filtered(knowledge_dir, fake_services):
     async def go():
         engine = Engine(Settings())
-        [dmd] = await engine.ground([Mention(text="Duchenne muscular dystrophy", kind="disease", query="Duchenne muscular dystrophy")])
+        [dmd] = await engine.ground(
+            [Mention(text="Duchenne muscular dystrophy", kind="disease", query="Duchenne muscular dystrophy")]
+        )
         top = dmd.candidates[0]
         assert top.curie == "MONDO:0010679"
         # Found by OLS, MyDisease, Monarch, and PubTator (MeSH D020388 bridged to MONDO).
@@ -54,13 +67,25 @@ def test_helpers_agree_and_foreign_ontologies_are_filtered(knowledge_dir, fake_s
 def test_reactome_pathways_are_grounded_and_verified(knowledge_dir, fake_services):
     async def go():
         engine = Engine(Settings())
-        [g] = await engine.ground([Mention(text="thyroid hormone synthesis", kind="pathway", query="thyroid hormone synthesis")])
+        [g] = await engine.ground(
+            [Mention(text="thyroid hormone synthesis", kind="pathway", query="thyroid hormone synthesis")]
+        )
         cand = next(c for c in g.candidates if c.curie == "Reactome:R-HSA-209968")
         assert cand.label == "Thyroxine biosynthesis"  # HTML highlighting stripped
         res = await engine.record_client_analysis(
-            "Thyroid hormone synthesis.", "s", "f", "m", "w", [],
+            "Thyroid hormone synthesis.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
             [
-                {"mention": "thyroid hormone synthesis", "kind": "pathway", "curie": "Reactome:R-HSA-209968", "confidence": 0.9},
+                {
+                    "mention": "thyroid hormone synthesis",
+                    "kind": "pathway",
+                    "curie": "Reactome:R-HSA-209968",
+                    "confidence": 0.9,
+                },
                 {"mention": "made-up pathway", "kind": "pathway", "curie": "Reactome:R-HSA-0000001", "confidence": 0.9},
             ],
         )
@@ -112,7 +137,10 @@ def test_stored_key_activates_bioportal_and_is_never_shown(knowledge_dir, fake_s
 def test_env_var_key_wins(knowledge_dir, monkeypatch):
     credentials.set_key("bioportal", "from-file")
     monkeypatch.setenv("BIOPORTAL_API_KEY", "from-env")
-    assert credentials.get_key("bioportal", "BIOPORTAL_API_KEY") == ("from-env", "environment variable BIOPORTAL_API_KEY")
+    assert credentials.get_key("bioportal", "BIOPORTAL_API_KEY") == (
+        "from-env",
+        "environment variable BIOPORTAL_API_KEY",
+    )
 
 
 def test_cli_keys_set_reads_stdin_and_does_not_echo(knowledge_dir, monkeypatch, capsys, isolated_keys):
@@ -141,11 +169,18 @@ def test_update_source_keeps_comments_and_enables_rest_json(knowledge_dir, fake_
     assert entry["enabled"] is True and entry["notes"] == "try for protein names"
 
     fake_services.get(url__regex=r"https://rest\.uniprot\.org/uniprotkb/search.*").mock(
-        return_value=Response(200, json={"results": [{
-            "primaryAccession": "P07202",
-            "proteinDescription": {"recommendedName": {"fullName": {"value": "Thyroid peroxidase"}}},
-            "genes": [{"geneName": {"value": "TPO"}}],
-        }]})
+        return_value=Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "primaryAccession": "P07202",
+                        "proteinDescription": {"recommendedName": {"fullName": {"value": "Thyroid peroxidase"}}},
+                        "genes": [{"geneName": {"value": "TPO"}}],
+                    }
+                ]
+            },
+        )
     )
     res = run(engine.ask_source("uniprot", "thyroid peroxidase", "gene"))
     c = res["candidates"][0]

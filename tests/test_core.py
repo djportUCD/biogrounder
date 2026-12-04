@@ -137,12 +137,30 @@ READING = {
     "mechanism": "Bridges actin and the DGC.",
     "why": "Protects the sarcolemma.",
     "mentions": [
-        {"text": "Duchenne muscular dystrophy", "kind": "disease", "query": "Duchenne muscular dystrophy",
-         "alt_queries": [], "evidence": "boys with Duchenne", "implied": False},
-        {"text": "sarcolemma", "kind": "cellular_component", "query": "sarcolemma",
-         "alt_queries": [], "evidence": "at the sarcolemma", "implied": False},
-        {"text": "muscle weakness", "kind": "phenotype", "query": "muscle weakness",
-         "alt_queries": [], "evidence": "progressive muscle weakness", "implied": False},
+        {
+            "text": "Duchenne muscular dystrophy",
+            "kind": "disease",
+            "query": "Duchenne muscular dystrophy",
+            "alt_queries": [],
+            "evidence": "boys with Duchenne",
+            "implied": False,
+        },
+        {
+            "text": "sarcolemma",
+            "kind": "cellular_component",
+            "query": "sarcolemma",
+            "alt_queries": [],
+            "evidence": "at the sarcolemma",
+            "implied": False,
+        },
+        {
+            "text": "muscle weakness",
+            "kind": "phenotype",
+            "query": "muscle weakness",
+            "alt_queries": [],
+            "evidence": "progressive muscle weakness",
+            "implied": False,
+        },
     ],
     "relations": [{"subject": "DMD loss", "predicate": "causes", "object": "muscle weakness", "evidence": ""}],
 }
@@ -239,8 +257,20 @@ def test_client_mode_needs_no_key(knowledge_dir, fake_services):
             await engine.analyze("anything")
         res = await engine.record_client_analysis(
             "Mice became obese.",
-            "s", "f", "m", "w", [],
-            [{"mention": "obese", "kind": "phenotype", "curie": "MP:0001261", "confidence": 0.95, "match_type": "exact"}],
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
+            [
+                {
+                    "mention": "obese",
+                    "kind": "phenotype",
+                    "curie": "MP:0001261",
+                    "confidence": 0.95,
+                    "match_type": "exact",
+                }
+            ],
         )
         await engine.aclose()
         return res
@@ -252,7 +282,12 @@ def test_client_mode_needs_no_key(knowledge_dir, fake_services):
 # ------------------------------------------------------------------ the plus: learning from use
 def _client_obese(engine, phrase="severely obese mice", conf=0.95):
     return engine.record_client_analysis(
-        f"The {phrase} ate constantly.", "s", "f", "m", "w", [],
+        f"The {phrase} ate constantly.",
+        "s",
+        "f",
+        "m",
+        "w",
+        [],
         [{"mention": phrase, "kind": "phenotype", "curie": "MP:0001261", "confidence": conf, "match_type": "exact"}],
     )
 
@@ -307,7 +342,9 @@ def test_learn_term_checks_the_id(knowledge_dir, fake_services):
     async def go():
         engine = Engine(Settings())
         bad = await engine.learn_term("ob/ob", "MP:9999999", "phenotype")
-        good = await engine.learn_term("ob/ob", "MP:0001261", "phenotype", "strain name for leptin-deficient obese mice")
+        good = await engine.learn_term(
+            "ob/ob", "MP:0001261", "phenotype", "strain name for leptin-deficient obese mice"
+        )
         await engine.aclose()
         return bad, good
 
@@ -320,9 +357,16 @@ def test_client_mode_genes_get_labels_and_fake_genes_are_dropped(knowledge_dir, 
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "Dystrophin (DMD) loss.", "s", "f", "m", "w", [],
-            [{"mention": "dystrophin", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
-             {"mention": "made-up gene", "kind": "gene", "curie": "NCBIGene:999999999", "confidence": 0.95}],
+            "Dystrophin (DMD) loss.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
+            [
+                {"mention": "dystrophin", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
+                {"mention": "made-up gene", "kind": "gene", "curie": "NCBIGene:999999999", "confidence": 0.95},
+            ],
         )
         await engine.aclose()
         return res

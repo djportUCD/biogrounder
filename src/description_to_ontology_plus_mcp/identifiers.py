@@ -60,7 +60,7 @@ class IdentifierFinder:
         for pat in self.store.config.get("identifier_patterns") or []:
             try:
                 rx = re.compile(pat["regex"], flags=re.IGNORECASE if pat.get("ignore_case") else 0)
-            except (re.error, KeyError):
+            except re.error, KeyError:
                 continue
             check = CHECKS.get(pat.get("check", ""))
             for m in rx.finditer(text):
@@ -74,8 +74,17 @@ class IdentifierFinder:
                     continue
                 seen.add(curie)
                 taken.append((m.start(), m.end()))
-                found.append({"found": m.group(0), "system": pat.get("system", ""), "id": curie,
-                              "start": m.start(), "end": m.end(), "_pattern": pat, "_groups": groups})
+                found.append(
+                    {
+                        "found": m.group(0),
+                        "system": pat.get("system", ""),
+                        "id": curie,
+                        "start": m.start(),
+                        "end": m.end(),
+                        "_pattern": pat,
+                        "_groups": groups,
+                    }
+                )
         found.sort(key=lambda f: f["start"])
         return found
 
@@ -85,8 +94,17 @@ class IdentifierFinder:
             return {"note": "recognised; not something this service resolves"}
         if via == "curie":
             t = await self.sources.resolve(curie)
-            return {"curie": t.curie, "label": t.label, "ontology": t.ontology, "definition": t.definition[:300],
-                    "obsolete": getattr(t, "obsolete", False)} if t else None
+            return (
+                {
+                    "curie": t.curie,
+                    "label": t.label,
+                    "ontology": t.ontology,
+                    "definition": t.definition[:300],
+                    "obsolete": getattr(t, "obsolete", False),
+                }
+                if t
+                else None
+            )
         if via == "disease_xref":
             md = self.sources.adapter("mydisease")
             if not isinstance(md, MyDiseaseAdapter):
@@ -99,8 +117,13 @@ class IdentifierFinder:
                 note = f"matched the parent code {ident.split('.')[0]}"
             if c is None:
                 return None
-            return {"curie": c.curie, "label": c.label, "ontology": "mondo", "definition": c.definition[:300],
-                    **({"note": note} if note else {})}
+            return {
+                "curie": c.curie,
+                "label": c.label,
+                "ontology": "mondo",
+                "definition": c.definition[:300],
+                **({"note": note} if note else {}),
+            }
         if via == "gene_query":
             g = await self.genes.query_one(_fill(step.get("q", "{1}"), groups))
             return {"curie": g.curie, "label": g.label, "ontology": "ncbigene"} if g else None
@@ -116,11 +139,17 @@ class IdentifierFinder:
             if not cands:
                 return None
             c = cands[0]
-            return {"curie": c["curie"], "label": c["label"], "ontology": c["ontology"], "definition": c.get("definition", "")[:300]}
+            return {
+                "curie": c["curie"],
+                "label": c["label"],
+                "ontology": c["ontology"],
+                "definition": c.get("definition", "")[:300],
+            }
         return None
 
     async def resolve(self, text: str) -> list[dict]:
         """Find identifiers in the text and say what each refers to (or that it could not be resolved)."""
+
         async def one(f: dict) -> dict:
             pat, groups = f.pop("_pattern"), f.pop("_groups")
             refers: dict[str, Any] | None = None

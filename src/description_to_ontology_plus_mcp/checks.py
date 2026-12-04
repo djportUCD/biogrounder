@@ -201,14 +201,20 @@ def json_schemas() -> dict[str, dict]:
         guidelines: list[Guideline] = Field(default_factory=list)
 
     out = {}
-    for name, model in (("example", Example), ("dictionary", DictionaryFile), ("guidelines", GuidelinesFile),
-                        ("proposal", Proposal)):
+    for name, model in (
+        ("example", Example),
+        ("dictionary", DictionaryFile),
+        ("guidelines", GuidelinesFile),
+        ("proposal", Proposal),
+    ):
         schema = model.model_json_schema()
         schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-        schema["title"] = {"example": "Worked example (knowledge/examples/*.yaml)",
-                           "dictionary": "Learning dictionary (knowledge/dictionary.yaml)",
-                           "guidelines": "Curation guidelines (knowledge/guidelines.yaml)",
-                           "proposal": "Change proposal (knowledge/proposals/*.yaml)"}[name]
+        schema["title"] = {
+            "example": "Worked example (knowledge/examples/*.yaml)",
+            "dictionary": "Learning dictionary (knowledge/dictionary.yaml)",
+            "guidelines": "Curation guidelines (knowledge/guidelines.yaml)",
+            "proposal": "Change proposal (knowledge/proposals/*.yaml)",
+        }[name]
         out[name] = schema
     return out
 
@@ -233,21 +239,28 @@ def _tests_available() -> bool:
 def list_tests(repository: str = DEFAULT_REPOSITORY) -> dict[str, Any]:
     """Every test file with its purpose and test names, read from the source (no code is run)."""
     if not _tests_available():
-        return {"available": False, "where": f"https://github.com/{repository}/tree/main/tests",
-                "note": "This install has no tests folder; read them on GitHub."}
+        return {
+            "available": False,
+            "where": f"https://github.com/{repository}/tree/main/tests",
+            "note": "This install has no tests folder; read them on GitHub.",
+        }
     files = []
     for p in sorted(TESTS_DIR.glob("test_*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"))
-        tests = [{"name": n.name, "about": (ast.get_docstring(n) or "").split("\n")[0]}
-                 for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")]
-        files.append({"file": p.name, "about": (ast.get_docstring(tree) or "").strip(), "tests": tests,
-                      "live": "live" in p.stem})
+        tests = [
+            {"name": n.name, "about": (ast.get_docstring(n) or "").split("\n")[0]}
+            for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")
+        ]
+        files.append(
+            {"file": p.name, "about": (ast.get_docstring(tree) or "").strip(), "tests": tests, "live": "live" in p.stem}
+        )
     return {
         "available": True,
         "files": files,
         "how": "Offline tests answer from recorded outside services (tests/conftest.py), so they are fast and "
-               "repeatable. Live tests (test_live.py) ask the real services. Worked examples in knowledge/examples "
-               "are scored with evaluate (server-side model) or get_test_cases + score_answer (any AI).",
+        "repeatable. Live tests (test_live.py) ask the real services. Worked examples in knowledge/examples "
+        "are scored with evaluate (server-side model) or get_test_cases + score_answer (any AI).",
         "online": f"https://github.com/{repository}/tree/main/tests",
     }
 
@@ -285,8 +298,17 @@ def run_tests(selection: list[str] | None = None, live: bool = False, timeout: f
         if file not in known or (func and not re.fullmatch(r"test_\w+", func)):
             raise KeyError(f"unknown test '{s}'; see list_tests")
         targets.append(str(TESTS_DIR / file) + (f"::{func}" if func else ""))
-    cmd = [sys.executable, "-m", "pytest", "-q", "-rfE", "--no-header", "-p", "no:cacheprovider",
-           *(targets or [str(TESTS_DIR)])]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-rfE",
+        "--no-header",
+        "-p",
+        "no:cacheprovider",
+        *(targets or [str(TESTS_DIR)]),
+    ]
     if not live:
         cmd += ["-m", "not live"]
     try:
@@ -300,8 +322,15 @@ def run_tests(selection: list[str] | None = None, live: bool = False, timeout: f
 
 # ================================================================ proposals
 ProposalKind = Literal["example", "dictionary", "guideline", "source", "test", "code", "other"]
-LABELS = {"example": "gold-example", "dictionary": "dictionary", "guideline": "guideline", "source": "source",
-          "test": "test", "code": "code-change", "other": "proposal"}
+LABELS = {
+    "example": "gold-example",
+    "dictionary": "dictionary",
+    "guideline": "guideline",
+    "source": "source",
+    "test": "test",
+    "code": "code-change",
+    "other": "proposal",
+}
 
 
 class Proposal(BaseModel):
@@ -310,10 +339,17 @@ class Proposal(BaseModel):
     kind: ProposalKind
     title: str = Field(description="One line, e.g. 'Ground mouse obesity to MP:0001261, not HP:0001513'.")
     problem: str = Field(description="What went wrong or is missing, with the text or run that shows it.")
-    diagnosis: str = Field(default="", description="Why it happened, as far as you can tell (which step, which rule, which test).")
-    change: str = Field(default="", description="The proposed change: YAML for knowledge files, a unified diff or plain "
-                                                "description for code. Keep it short and exact.")
-    evidence: list[str] = Field(default_factory=list, description="Run IDs, test names, IDs, PMIDs or links that support it.")
+    diagnosis: str = Field(
+        default="", description="Why it happened, as far as you can tell (which step, which rule, which test)."
+    )
+    change: str = Field(
+        default="",
+        description="The proposed change: YAML for knowledge files, a unified diff or plain "
+        "description for code. Keep it short and exact.",
+    )
+    evidence: list[str] = Field(
+        default_factory=list, description="Run IDs, test names, IDs, PMIDs or links that support it."
+    )
     created: str = ""
     by: str = Field(default="", description="Who or what drafted it (e.g. the AI app and model). Optional.")
 
@@ -353,8 +389,11 @@ def propose_change(root: Path, proposal: Proposal, repository: str = DEFAULT_REP
     path.write_bytes(_dump_yaml(proposal.model_dump()).encode("utf-8"))
 
     # Fill the fields of the "proposal" issue form (.github/ISSUE_TEMPLATE/proposal.yml) by their ids.
-    drafted = ("Drafted with the MCP server's propose_change tool" + (f" by {proposal.by}" if proposal.by else "")
-               + ". Please review before acting on it.")
+    drafted = (
+        "Drafted with the MCP server's propose_change tool"
+        + (f" by {proposal.by}" if proposal.by else "")
+        + ". Please review before acting on it."
+    )
     fields = {
         "problem": proposal.problem,
         "diagnosis": proposal.diagnosis,
@@ -367,16 +406,20 @@ def propose_change(root: Path, proposal: Proposal, repository: str = DEFAULT_REP
         if over > 0 and len(fields[key]) > 200:
             keep = max(200, len(fields[key]) - over - 120)
             fields[key] = fields[key][:keep] + f"\n…(cut: the full text is in {path.name}; attach that file)"
-    params = {"template": "proposal.yml", "title": f"[{proposal.kind}] {proposal.title}",
-              "labels": LABELS[proposal.kind], **{k: v for k, v in fields.items() if v.strip()}}
+    params = {
+        "template": "proposal.yml",
+        "title": f"[{proposal.kind}] {proposal.title}",
+        "labels": LABELS[proposal.kind],
+        **{k: v for k, v in fields.items() if v.strip()},
+    }
     url = f"https://github.com/{repository}/issues/new?" + urlencode(params)
     return {
         "saved": str(path),
         "format_problems": problems,
         "submit_url": url,
         "next": "Nothing has been sent. Show the person the proposal and the link; they open it, read it, and "
-                "submit the issue themselves if they agree. Maintainers review it like any other contribution."
-                + (" Fix the format problems first." if problems else ""),
+        "submit the issue themselves if they agree. Maintainers review it like any other contribution."
+        + (" Fix the format problems first." if problems else ""),
     }
 
 
@@ -385,5 +428,7 @@ def list_proposals(root: Path) -> list[dict[str, Any]]:
     out = []
     for p in sorted(folder.glob("*.yaml")) if folder.exists() else []:
         data = _load_yaml(p.read_text(encoding="utf-8")) or {}
-        out.append({"file": p.name, "kind": data.get("kind"), "title": data.get("title"), "created": data.get("created")})
+        out.append(
+            {"file": p.name, "kind": data.get("kind"), "title": data.get("title"), "created": data.get("created")}
+        )
     return out

@@ -56,3 +56,6 @@ ignore = [
   "PT018",    # composite asserts read fine in tests
   "PERF401",  # explicit loops are clearer where each item needs several lines
 ]
+
+[tool.ruff.format]
+line-ending = "lf"

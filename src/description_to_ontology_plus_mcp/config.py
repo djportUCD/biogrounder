@@ -59,19 +59,31 @@ class Settings:
     # Base URL of an OpenAI-compatible server, when not the provider's usual one (e.g. another port or host).
     llm_url: str | None = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_LLM_URL") or None)
     max_tokens: int | None = field(
-        default_factory=lambda: int(v) if (v := os.environ.get("DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS", "").strip()) else None
+        default_factory=lambda: (
+            int(v) if (v := os.environ.get("DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS", "").strip()) else None
+        )
     )
     effort: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_EFFORT", "high"))  # Claude only
     # Claude only: "default" lets the API re-run a declined request on a fallback model; "off" disables it.
     fallbacks: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_FALLBACKS", "default"))
-    ols_base: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_OLS_URL", "https://www.ebi.ac.uk/ols4"))
-    mygene_base: str = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_MYGENE_URL", "https://mygene.info/v3"))
-    http_timeout: float = field(default_factory=lambda: float(os.environ.get("DESCRIPTION_TO_ONTOLOGY_HTTP_TIMEOUT", "30")))
+    ols_base: str = field(
+        default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_OLS_URL", "https://www.ebi.ac.uk/ols4")
+    )
+    mygene_base: str = field(
+        default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_MYGENE_URL", "https://mygene.info/v3")
+    )
+    http_timeout: float = field(
+        default_factory=lambda: float(os.environ.get("DESCRIPTION_TO_ONTOLOGY_HTTP_TIMEOUT", "30"))
+    )
     # Comma list of route groups to expose: "analyze", "refine".
     routes: tuple[str, ...] = field(
         default_factory=lambda: tuple(
-            r.strip() for r in os.environ.get("DESCRIPTION_TO_ONTOLOGY_ROUTES", "analyze,refine").split(",") if r.strip()
+            r.strip()
+            for r in os.environ.get("DESCRIPTION_TO_ONTOLOGY_ROUTES", "analyze,refine").split(",")
+            if r.strip()
         )
     )
     # If set, REST refine endpoints require header `Authorization: Bearer <token>`.
-    admin_token: str | None = field(default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN") or None)
+    admin_token: str | None = field(
+        default_factory=lambda: os.environ.get("DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN") or None
+    )

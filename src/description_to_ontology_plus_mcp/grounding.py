@@ -35,7 +35,9 @@ class Grounder:
     async def ground(self, mention: Mention, ontologies: list[str] | None = None) -> Grounding:
         cfg = self.store.config
         ontos = [o.lower() for o in (ontologies or self.store.ontologies_for(mention.kind))]
-        queries = list(dict.fromkeys(q for q in [mention.query, mention.text, *mention.alt_queries] if q and q.strip()))[:4]
+        queries = list(
+            dict.fromkeys(q for q in [mention.query, mention.text, *mention.alt_queries] if q and q.strip())
+        )[:4]
 
         tasks, labels = [], []
         ols_ontos = [o for o in ontos if o != "ncbigene"]

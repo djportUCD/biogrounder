@@ -17,8 +17,18 @@ def run(coro):
 def test_codes_from_xrefs_groups_by_system(knowledge_dir):
     systems = Engine(Settings()).store.config["code_systems"]
     codes = codes_from_xrefs(
-        ["OMIM:310200", "Orphanet:98896", "ICD10CM:G71.01", "MESH:D020388", "UMLS:C0013264", "SCTID:76670001",
-         "DOID:11723", "OMIM:310200", "nonsense", "NOPE:1"],
+        [
+            "OMIM:310200",
+            "Orphanet:98896",
+            "ICD10CM:G71.01",
+            "MESH:D020388",
+            "UMLS:C0013264",
+            "SCTID:76670001",
+            "DOID:11723",
+            "OMIM:310200",
+            "nonsense",
+            "NOPE:1",
+        ],
         systems,
     )
     assert codes["OMIM"] == ["310200"]  # de-duplicated
@@ -35,8 +45,10 @@ def test_cas_check_digit():
 
 
 def test_identifiers_written_in_text_are_found_and_resolved(knowledge_dir, fake_services):
-    text = ("Patients (OMIM 310200; ICD-10 G71.01) carry DMD variants; see HGNC:2928 / ENSG00000198947. "
-            "Unrelated: CFTR rs113993960. Tyrosine (CAS 60-18-4) but not 60-18-5. MONDO:0010679. PMID 12345678.")
+    text = (
+        "Patients (OMIM 310200; ICD-10 G71.01) carry DMD variants; see HGNC:2928 / ENSG00000198947. "
+        "Unrelated: CFTR rs113993960. Tyrosine (CAS 60-18-4) but not 60-18-5. MONDO:0010679. PMID 12345678."
+    )
 
     async def go():
         engine = Engine(Settings())
@@ -63,9 +75,19 @@ def test_recorded_analysis_carries_codes_and_a_grouped_answer(knowledge_dir, fak
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "DMD mutations (OMIM 310200) cause Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
+            "DMD mutations (OMIM 310200) cause Duchenne muscular dystrophy.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
             [
-                {"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
+                {
+                    "mention": "Duchenne muscular dystrophy",
+                    "kind": "disease",
+                    "curie": "MONDO:0010679",
+                    "confidence": 0.95,
+                },
                 {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
             ],
         )
@@ -87,9 +109,19 @@ def test_every_term_lists_its_own_id_and_monarch_codes_and_links(knowledge_dir, 
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "DMD mutations cause Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
+            "DMD mutations cause Duchenne muscular dystrophy.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
             [
-                {"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
+                {
+                    "mention": "Duchenne muscular dystrophy",
+                    "kind": "disease",
+                    "curie": "MONDO:0010679",
+                    "confidence": 0.95,
+                },
                 {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
             ],
         )
@@ -101,13 +133,24 @@ def test_every_term_lists_its_own_id_and_monarch_codes_and_links(knowledge_dir, 
     assert disease.codes["MONDO"] == ["0010679"]  # its own ID, not only its cross-references
     assert disease.codes["NANDO"] == ["1200488"] and "C75482" in disease.codes["NCI Thesaurus"]  # from Monarch
     assert [r for r in disease.related if r["source"] == "monarch"] == [
-        {"relation": "caused by", "id": "HGNC:2928", "label": "DMD", "source": "monarch"}]
+        {"relation": "caused by", "id": "HGNC:2928", "label": "DMD", "source": "monarch"}
+    ]
     # Curated Monarch tables add medical actions (MAxO annotations) and the DisMech mechanism page.
     actions = [r for r in disease.related if r["source"] == "maxo-annotations"]
-    assert actions[0] == {"relation": "treats", "id": "MAXO:0000011", "label": "physical therapy", "source": "maxo-annotations",
-                          "for_phenotype": "HP:0001324", "evidence": "TAS", "reference": "PMID:20301468"}
+    assert actions[0] == {
+        "relation": "treats",
+        "id": "MAXO:0000011",
+        "label": "physical therapy",
+        "source": "maxo-annotations",
+        "for_phenotype": "HP:0001324",
+        "evidence": "TAS",
+        "reference": "PMID:20301468",
+    }
     [mech] = [r for r in disease.related if r["source"] == "dismech"]
-    assert mech["id"].startswith("https://dismech.monarchinitiative.org/") and mech["references"] == ["PMID:3319190", "PMID:2482925"]
+    assert mech["id"].startswith("https://dismech.monarchinitiative.org/") and mech["references"] == [
+        "PMID:3319190",
+        "PMID:2482925",
+    ]
     assert {"monarch", "maxo-annotations", "dismech"} <= set(disease.sources)
     assert "monarch" in disease.sources
     assert gene.codes["NCBI Gene"] == ["1756"] and gene.codes["UniProt"] == ["P11532"]
@@ -118,14 +161,28 @@ def test_every_term_lists_its_own_id_and_monarch_codes_and_links(knowledge_dir, 
 
 def test_monarch_being_down_never_breaks_an_analysis(knowledge_dir, fake_services):
     from httpx import Response
+
     fake_services.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(
-        return_value=Response(404))
+        return_value=Response(404)
+    )
 
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
-            [{"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95}],
+            "Duchenne muscular dystrophy.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
+            [
+                {
+                    "mention": "Duchenne muscular dystrophy",
+                    "kind": "disease",
+                    "curie": "MONDO:0010679",
+                    "confidence": 0.95,
+                }
+            ],
         )
         await engine.aclose()
         return res
@@ -139,9 +196,19 @@ def test_literature_connections_between_grounded_terms(knowledge_dir, fake_servi
     async def go():
         engine = Engine(Settings())
         res = await engine.record_client_analysis(
-            "DMD mutations cause Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
+            "DMD mutations cause Duchenne muscular dystrophy.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
             [
-                {"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
+                {
+                    "mention": "Duchenne muscular dystrophy",
+                    "kind": "disease",
+                    "curie": "MONDO:0010679",
+                    "confidence": 0.95,
+                },
                 {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
             ],
         )
@@ -152,7 +219,12 @@ def test_literature_connections_between_grounded_terms(knowledge_dir, fake_servi
 
     lit, saved = run(go())
     [c] = lit["connections"]
-    assert (c["subject_id"], c["relation"], c["object_id"], c["publications"]) == ("NCBIGene:1756", "cause", "MONDO:0010679", 812)
+    assert (c["subject_id"], c["relation"], c["object_id"], c["publications"]) == (
+        "NCBIGene:1756",
+        "cause",
+        "MONDO:0010679",
+        812,
+    )
     assert c["example_papers"][0]["pmid"] == 1
     assert "not curated" in lit["note"]
     assert saved.literature_connections == lit["connections"]  # stored on the run

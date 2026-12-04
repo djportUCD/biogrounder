@@ -45,7 +45,7 @@ def _keyring():
 def _read_file() -> dict:
     try:
         return json.loads(KEY_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError, ValueError:
         return {}
 
 

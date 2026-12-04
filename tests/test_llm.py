@@ -32,8 +32,13 @@ def env_keys_only(monkeypatch):
     """Keys come only from environment variables here, never from this computer's credential store."""
     for env in PROVIDER_KEYS:
         monkeypatch.delenv(env, raising=False)
-    monkeypatch.setattr(credentials, "get_key",
-                        lambda source_id, env=None: (os.environ.get(env), "environment") if env and os.environ.get(env) else (None, None))
+    monkeypatch.setattr(
+        credentials,
+        "get_key",
+        lambda source_id, env=None: (
+            (os.environ.get(env), "environment") if env and os.environ.get(env) else (None, None)
+        ),
+    )
 
 
 def settings_for(monkeypatch, brain: str, **env) -> Settings:
@@ -102,17 +107,23 @@ class LocalServer:
         if (body.get("response_format") or {}).get("type") == "json_schema":
             return Response(400, json={"error": {"message": "response_format json_schema is not supported"}})
         content = self.answers.pop(0)
-        return Response(200, json={"choices": [{"index": 0, "finish_reason": "stop",
-                                                "message": {"role": "assistant", "content": content}}]})
+        return Response(
+            200,
+            json={
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}]
+            },
+        )
 
 
 def test_analyze_end_to_end_with_a_local_model(knowledge_dir, fake_services, env_keys_only, monkeypatch):
     wrong = json.dumps({"notes": "forgot the decisions"})
-    server = LocalServer([
-        "<think>Let me read it.</think>\n```json\n" + json.dumps(READING) + "\n```",
-        wrong,                  # does not match the schema: sent back once to fix
-        json.dumps(CHOICE),
-    ])
+    server = LocalServer(
+        [
+            "<think>Let me read it.</think>\n```json\n" + json.dumps(READING) + "\n```",
+            wrong,  # does not match the schema: sent back once to fix
+            json.dumps(CHOICE),
+        ]
+    )
     fake_services.get("http://localhost:11434/v1/models").mock(side_effect=server.models)
     fake_services.post("http://localhost:11434/v1/chat/completions").mock(side_effect=server.chat)
     settings = settings_for(monkeypatch, "ollama")

@@ -28,9 +28,17 @@ CATEGORY = {
     "organism": "biolink:OrganismTaxon",
     "medical_action": "biolink:Procedure",
 }
-PREFIX_CATEGORY = {"MONDO": "biolink:Disease", "DOID": "biolink:Disease", "HP": "biolink:PhenotypicFeature",
-                   "MP": "biolink:PhenotypicFeature", "HGNC": "biolink:Gene", "MGI": "biolink:Gene",
-                   "NCBIGENE": "biolink:Gene", "MAXO": "biolink:Procedure", "CHEBI": "biolink:ChemicalEntity"}
+PREFIX_CATEGORY = {
+    "MONDO": "biolink:Disease",
+    "DOID": "biolink:Disease",
+    "HP": "biolink:PhenotypicFeature",
+    "MP": "biolink:PhenotypicFeature",
+    "HGNC": "biolink:Gene",
+    "MGI": "biolink:Gene",
+    "NCBIGENE": "biolink:Gene",
+    "MAXO": "biolink:Procedure",
+    "CHEBI": "biolink:ChemicalEntity",
+}
 
 # PubTator3 relation types -> Biolink predicates (the original type is kept as original_predicate).
 PUBTATOR_PREDICATE = {
@@ -48,8 +56,13 @@ MONARCH = "infores:monarchinitiative"
 
 
 def _edge(subject: str, predicate: str, obj: str, **extra: Any) -> dict:
-    return {"id": f"{subject}|{predicate}|{obj}", "subject": subject, "predicate": predicate, "object": obj,
-            **{k: v for k, v in extra.items() if v not in (None, [], "")}}
+    return {
+        "id": f"{subject}|{predicate}|{obj}",
+        "subject": subject,
+        "predicate": predicate,
+        "object": obj,
+        **{k: v for k, v in extra.items() if v not in (None, [], "")},
+    }
 
 
 def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
@@ -76,34 +89,72 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
             if src == "monarch" and rid:
                 node(rid, r.get("label"), None)
                 subj, obj = (a.curie, rid) if r.get("relation") == "causes" else (rid, a.curie)
-                edges.append(_edge(subj, "biolink:causes", obj, knowledge_level="knowledge_assertion",
-                                   agent_type="manual_agent", primary_knowledge_source=MONARCH))
+                edges.append(
+                    _edge(
+                        subj,
+                        "biolink:causes",
+                        obj,
+                        knowledge_level="knowledge_assertion",
+                        agent_type="manual_agent",
+                        primary_knowledge_source=MONARCH,
+                    )
+                )
             elif src == "maxo-annotations" and rid:
                 node(rid, r.get("label"), "biolink:Procedure")
-                predicate = ("biolink:treats_or_applied_or_studied_to_treat" if r.get("relation") == "treats"
-                             else "biolink:related_to")
-                edges.append(_edge(rid, predicate, a.curie, original_predicate=r.get("relation"),
-                                   publications=[r["reference"]] if r.get("reference") else None,
-                                   has_evidence=r.get("evidence"), knowledge_level="knowledge_assertion",
-                                   agent_type="manual_agent", primary_knowledge_source=MONARCH,
-                                   qualifiers={"for_phenotype": r["for_phenotype"]} if r.get("for_phenotype") else None))
+                predicate = (
+                    "biolink:treats_or_applied_or_studied_to_treat"
+                    if r.get("relation") == "treats"
+                    else "biolink:related_to"
+                )
+                edges.append(
+                    _edge(
+                        rid,
+                        predicate,
+                        a.curie,
+                        original_predicate=r.get("relation"),
+                        publications=[r["reference"]] if r.get("reference") else None,
+                        has_evidence=r.get("evidence"),
+                        knowledge_level="knowledge_assertion",
+                        agent_type="manual_agent",
+                        primary_knowledge_source=MONARCH,
+                        qualifiers={"for_phenotype": r["for_phenotype"]} if r.get("for_phenotype") else None,
+                    )
+                )
     for c in run.literature_connections:
         s, o = c.get("subject_id"), c.get("object_id")
         if not (s and o):
             continue
         node(s, c.get("subject"), None)
         node(o, c.get("object"), None)
-        edges.append(_edge(s, PUBTATOR_PREDICATE.get(c["relation"], "biolink:related_to"), o,
-                           original_predicate=c["relation"], publication_count=c.get("publications"),
-                           publications=[f"PMID:{p['pmid']}" for p in c.get("example_papers", []) if p.get("pmid")],
-                           knowledge_level="not_provided", agent_type="text_mining_agent",
-                           primary_knowledge_source="infores:pubtator"))
+        edges.append(
+            _edge(
+                s,
+                PUBTATOR_PREDICATE.get(c["relation"], "biolink:related_to"),
+                o,
+                original_predicate=c["relation"],
+                publication_count=c.get("publications"),
+                publications=[f"PMID:{p['pmid']}" for p in c.get("example_papers", []) if p.get("pmid")],
+                knowledge_level="not_provided",
+                agent_type="text_mining_agent",
+                primary_knowledge_source="infores:pubtator",
+            )
+        )
     for rel in run.relations:  # statements the language model read from the text, mapped onto grounded terms
         s, o = by_mention.get(norm(rel.subject)), by_mention.get(norm(rel.object))
         if s and o and s != o:
-            edges.append(_edge(s, "biolink:related_to", o, original_predicate=rel.predicate,
-                               knowledge_level="prediction", agent_type="automated_agent", ai_generated=True,
-                               supporting_text=rel.evidence or None, primary_knowledge_source="infores:description-to-ontology"))
+            edges.append(
+                _edge(
+                    s,
+                    "biolink:related_to",
+                    o,
+                    original_predicate=rel.predicate,
+                    knowledge_level="prediction",
+                    agent_type="automated_agent",
+                    ai_generated=True,
+                    supporting_text=rel.evidence or None,
+                    primary_knowledge_source="infores:description-to-ontology",
+                )
+            )
     return {"nodes": list(nodes.values()), "edges": edges}
 
 

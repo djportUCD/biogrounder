@@ -54,7 +54,10 @@ class GeneClient:
             return hit[0].model_copy() if hit else None
         try:
             r = await self._send(
-                f"{self.base}/gene/{gene_id}", params={"fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"}
+                f"{self.base}/gene/{gene_id}",
+                params={
+                    "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"
+                },
             )
             if r.status_code == 404:
                 return None
@@ -103,8 +106,14 @@ class GeneClient:
             hit = self._cache[key]
             return hit[0].model_copy() if hit else None
         try:
-            r = await self._send(f"{self.base}/query", params={
-                "q": q, "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary", "size": 1})
+            r = await self._send(
+                f"{self.base}/query",
+                params={
+                    "q": q,
+                    "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary",
+                    "size": 1,
+                },
+            )
             r.raise_for_status()
             hits = [h for h in r.json().get("hits", []) if h.get("entrezgene")]
         except httpx.HTTPError:

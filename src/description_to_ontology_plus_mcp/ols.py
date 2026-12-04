@@ -36,7 +36,9 @@ class TermDetail(Candidate):
 class OLSClient:
     def __init__(self, base_url: str = "https://www.ebi.ac.uk/ols4", timeout: float = 30.0):
         self.base = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout, limits=client_limits(), headers={"Accept": "application/json"})
+        self._client = httpx.AsyncClient(
+            timeout=timeout, limits=client_limits(), headers={"Accept": "application/json"}
+        )
         self._cache = RequestCache()
         self._sem = asyncio.Semaphore(4)  # be polite to a free public service
 
@@ -155,7 +157,9 @@ class OLSClient:
         iri = quote(quote(term.iri, safe=""), safe="")  # OLS wants the IRI encoded twice in the path
         out: set[str] = set()
         for page in range(6):
-            data = await self._get(f"/api/ontologies/{term.ontology}/terms/{iri}/{relation}", {"size": 200, "page": page})
+            data = await self._get(
+                f"/api/ontologies/{term.ontology}/terms/{iri}/{relation}", {"size": 200, "page": page}
+            )
             for t in (data or {}).get("_embedded", {}).get("terms", []):
                 if t.get("obo_id"):
                     out.add(t["obo_id"])

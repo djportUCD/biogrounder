@@ -56,8 +56,13 @@ def _same(curie: str, targets: set[str], equivalents: Mapping[str, str]) -> str 
 SIMILAR = 0.6  # Jaccard over PHENIO ancestors: about 0.97 for parent and child, 0.3 for unrelated terms
 
 
-def nearness(a: str, b: str, ancestors: Mapping[str, set[str]], parents: Mapping[str, set[str]],
-             similarity: Mapping[tuple[str, str], float] | None = None) -> str | None:
+def nearness(
+    a: str,
+    b: str,
+    ancestors: Mapping[str, set[str]],
+    parents: Mapping[str, set[str]],
+    similarity: Mapping[tuple[str, str], float] | None = None,
+) -> str | None:
     """How predicted term a relates to expected term b: broader, narrower or sibling in the ontology's own
     hierarchy, else similar (close by semantic similarity, e.g. the mouse MP term for a human HP one), or None."""
     if a in ancestors.get(b, set()):
@@ -116,14 +121,30 @@ def score_example(
         for exp in missed:
             rel = nearness(p, exp.curie, ancestors, parents, similarity)
             if rel:
-                near_misses.append({"expected": exp.curie, "label": exp.label, "chosen": p, "chosen_is": rel,
-                                    **({"similarity": similarity[(p, exp.curie)]}
-                                       if similarity and (p, exp.curie) in similarity else {})})
+                near_misses.append(
+                    {
+                        "expected": exp.curie,
+                        "label": exp.label,
+                        "chosen": p,
+                        "chosen_is": rel,
+                        **(
+                            {"similarity": similarity[(p, exp.curie)]}
+                            if similarity and (p, exp.curie) in similarity
+                            else {}
+                        ),
+                    }
+                )
                 if rel in ("broader", "narrower"):
                     half_credit += 0.5
                 break
-        extra_detail.append({"curie": p, "label": next((a.label for a in chosen if a.curie == p), None),
-                             "near": rel, "forbidden": any(x.get("curie") == p for x in forbidden_found)})
+        extra_detail.append(
+            {
+                "curie": p,
+                "label": next((a.label for a in chosen if a.curie == p), None),
+                "near": rel,
+                "forbidden": any(x.get("curie") == p for x in forbidden_found),
+            }
+        )
     half_credit = min(half_credit, 0.5 * len(missed))
 
     tp, fp, fn = len(found), len(extra), len(missed)
@@ -137,7 +158,10 @@ def score_example(
         "near_misses": near_misses,
         "forbidden_found": forbidden_found,
         "unsupported_by_text": [a.curie for a in chosen if a.text_support == "none"],
-        "tp": tp, "fp": fp, "fn": fn, "half_credit": half_credit,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "half_credit": half_credit,
         "precision": round(tp / (tp + fp), 3) if tp + fp else None,
         "recall": round(tp / (tp + fn), 3) if tp + fn else None,
         "jaccard": round(tp / union, 3),

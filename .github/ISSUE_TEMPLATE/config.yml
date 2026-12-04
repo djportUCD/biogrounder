@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Ideas and questions
+    url: https://github.com/djportUCD/biogrounder/discussions
+    about: Not a bug or a concrete proposal yet? Start a discussion.
   - name: How the project is tested
     url: https://github.com/djportUCD/biogrounder/blob/main/TESTING.md
     about: The test suite, the worked-example format and how answers are scored.

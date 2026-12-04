@@ -125,6 +125,7 @@ def test_every_tool_answer_passes_through_its_schema_unchanged(knowledge_dir, fa
         await call("run_tests", selection=["test_nope.py"])
         await call("propose_change", proposal=checks.Proposal(kind="other", title="t", problem="p"))
         await call("list_proposals")
+        await call("share_improvements", by="test")
 
     asyncio.run(go())
     every = {t.name for t in asyncio.run(server.list_tools())}

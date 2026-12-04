@@ -1,0 +1,25 @@
+title: "[Idea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing! Ideas, half-finished improvements and "I changed this in my copy and it works
+        better" are all welcome here. If you already have the change, a pull request is even better
+        (see CONTRIBUTING.md); `biogrounder share` drafts one from what you taught it locally.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would make it better?
+      description: What you want it to do, or what you changed.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: An example
+      description: A text, a term or an ID where it matters, and what a good answer looks like.
+  - type: textarea
+    id: change
+    attributes:
+      label: Your change, if you made one
+      description: A link to your fork or branch, a diff, or a description.

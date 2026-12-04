@@ -130,8 +130,10 @@ RunOut = _from_model(
     "needs review, if it does. `references` groups the terms by category.",
     references=dict[str, list[dict[str, Any]]],
 )
-ExampleOut = _from_model(Example, "ExampleOut", "A worked example: the text, what must be found and what must not.")
-GuidelineOut = _from_model(Guideline, "GuidelineOut", "A plain-language curation rule.")
+ExampleOut = _from_model(
+    Example, "ExampleOut", "A worked example: the text, what must be found and what must not.", share_hint=str
+)
+GuidelineOut = _from_model(Guideline, "GuidelineOut", "A plain-language curation rule.", share_hint=str)
 
 
 # ------------------------------------------------------------------ one per tool (or family of tools)
@@ -415,6 +417,7 @@ class RunsOut(Out, total=False):
 class EntryOut(Out, total=False):
     entry: DictionaryEntry
     changed: bool
+    share_hint: str  # improvements on this machine that could be shared with the project (share_improvements)
 
 
 @_open
@@ -427,6 +430,7 @@ class FeedbackOut(Out, total=False):
     recorded: list[DictionaryEntry]
     problems: list[str]
     run_status: str | None
+    share_hint: str
 
 
 @_open
@@ -474,6 +478,15 @@ class ProposalOut(Out, total=False):
     format_problems: list[str]
     submit_url: str
     next: str
+
+
+@_open
+class ShareOut(ProposalOut, total=False):
+    """A proposal drafted from local improvements, or just `note` (and `counts`) when there is nothing to share."""
+
+    counts: dict[str, int]
+    review_first: str
+    note: str
 
 
 @_open

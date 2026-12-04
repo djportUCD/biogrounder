@@ -1,5 +1,5 @@
 biogrounder
-Academic Research and Education Use Licence, version 1.0
+Academic Research and Education Use Licence, version 1.1
 
 Copyright (c) 2026 the biogrounder contributors. All rights reserved
 except as granted below.
@@ -37,6 +37,12 @@ except as granted below.
       not grant any rights to that data. You must follow each source's own licence and terms of
       use. Some, such as SNOMED CT, UMLS, ICD, MedDRA and DrugBank, need a separate licence for
       some uses.
+   e. Share improvements back. If you share a modified version of the Software with anyone, or
+      let others use a modified version over a network, you must also offer your changes to the
+      copyright holders, within 30 days of first doing so: open a pull request in the repository
+      (https://github.com/djportUCD/biogrounder), or an issue there that links to your changes or
+      attaches them. Changes you only use yourself do not have to be offered, but are welcome
+      (the share_improvements tool and `biogrounder share` draft them for you).
 
 4. Commercial Use
 
@@ -61,6 +67,17 @@ except as granted below.
 
    If you breach this licence, your rights under it end automatically. They are restored if you
    correct the breach within 30 days of becoming aware of it.
+
+8. Contributions
+
+   Anything you submit to the repository (pull requests, issues, proposals, worked examples,
+   dictionary entries, guidelines) is offered under this licence. By submitting it, you also
+   give the copyright holders permission to include it in the Software and to distribute it as
+   part of the Software under this licence, under any later version of it, and under the
+   separate written permissions for Commercial Use described in section 4. You keep the
+   copyright in what you wrote. Add a "Signed-off-by:" line to your commits (git commit -s) to
+   certify the Developer Certificate of Origin 1.1 (https://developercertificate.org): that you
+   wrote the contribution or otherwise have the right to submit it under these terms.
 
 This licence is not an open-source licence as defined by the Open Source Initiative, because
 it restricts the field of use.

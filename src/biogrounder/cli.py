@@ -104,6 +104,10 @@ def main(argv: list[str] | None = None) -> None:
     sc.add_argument("example")
     sc.add_argument("ids", nargs="*")
     sc.add_argument("--run")
+    sh = sub.add_parser(
+        "share", help="draft one suggestion for the project from what you improved locally (nothing is sent)"
+    )
+    sh.add_argument("--by", default="", help="who drafted it (optional)")
     sub.add_parser("status", help="show configuration")
 
     sub.add_parser("sources", help="list the outside sources and whether each is active")
@@ -240,6 +244,12 @@ async def _run_command(args, settings: Settings) -> None:
                     print(f"    -> then run: {s['how_to_enable']['store_it']}")
         elif args.cmd == "ask":
             _print(await engine.ask_source(args.source, args.query, args.kind, args.limit))
+        elif args.cmd == "share":
+            from . import __version__, checks
+
+            store = engine.store
+            repo = store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
+            _print(checks.share_improvements(store.root, repo, args.by, __version__))
         elif args.cmd == "evaluate":
             _print(await engine.evaluate())
         elif args.cmd == "benchmark":

@@ -58,6 +58,37 @@ jobs:
           cat links-report.md >> "$GITHUB_STEP_SUMMARY"
           if grep -qE "^### Broken links|is no longer found" links-report.md; then echo "broken=true" >> "$GITHUB_OUTPUT"; fi
 
+      - name: Forks with changes that are not here
+        id: forks
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          uv run python scripts/check_forks.py --report forks-report.md
+          code=$?
+          set -e
+          if [ "$code" -ge 2 ]; then echo "crashed=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$code" = 1 ]; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
+          cat forks-report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: Tell the maintainers about new fork changes (once per change)
+        if: steps.forks.outputs.found == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker="$(grep -o '<!-- forks: .* -->' forks-report.md)"
+          gh label create forks --color 0E8A16 --description "A public fork has changes that are not here" 2>/dev/null || true
+          number="$(gh issue list --label forks --state open --json number -q '.[0].number')"
+          if [ -n "$number" ]; then
+            last="$(gh issue view "$number" --json body,comments --jq '([.body] + [.comments[].body]) | last')"
+            if printf '%s' "$last" | grep -qF -- "$marker"; then echo "No new fork changes since the last report."; exit 0; fi
+            gh issue comment "$number" --body-file forks-report.md
+          else
+            gh issue create --title "Forks with changes that are not here" --label forks --body-file forks-report.md
+          fi
+
       - name: Offer the fixes as a pull request
         id: pr
         continue-on-error: true
@@ -91,13 +122,15 @@ jobs:
         # always(): report even when an earlier step failed (a failed step would otherwise skip this one).
         if: >-
           always() && !cancelled() && (steps.live.outcome == 'failure' || steps.links.outputs.broken == 'true'
-          || steps.links.outputs.crashed == 'true' || steps.links.outcome == 'failure' || steps.pr.outcome == 'failure')
+          || steps.links.outputs.crashed == 'true' || steps.links.outcome == 'failure' || steps.pr.outcome == 'failure'
+          || steps.forks.outputs.crashed == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           LIVE: ${{ steps.live.outcome }}
           LINKS: ${{ steps.links.outcome }}
           PR: ${{ steps.pr.outcome }}
+          FORKS_CRASHED: ${{ steps.forks.outputs.crashed }}
         run: |
           set -euo pipefail
           touch links-report.md live.txt
@@ -106,6 +139,10 @@ jobs:
             if [ "$LINKS" = failure ] || grep -q "check itself failed" links-report.md; then
               echo
               echo "- The link and pin check itself failed; see the run log."
+            fi
+            if [ "$FORKS_CRASHED" = true ]; then
+              echo
+              echo "- The fork check itself failed; see the run log."
             fi
             if [ "$PR" = failure ]; then
               echo

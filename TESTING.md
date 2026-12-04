@@ -35,6 +35,8 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_namo.py` | The NAMO source: model systems found, abstract classes not offered, answers verified. |
 | `test_benchmarks.py` | Reading BC5CDR and CRAFT (both annotation formats) and scoring against the experts' IDs, from miniature copies; spelling variants and exact-synonym search. |
 | `test_check_upstream.py` | The upstream watch's link check: which links count (not code, not API bases), that only a chain of permanent redirects counts as moved, and that `--fix` rewrites exactly the links it checked, keeping punctuation and leaving longer URLs and code alone. |
+| `test_share.py` | Giving back: local improvements (person-confirmed entries, learned ones seen twice, new examples and guidelines) become one proposal with no local paths in it; the repository folder itself points to a pull request; teaching tools add `share_hint`. |
+| `test_check_forks.py` | The weekly fork watch lists only forks ahead of `main`, and fork authors' text can neither mention anyone nor break out of its code span. |
 | `test_live.py` | The same against the real services, plus the downloaded files (MAxO annotations, DisMech, NAMO) and the benchmark corpora still parsing. Run weekly by the upstream watch, which opens an `upstream` issue when one fails. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,

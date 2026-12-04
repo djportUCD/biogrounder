@@ -9,6 +9,7 @@ Set BIOGROUNDER_ROUTES=analyze to expose only the first route (e.g. on a shared 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -65,6 +66,7 @@ from .outputs import (
     RunTestsOut,
     ScanOut,
     ScoreOut,
+    ShareOut,
     SourceOut,
     SourcesOut,
     StatusOut,
@@ -241,6 +243,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "refine_add_guideline",
             "refine_review_entry",
             "propose_change",
+            "share_improvements",
         ],
         _RECORDS_LOCAL,
     ),
@@ -255,6 +258,13 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
         _DESTRUCTIVE,
     ),
 }
+
+
+def _hinted(root: Path, result: dict[str, Any]) -> dict[str, Any]:
+    """Add `share_hint` to a successful answer when this machine has improvements the project does not."""
+    if isinstance(result, dict) and "error" not in result and (hint := checks.share_hint(root)):
+        result["share_hint"] = hint
+    return result
 
 
 def _err(exc: Exception) -> dict[str, Any]:
@@ -580,7 +590,10 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             Say why in `note`."""
             if not engine().store.config.get("learning", {}).get("auto_learn", True):
                 return {"error": "learning is switched off in knowledge/config.yaml (learning.auto_learn)"}
-            return await engine().learn_term(phrase, curie, kind, note, status="learned", source="ai")
+            return _hinted(
+                engine().store.root,
+                await engine().learn_term(phrase, curie, kind, note, status="learned", source="ai"),
+            )
 
         @tool()
         def lookup_dictionary(phrase: str) -> EntriesOut:
@@ -597,7 +610,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             Correct IDs are verified, then stored as confirmed/rejected entries in the learning dictionary (knowledge/dictionary.yaml) and
             shown as precedent in future analyses. If run_id is given, the run is corrected and marked reviewed."""
             try:
-                return await engine().feedback(run_id, corrections)
+                return _hinted(engine().store.root, await engine().feedback(run_id, corrections))
             except KeyError as exc:
                 return _err(exc)
 
@@ -615,7 +628,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         ) -> ExampleOut:
             """Save a (reviewed) run as a worked example in knowledge/examples/ so similar texts learn from it."""
             try:
-                return engine().promote_run(run_id, title, notes, tags).model_dump()
+                return _hinted(engine().store.root, engine().promote_run(run_id, title, notes, tags).model_dump())
             except KeyError as exc:
                 return _err(exc)
 
@@ -687,7 +700,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         def refine_add_guideline(text: str, kinds: list[str] | None = None) -> GuidelineOut:
             """Add a plain-language curation rule, e.g. 'For mouse models, ground phenotypes to MP rather than HP.'
             `kinds` limits it to concept kinds (e.g. ['phenotype'])."""
-            return engine().store.add_guideline(text, kinds).model_dump()
+            return _hinted(engine().store.root, engine().store.add_guideline(text, kinds).model_dump())
 
         @tool()
         def refine_list_guidelines() -> GuidelinesOut:
@@ -709,7 +722,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         def refine_review_entry(phrase: str, curie: str, verdict: str, note: str = "") -> EntryOut:
             """A person's verdict on a dictionary entry: verdict='confirmed' or 'rejected'."""
-            return engine().review_entry(phrase, curie, verdict, note)
+            return _hinted(engine().store.root, engine().review_entry(phrase, curie, verdict, note))
 
         @tool()
         def refine_remove_entry(phrase: str, curie: str) -> RemovedOut:
@@ -784,6 +797,18 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             store = engine().store
             repo = store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
             return checks.propose_change(store.root, proposal, repo)
+
+        @tool()
+        def share_improvements(by: str = "") -> ShareOut:
+            """Give back what was improved on this machine: dictionary entries a person confirmed or rejected
+            (and learned ones seen at least twice), new or changed worked examples, and new guidelines that the
+            shared project does not have yet, drafted as ONE proposal with a pre-filled GitHub issue link. Use it
+            when an answer carries `share_hint`, or when the person asks how to contribute. Nothing is sent:
+            show the person what it contains (and `review_first`), and they submit it if they agree.
+            `by`: who drafted it, e.g. the AI app and model."""
+            store = engine().store
+            repo = store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
+            return checks.share_improvements(store.root, repo, by, __version__)
 
         @tool()
         def list_proposals() -> ProposalsOut:

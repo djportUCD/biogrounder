@@ -447,3 +447,122 @@ def list_proposals(root: Path) -> list[dict[str, Any]]:
             {"file": p.name, "kind": data.get("kind"), "title": data.get("title"), "created": data.get("created")}
         )
     return out
+
+
+# ------------------------------------------------------------------ sharing what was improved locally
+def shared_baseline(root: Path) -> Path | None:
+    """The shared knowledge to compare a knowledge folder with: the copy shipped in the installed package, or
+    the repository's knowledge/ when a checkout runs with a separate folder. None when `root` is the
+    repository's own knowledge/: there, git already shows what changed."""
+    from .config import REPO_KNOWLEDGE, SEED_KNOWLEDGE
+
+    root = Path(root).resolve()
+    if (REPO_KNOWLEDGE / "config.yaml").exists() and root == REPO_KNOWLEDGE.resolve():
+        return None
+    for base in (SEED_KNOWLEDGE, REPO_KNOWLEDGE):
+        if (base / "config.yaml").exists() and base.resolve() != root:
+            return base
+    return None
+
+
+def local_improvements(root: Path, baseline: Path) -> dict[str, list]:
+    """What this knowledge folder has that the shared copy does not: dictionary entries a person confirmed or
+    rejected (and learned ones seen at least twice), new or changed worked examples, and new guidelines."""
+    from .knowledge import KnowledgeStore
+    from .textsim import normalize
+
+    mine, shared = KnowledgeStore(root), KnowledgeStore(baseline)
+    known = {(normalize(e.phrase), e.curie, e.status) for e in shared.list_dictionary()}
+    entries = [
+        e
+        for e in mine.list_dictionary()
+        if (normalize(e.phrase), e.curie, e.status) not in known and (e.status != "learned" or e.count >= 2)
+    ]
+    theirs = {ex.id: ex.model_dump() for ex in shared.list_examples()}
+    examples = [ex for ex in mine.list_examples() if theirs.get(ex.id) != ex.model_dump()]
+    rules = {normalize(g.text) for g in shared.list_guidelines()}
+    guidelines = [g for g in mine.list_guidelines() if normalize(g.text) not in rules]
+    return {"dictionary": entries, "examples": examples, "guidelines": guidelines}
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def share_hint(root: Path) -> str | None:
+    """One line saying how many local improvements could be shared, or None when there are none."""
+    baseline = shared_baseline(root)
+    if baseline is None:
+        return None
+    n = sum(len(v) for v in local_improvements(root, baseline).values())
+    if not n:
+        return None
+    return (
+        f"{_plural(n, 'improvement', 'improvements')} on this machine {'is' if n == 1 else 'are'} not in the shared "
+        "project yet. share_improvements drafts them as one suggestion for the maintainers to review "
+        "(nothing is sent unless the person submits it)."
+    )
+
+
+def share_improvements(
+    root: Path, repository: str = DEFAULT_REPOSITORY, by: str = "", version: str = ""
+) -> dict[str, Any]:
+    """Draft one proposal from everything improved locally and not yet shared, saved like propose_change."""
+    baseline = shared_baseline(root)
+    if baseline is None:
+        return {
+            "counts": {},
+            "note": "This is the repository's own knowledge folder, so your changes are already in git: commit "
+            "them on a branch and open a pull request (`git diff knowledge/` shows them).",
+        }
+    found = local_improvements(root, baseline)
+    counts = {k: len(v) for k, v in found.items()}
+    if not any(counts.values()):
+        return {"counts": counts, "note": "Nothing to share: everything here is already in the shared knowledge."}
+
+    entries = [e.model_dump(exclude={"updated"}) for e in found["dictionary"]]
+    rules = [g.model_dump() for g in found["guidelines"]]
+    examples = [ex.model_dump() for ex in found["examples"]]
+    present = [k for k, n in counts.items() if n]
+    if present == ["dictionary"]:
+        kind, change = "dictionary", {"entries": entries}
+    elif present == ["guidelines"]:
+        kind, change = "guideline", {"guidelines": rules}
+    elif present == ["examples"] and len(examples) == 1:
+        kind, change = "example", examples[0]
+    else:
+        kind = "other"
+        change = {
+            **({"dictionary": {"entries": entries}} if entries else {}),
+            **({"guidelines": {"guidelines": rules}} if rules else {}),
+            **({"examples": examples} if examples else {}),
+        }
+    parts = [
+        _plural(counts["dictionary"], "dictionary entry", "dictionary entries") if entries else "",
+        _plural(counts["examples"], "worked example", "worked examples") if examples else "",
+        _plural(counts["guidelines"], "guideline", "guidelines") if rules else "",
+    ]
+    proposal = Proposal(
+        kind=kind,
+        title="Improvements from using BioGrounder: " + ", ".join(p for p in parts if p),
+        problem="These were added or confirmed while using BioGrounder"
+        + (f" {version}" if version else "")
+        + " and are not in the shared knowledge files yet.",
+        diagnosis="Dictionary entries: confirmed = a person said this phrase means this ID; rejected = a person "
+        "said it does not; learned = picked up from use and seen `count` times (only those seen at least twice "
+        "are included).",
+        change=_dump_yaml(change),
+        evidence=[f"compared with the knowledge shipped with biogrounder {version}"] if version else [],
+        by=by,
+    )
+    out = propose_change(root, proposal, repository)
+    out["counts"] = counts
+    out["review_first"] = (
+        "Read it with the person before they submit it: the phrases come from texts analysed on this machine."
+        + (
+            " Worked examples include their full text: submit them only if that text may be published."
+            if examples
+            else ""
+        )
+    )
+    return out

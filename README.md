@@ -439,6 +439,7 @@ and a test calls every tool to check its answer passes through its schema unchan
 | `refine_evaluate` | `POST /refine/evaluate` | Re-run every example (hidden from itself) and report precision / recall |
 | `run_tests` | – | Run the offline test suite (or named tests) and return the results |
 | `run_benchmark` | – | Score grounding against BC5CDR or CRAFT (capped; the CLI runs larger samples) |
+| `share_improvements` | – | Draft one proposal from what was improved on this machine and is not in the project yet |
 | `propose_change`, `list_proposals` | – | Save a proposed fix and get a pre-filled GitHub issue link for people to review |
 
 MCP prompts: `curate` (the full client-side workflow, including the backward check), `diagnose`
@@ -602,6 +603,7 @@ Every command prints JSON. Run `biogrounder <command> --help` for its options.
 | `validate`, `schemas` | Check the knowledge files (exits 1 on errors); write their JSON Schemas |
 | `export` | A saved run as KGX nodes and edges, a GA4GH Phenopacket, or OMOP SOURCE_TO_CONCEPT_MAP rows (`--format`, `--athena`) |
 | `benchmark` | Score grounding against BC5CDR or CRAFT (`--mode normalize|full`, `--mentions`, `--docs`) |
+| `share` | Draft one suggestion for the project from what you improved locally (nothing is sent) |
 | `sources`, `ask` | The outside sources and whether each is on; ask one directly |
 | `status`, `llm`, `keys` | Configuration; model providers and their models; store, list or remove API keys |
 
@@ -691,6 +693,23 @@ uv run ruff check && uv run ruff format --check
 ```
 
 [TESTING.md](TESTING.md) explains what each test checks and how to add one.
+
+### Giving back what you improve
+
+Using BioGrounder improves it on your machine: corrections become confirmed dictionary entries, new
+worked examples and guidelines are saved to `~/.biogrounder/knowledge`. Those help everyone, so the
+server makes them easy to send back instead of leaving them in a private copy or fork:
+
+- Tools that teach it (`learn_term`, `refine_feedback`, `refine_review_entry`, `refine_add_guideline`,
+  `refine_promote_to_example`) add a `share_hint` once you have something the project does not.
+- `share_improvements` (CLI: `biogrounder share`) gathers it all into **one proposal**: the dictionary
+  entries a person confirmed or rejected (and learned ones seen at least twice), new or changed worked
+  examples, and new guidelines, with a pre-filled GitHub issue link. Nothing is sent: you read it and
+  submit it if you agree.
+- For code, open a pull request, or let an AI draft one with `propose_change`. Ideas and questions are
+  welcome in [Discussions](https://github.com/djportUCD/biogrounder/discussions).
+- A weekly check lists public forks that have changes not in `main`, so good work in a fork does not
+  go unnoticed; the maintainers then invite its author to open a pull request.
 
 ### Keeping up with outside sources
 
@@ -858,11 +877,15 @@ these before you redistribute results.
 
 ## Licence
 
-**Academic Research and Education Use Licence 1.0**: see [LICENSE](LICENSE).
+**Academic Research and Education Use Licence 1.1**: see [LICENSE](LICENSE).
 
 - ✅ Free for non-commercial **academic research, teaching and scholarly publication** by
   individuals and non-profit academic or research institutions.
 - ✅ You may modify it and share it under the same licence; cite it and the sources you used.
+- 🔁 **Share improvements back:** if you share a modified version, or let others use one over a
+  network, offer your changes to the project too (a pull request, or an issue linking to them).
+  Changes you only use yourself are welcome but not required.
+- ✍️ Contributions come in under the same licence; sign your commits off (`git commit -s`).
 - ❌ **No commercial use** (companies, paid services, contract research) without separate written
   permission from the copyright holders.
 - No warranty. **Not for clinical decisions.**

@@ -3,6 +3,28 @@
 Every change is reviewed by a maintainer before it is merged. [TESTING.md](TESTING.md) explains how
 the project is tested and how answers are scored.
 
+## Ways to give back
+
+- **Already using it?** Run `share_improvements` (or `biogrounder share`). It gathers what you taught it on
+  your machine (confirmed or rejected dictionary entries, new worked examples, new guidelines) into one
+  proposal with a pre-filled issue. Read it, then submit it.
+- **Changed the code in a copy or fork?** Please open a pull request. The licence asks for this when you
+  share a modified version (section 3e), and it is how your fix reaches everyone.
+- **Not sure yet?** Start a thread in [Discussions](https://github.com/djportUCD/biogrounder/discussions).
+
+## Sign your work
+
+Contributions come in under the project licence (section 8 of [LICENSE](LICENSE)). Sign off each commit
+to certify the [Developer Certificate of Origin](https://developercertificate.org), that you wrote it or
+have the right to submit it:
+
+```bash
+git commit -s -m "Ground ob/ob to MP:0001261"   # adds "Signed-off-by: Your Name <you@example.org>"
+git rebase --signoff main                       # signs off commits you already made on your branch
+```
+
+A check on every pull request looks for the line (automated bot commits are exempt).
+
 ## Check your change
 
 ```bash

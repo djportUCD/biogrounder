@@ -27,8 +27,20 @@ jobs:
           set -euo pipefail
           test "$(podman run --rm description-to-ontology-plus-mcp id -u)" != "0"
           podman run --rm description-to-ontology-plus-mcp python --version | grep -q "Python 3.15"
-          podman run -d --name d2o -p 8000:8000 description-to-ontology-plus-mcp
-          for i in $(seq 1 30); do curl -sf localhost:8000/status > status.json && break; sleep 2; done
-          python3 -c "import json; s = json.load(open('status.json')); assert s['brain'] == 'client', s; print(s)"
+          podman run -d --name d2o description-to-ontology-plus-mcp
+          # Ask the API from inside the container (no dependence on the runner's port forwarding).
+          podman exec d2o python -c "
+          import json, time, urllib.request
+          for _ in range(30):
+              try:
+                  s = json.load(urllib.request.urlopen('http://127.0.0.1:8000/status', timeout=5))
+                  break
+              except OSError:
+                  time.sleep(2)
+          else:
+              raise SystemExit('the API never answered')
+          assert s['brain'] == 'client', s
+          print(s)
+          "
       - if: always()
         run: podman logs d2o || true

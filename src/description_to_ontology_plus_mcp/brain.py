@@ -144,7 +144,7 @@ def _fmt_dictionary(entries: list[DictionaryEntry]) -> str:
 
 def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) -> str:
     lines = []
-    for i, (g, ontos) in enumerate(zip(groundings, ontologies)):
+    for i, (g, ontos) in enumerate(zip(groundings, ontologies, strict=False)):
         m = g.mention
         lines.append(
             f"[{i}] \"{m.text}\" kind={m.kind}{' (implied)' if m.implied else ''} query=\"{m.query}\" "
@@ -274,18 +274,18 @@ class AnthropicBrain(Brain):
 
     async def _parse(self, system: str, stable: str, variable: str, schema):
         sdk = self._sdk
-        kwargs = dict(
-            model=self.model,
-            max_tokens=16000,
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": [
+        kwargs = {
+            "model": self.model,
+            "max_tokens": 16000,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": [
                 *([{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}] if stable else []),
                 {"type": "text", "text": variable},
             ]}],
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
-            output_format=schema,
-        )
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": self.effort},
+            "output_format": schema,
+        }
         try:
             if self.fallbacks == "default":
                 response = await self.client.beta.messages.parse(

@@ -12,7 +12,13 @@ from httpx import Response
 
 from description_to_ontology_plus_mcp import brain as brain_mod
 from description_to_ontology_plus_mcp import credentials
-from description_to_ontology_plus_mcp.brain import AnthropicBrain, BrainError, OpenAICompatibleBrain, _json_from, make_brain
+from description_to_ontology_plus_mcp.brain import (
+    AnthropicBrain,
+    BrainError,
+    OpenAICompatibleBrain,
+    _json_from,
+    make_brain,
+)
 from description_to_ontology_plus_mcp.config import Settings
 from description_to_ontology_plus_mcp.pipeline import BrainUnavailable, Engine
 

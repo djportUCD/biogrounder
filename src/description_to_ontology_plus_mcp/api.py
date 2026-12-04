@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .brain import BrainError
 from .config import Settings
+from .mcp_server import ChosenAnnotation, TermQuery
 from .models import (
     AnalysisResult,
     Correction,
@@ -23,7 +24,6 @@ from .models import (
     Mention,
     Relation,
 )
-from .mcp_server import ChosenAnnotation, TermQuery
 from .pipeline import BrainUnavailable, Engine
 
 
@@ -180,9 +180,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().analyze(body.text, focus=body.focus)
             except BrainUnavailable as exc:
-                raise HTTPException(503, str(exc))
+                raise HTTPException(503, str(exc)) from exc
             except BrainError as exc:
-                raise HTTPException(502, str(exc))
+                raise HTTPException(502, str(exc)) from exc
 
         @r.post("/refer")
         async def refer(body: AnalyzeIn) -> dict:
@@ -190,7 +190,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().what_does_this_refer_to(body.text, body.focus)
             except BrainError as exc:
-                raise HTTPException(502, str(exc))
+                raise HTTPException(502, str(exc)) from exc
 
         @r.post("/identify")
         async def identify(body: TextIn) -> dict:
@@ -202,9 +202,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     return await engine().connect_run(body.run_id)
                 except KeyError:
-                    raise HTTPException(404, "run not found")
+                    raise HTTPException(404, "run not found") from None
             if not body.curies:
-                raise HTTPException(422, "give run_id or curies")
+                raise HTTPException(422, "give run_id or curies") from None
             return await engine().literature_for_ids(body.curies)
 
         @r.post("/connections/neighbours")
@@ -314,11 +314,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().check_support(body.run_id, body.text, body.curies)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
-                raise HTTPException(422, str(exc))
+                raise HTTPException(422, str(exc)) from exc
             except BrainError as exc:
-                raise HTTPException(502, str(exc))
+                raise HTTPException(502, str(exc)) from exc
 
         @r.post("/check/consistency", tags=["check"])
         async def check_consistency(body: CheckIn) -> dict:
@@ -326,9 +326,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().check_consistency(body.run_id, body.curies)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
-                raise HTTPException(422, str(exc))
+                raise HTTPException(422, str(exc)) from exc
 
         @r.get("/check/cases", tags=["check"])
         def test_cases() -> dict:
@@ -341,7 +341,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().score_answer(body.example_id, body.run_id, body.curies)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
 
         @r.get("/check/knowledge", tags=["check"])
         async def check_knowledge(live: bool = True) -> dict:
@@ -361,21 +361,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().feedback(body.run_id, body.corrections)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
 
         @f.post("/runs/{run_id}/confirm")
         def confirm(run_id: str, note: str = "") -> dict:
             try:
                 return engine().confirm_run(run_id, note)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
 
         @f.post("/runs/{run_id}/promote", response_model=Example)
         def promote(run_id: str, body: PromoteIn):
             try:
                 return engine().promote_run(run_id, body.title, body.notes, body.tags)
             except KeyError as exc:
-                raise HTTPException(404, str(exc))
+                raise HTTPException(404, str(exc)) from exc
 
         @f.get("/examples")
         def list_examples() -> dict:
@@ -437,7 +437,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 return await engine().evaluate(body.example_ids)
             except BrainUnavailable as exc:
-                raise HTTPException(503, str(exc))
+                raise HTTPException(503, str(exc)) from exc
 
         app.include_router(f)
 

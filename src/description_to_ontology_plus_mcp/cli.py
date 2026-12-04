@@ -218,7 +218,7 @@ async def _run_command(args, settings: Settings) -> None:
             graph, prefix = run_to_kgx(run), args.out or args.run
             for part in ("nodes", "edges"):
                 path = Path(f"{prefix}_{part}.jsonl")
-                path.write_bytes(as_jsonl(graph[part]).encode("utf-8"))
+                path.write_bytes(as_jsonl(graph[part]).encode("utf-8"))  # noqa: ASYNC240 (one-shot CLI)
                 print(f"{path} ({len(graph[part])} {part})")
         elif args.cmd == "consistency":
             _print(await engine.check_consistency(args.run, args.ids))
@@ -232,10 +232,9 @@ def _keys(args, settings: Settings) -> None:
     import getpass
 
     from . import credentials
+    from .brain import PROVIDERS
     from .knowledge import KnowledgeStore
     from .sources import SourceSpec
-
-    from .brain import PROVIDERS
 
     store = KnowledgeStore(settings.knowledge_dir)
     specs = {s.id: s for s in (SourceSpec(**raw) for raw in store.list_sources_raw())}

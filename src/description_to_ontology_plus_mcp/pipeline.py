@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from typing import ClassVar
 
 from .brain import Brain, BrainError, make_brain
 from .config import Settings
 from .genes import GeneClient
 from .grounding import Grounder
+from .identifiers import IdentifierFinder, codes_from_xrefs
 from .knowledge import KnowledgeStore, now
 from .models import (
     AnalysisResult,
@@ -20,7 +23,6 @@ from .models import (
     Relation,
 )
 from .ols import OLSClient, ontology_for_curie
-from .identifiers import IdentifierFinder, codes_from_xrefs
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import normalize
 from .validation import SCORING_NOTE, SIMILAR, norm, score_example, summarize, text_support
@@ -205,7 +207,7 @@ class Engine:
                 return {"hints": []}
             try:
                 return await asyncio.wait_for(slow, timeout=float(lit_cfg.get("scan_wait_seconds", 120)))
-            except (asyncio.TimeoutError, Exception):
+            except (TimeoutError, Exception):
                 return {"hints": [], "warnings": ["slow text annotator did not finish"]}
 
         async def connect() -> list[dict]:
@@ -367,10 +369,8 @@ class Engine:
             targets = crosswalk_targets.get(ontology_for_curie(ann.curie), [])
             xrefs: list[str] = []
             for t in targets:
-                try:
+                with contextlib.suppress(Exception):
                     xrefs += await self.ols.crosswalk(ann.curie, t)
-                except Exception:
-                    pass
             ann.xrefs = list(dict.fromkeys(xrefs))
             all_xrefs = [ann.curie, *term.xrefs, *ann.xrefs, *(chosen.xrefs if chosen is not None else [])]
             ann.codes = codes_from_xrefs(all_xrefs, systems)
@@ -410,10 +410,10 @@ class Engine:
     # PubTator relation types. Symmetric ones read the same both ways; for the directed ones the
     # direction only means something when a chemical acts on a gene or disease (PubTator orders
     # gene-disease rows disease -> gene whatever the meaning).
-    SYMMETRIC = {"associate", "interact", "bind", "positive_correlate", "negative_correlate", "compare",
-                 "cotreat", "drug_interact"}
-    DIRECTED = {"treat", "cause", "prevent", "inhibit", "stimulate"}
-    KIND_ORDER = {"gene": 0, "chemical": 1, "disease": 2, "phenotype": 3, "variant": 4}
+    SYMMETRIC = frozenset({"associate", "interact", "bind", "positive_correlate", "negative_correlate",
+                           "compare", "cotreat", "drug_interact"})
+    DIRECTED = frozenset({"treat", "cause", "prevent", "inhibit", "stimulate"})
+    KIND_ORDER: ClassVar[dict[str, int]] = {"gene": 0, "chemical": 1, "disease": 2, "phenotype": 3, "variant": 4}
     LITERATURE_NOTE = (
         "Relations PubTator3 mined automatically from PubMed abstracts and articles, not curated facts. "
         "'directed' is true only for a chemical acting on a gene or disease; other relations are "
@@ -508,10 +508,8 @@ class Engine:
             async def papers(c: dict) -> None:
                 src, dst, typ, _ = c["_q"]
                 async with sem:
-                    try:  # papers for this relation type, not every paper on the pair
+                    with contextlib.suppress(Exception):  # papers for this relation type, not every paper on the pair
                         c["example_papers"] = (await lit.papers(src, dst, typ, n=n_papers))["top"]
-                    except Exception:
-                        pass
 
             await asyncio.gather(*(papers(c) for c in connections[: int(cfg.get("papers_for_top", 5))]))
         for c in connections:
@@ -585,9 +583,10 @@ class Engine:
             elif db == "ncbi_mesh" and kind == "disease" and isinstance(md := self.sources.adapter("mydisease"), MyDiseaseAdapter):
                 if (c := await md.mondo_for_xref("mesh", db_id)) is not None:
                     ref.update(curie=c.curie, label=c.label)
-            elif db == "ncbi_mesh" and kind == "chemical" and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter):
-                if (c := await mc.chebi_for_mesh(db_id)) is not None:
-                    ref.update(curie=c.curie, label=c.label)
+            elif (db == "ncbi_mesh" and kind == "chemical"
+                  and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter)
+                  and (c := await mc.chebi_for_mesh(db_id)) is not None):
+                ref.update(curie=c.curie, label=c.label)
         except Exception:
             pass
         if db == "ncbi_mesh" and db_id:
@@ -595,7 +594,7 @@ class Engine:
         return ref
 
     # Prefixes Monarch keys its records by. Genes are found through their HGNC (human) or MGI (mouse) code.
-    MONARCH_PREFIXES = {"MONDO", "HP", "MP", "ZP"}
+    MONARCH_PREFIXES = frozenset({"MONDO", "HP", "MP", "ZP"})
 
     async def add_monarch(self, ann, systems: dict) -> None:
         """Add codes and linked terms from the Monarch Initiative knowledge graph to one annotation.
@@ -691,11 +690,10 @@ class Engine:
         it returns everything the calling AI needs to answer it itself."""
         if self.brain is not None:
             res = await self.analyze(text, focus=focus)
-            out = {"answer": res.references(), "summary": res.summary, "function": res.function,
+            return {"answer": res.references(), "summary": res.summary, "function": res.function,
                    "mechanism": res.mechanism, "why": res.why, "connections": [r.model_dump() for r in res.relations],
                    "literature_connections": res.literature_connections, "run_id": res.run_id, "status": res.status,
                    "review_reasons": res.review_reasons}
-            return out
         scan_id = self.sources.start_scan(text) if self.sources.annotators_active() else None
         return {
             "mode": "client: you (the calling AI) do the reading; this server finds, checks and records",
@@ -735,8 +733,8 @@ class Engine:
                 continue
             if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(a.mention):
                 continue
-            rows.append(dict(phrase=a.mention, curie=a.curie, status="learned", source=source, kind=a.kind,
-                             label=a.label or "", note=f"from run {result.run_id}"))
+            rows.append({"phrase": a.mention, "curie": a.curie, "status": "learned", "source": source, "kind": a.kind,
+                             "label": a.label or "", "note": f"from run {result.run_id}"})
         return [f"{e.phrase} -> {e.curie} ({e.status}, x{e.count})"
                 for e, changed in self.store.upsert_entries(rows) if changed]
 
@@ -796,8 +794,8 @@ class Engine:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run {run_id} not found")
-        rows = [dict(phrase=a.mention, curie=a.curie, status="confirmed", source="curator", kind=a.kind,
-                     label=a.label or "", note=note) for a in run.annotations if a.curie]
+        rows = [{"phrase": a.mention, "curie": a.curie, "status": "confirmed", "source": "curator", "kind": a.kind,
+                     "label": a.label or "", "note": note} for a in run.annotations if a.curie]
         self.store.upsert_entries(rows)
         n = len(rows)
         run.status, run.review_reasons = "reviewed", []
@@ -1060,7 +1058,7 @@ class Engine:
                     return None
 
             annotations = []
-            for c, t in zip(ids, await asyncio.gather(*(term(c) for c in ids))):
+            for c, t in zip(ids, await asyncio.gather(*(term(c) for c in ids)), strict=False):
                 annotations.append(Annotation(mention=t.label if t else c, kind="other", curie=c,
                                               label=t.label if t else None, xrefs=list(t.xrefs) if t else []))
         row = await self.score(ex, annotations)
@@ -1084,16 +1082,12 @@ class Engine:
         async def explain(a: Annotation) -> dict:
             c = a.curie or ""
             term = None
-            try:
+            with contextlib.suppress(Exception):
                 term = await (self.genes.get(c) if c.startswith("NCBIGene:") else self.sources.resolve(c))
-            except Exception:
-                pass
             parents: set[str] = set()
             if term is not None and not c.startswith("NCBIGene:"):
-                try:
+                with contextlib.suppress(Exception):
                     parents = await self.ols.parents(c)
-                except Exception:
-                    pass
             parent_labels = []
             for p in sorted(parents)[:6]:
                 try:

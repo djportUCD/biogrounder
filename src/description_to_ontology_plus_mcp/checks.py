@@ -77,7 +77,7 @@ def check_files(root: Path) -> dict[str, Any]:
             data = _load_yaml(p.read_text(encoding="utf-8")) or {}
             data.setdefault("id", p.stem)
             ex = Example.model_validate(data)
-        except (ValidationError, Exception) as exc:  # noqa: BLE001 - report any parse problem
+        except (ValidationError, Exception) as exc:
             errors.append(f"{where}: {exc}".splitlines()[0])
             continue
         errors += _unknown_keys(data, Example, where)
@@ -162,7 +162,7 @@ async def validate_knowledge(engine: Engine, live: bool = True) -> dict[str, Any
             async with sem:
                 try:
                     term = await (engine.genes.get(c) if c.startswith("NCBIGene:") else engine.sources.resolve(c))
-                except Exception as exc:  # noqa: BLE001 - an outage is a warning, not a failure
+                except Exception as exc:
                     warnings.append(f"{c}: could not be checked ({type(exc).__name__}); try again later")
                     return
             checked += 1
@@ -324,7 +324,7 @@ def _check_change(kind: str, change: str) -> list[str]:
         return []
     try:
         data = _load_yaml(change)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return [f"the change is not valid YAML: {exc}".splitlines()[0]]
     try:
         if kind == "example":

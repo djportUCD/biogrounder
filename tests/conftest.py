@@ -149,8 +149,7 @@ def mydisease(request):
     q = request.url.params.get("q", "").lower()
     dmd = {"_id": "MONDO:0010679", "mondo": {"mondo": "MONDO:0010679", "label": "Duchenne muscular dystrophy",
                                               "xrefs": {"doid": ["DOID:11723"], "mesh": ["D020388"]}}}
-    hits = [dmd] if ("duchenne" in q or "d020388" in q or q.endswith("omim:310200")
-                     or q.endswith("icd10cm:g71")) else []  # G71.01 itself is not listed: the parent is
+    hits = [dmd] if ("duchenne" in q or "d020388" in q or q.endswith(("omim:310200", "icd10cm:g71"))) else []  # G71.01 itself is not listed: the parent is
     return Response(200, json={"hits": hits})
 
 

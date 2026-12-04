@@ -12,12 +12,14 @@ which parameters, lives in the YAML.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import io
 import json
 import re
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any, ClassVar
 
 import httpx
 from pydantic import BaseModel, Field
@@ -269,7 +271,7 @@ class MonarchAdapter(Adapter):
 
     # Semantic similarity over PHENIO (Monarch's merged ontology: HP, MP, uPheno, MONDO, GO, UBERON, CL, ...),
     # computed by semsimian on Monarch's servers. Works across species: an MP term against an HP term.
-    SEMSIM_PREFIXES = {"HP", "MP", "ZP", "MONDO", "GO", "UBERON", "CL", "UPHENO"}
+    SEMSIM_PREFIXES = frozenset({"HP", "MP", "ZP", "MONDO", "GO", "UBERON", "CL", "UPHENO"})
 
     async def semsim_compare(self, subjects: list[str], objects: list[str],
                              metric: str = "jaccard_similarity") -> dict[str, dict]:
@@ -284,7 +286,7 @@ class MonarchAdapter(Adapter):
                         "subsumer": m.get("match_subsumer"), "subsumer_label": m.get("match_subsumer_label")}
         return out
 
-    PHENOTYPE_CATEGORY = {"MONDO": "biolink:DiseaseToPhenotypicFeatureAssociation",
+    PHENOTYPE_CATEGORY: ClassVar[dict[str, str]] = {"MONDO": "biolink:DiseaseToPhenotypicFeatureAssociation",
                           "HGNC": "biolink:GeneToPhenotypicFeatureAssociation",
                           "MGI": "biolink:GeneToPhenotypicFeatureAssociation"}
 
@@ -538,8 +540,8 @@ class PubTatorLiterature:
     - Direction is canonical by entity type, not meaning: gene-disease rows always run disease -> gene.
     """
 
-    CONCEPTS = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL", "phenotype": "DISEASE"}
-    PREFIX_KIND = {"@GENE_": "gene", "@DISEASE_": "disease", "@CHEMICAL_": "chemical", "@VARIANT_": "variant"}
+    CONCEPTS: ClassVar[dict[str, str]] = {"gene": "GENE", "disease": "DISEASE", "chemical": "CHEMICAL", "phenotype": "DISEASE"}
+    PREFIX_KIND: ClassVar[dict[str, str]] = {"@GENE_": "gene", "@DISEASE_": "disease", "@CHEMICAL_": "chemical", "@VARIANT_": "variant"}
 
     def __init__(self, adapter: Adapter, bridge: Callable[[str], Adapter | None] | None = None):
         self.a = adapter
@@ -552,10 +554,8 @@ class PubTatorLiterature:
         mesh = set((term.get("codes") or {}).get("MeSH") or [])
         curie = str(term.get("curie") or "")
         if not mesh and curie.upper().startswith("CHEBI:") and isinstance(mc := self.bridge("mychem"), MyChemAdapter):
-            try:
+            with contextlib.suppress(Exception):
                 mesh |= set(await mc.mesh_for_chebi(curie))
-            except Exception:
-                pass
         return mesh
 
     async def entity_id(self, term: dict) -> dict | None:
@@ -631,7 +631,7 @@ class PubTatorTextAdapter(Adapter):
 
     can_annotate = True
     slow = True
-    TYPES = {"Gene": "NCBIGene", "Species": "NCBITaxon", "Disease": "MESH", "Chemical": "MESH",
+    TYPES: ClassVar[dict[str, str]] = {"Gene": "NCBIGene", "Species": "NCBITaxon", "Disease": "MESH", "Chemical": "MESH",
              "SNP": "dbSNP", "DNAMutation": "HGVS", "ProteinMutation": "HGVS", "CellLine": "Cellosaurus"}
 
     def __init__(self, spec, timeout, genes: GeneClient, bridge: Callable[[str], Adapter | None]):
@@ -974,10 +974,8 @@ class SourceRegistry:
         else:
             a = ADAPTERS[spec.adapter](spec, self.timeout, key)
         if cached:
-            try:
+            with contextlib.suppress(RuntimeError):
                 asyncio.get_running_loop().create_task(cached[1].aclose())
-            except RuntimeError:
-                pass
         self._adapters[spec.id] = (fingerprint, a)
         return a
 
@@ -1034,7 +1032,7 @@ class SourceRegistry:
                       if not (fast_only and a.slow) and not (slow_only and not a.slow)]
         used = [sid for sid, _ in annotators]
         results = await asyncio.gather(*(a.annotate(text) for _, a in annotators), return_exceptions=True)
-        for (sid, _), res in zip(annotators, results):
+        for (sid, _), res in zip(annotators, results, strict=False):
             if isinstance(res, BaseException):
                 notes.append(str(res) if isinstance(res, SourceError) else f"{sid}: {type(res).__name__}")
             else:
@@ -1069,10 +1067,8 @@ class SourceRegistry:
             return {"error": f"no scan '{scan_id}' (scans are kept for an hour, in this server process)"}
         t0, task = entry
         if not task.done() and wait_seconds > 0:
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(task), timeout=wait_seconds)
-            except asyncio.TimeoutError:
-                pass
         if not task.done():
             return {"scan_id": scan_id, "status": "running", "elapsed_seconds": round(time.monotonic() - t0),
                     "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-2 minutes)"}

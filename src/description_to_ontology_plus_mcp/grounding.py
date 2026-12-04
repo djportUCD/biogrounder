@@ -62,7 +62,7 @@ class Grounder:
         hits: dict[str, int] = {}
         warnings: list[str] = []
         helper_notes: list[str] = []
-        for n, (label, res) in enumerate(zip(labels, results)):
+        for n, (label, res) in enumerate(zip(labels, results, strict=False)):
             if isinstance(res, BaseException):
                 msg = f"search {label} failed ({type(res).__name__}: {str(res)[:120]})"
                 if n < core:  # a failed core lookup must not look like "no such term"

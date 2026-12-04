@@ -15,6 +15,7 @@ which asks for the key without echoing it. Where a key is looked up, in order:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -52,11 +53,9 @@ def _write_file(data: dict) -> None:
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = KEY_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    try:
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)  # 0600 where the OS supports it
-    except OSError:
-        pass
-    os.replace(tmp, KEY_FILE)
+    with contextlib.suppress(OSError):  # 0600 where the OS supports it
+        tmp.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    tmp.replace(KEY_FILE)
 
 
 def get_key(source_id: str, env_var: str | None = None) -> tuple[str | None, str | None]:

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import Counter
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = frozenset(
-    "a an and are as at be by for from has have in into is it its of on or that the their this to was were "
-    "which with within via can may also these those than then".split()
+    ["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "in", "into", "is", "it", "its", "of", "on", "or", "that", "the", "their", "this", "to", "was", "were", "which", "with", "within", "via", "can", "may", "also", "these", "those", "than", "then"]
 )
 
 
@@ -39,7 +39,7 @@ def tokens(text: str) -> list[str]:
 def features(text: str) -> Counter:
     toks = tokens(text)
     feats = Counter(toks)
-    feats.update(f"{a}_{b}" for a, b in zip(toks, toks[1:]))
+    feats.update(f"{a}_{b}" for a, b in itertools.pairwise(toks))
     return feats
 
 

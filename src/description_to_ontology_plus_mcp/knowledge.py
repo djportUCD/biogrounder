@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -56,7 +55,7 @@ DEFAULT_CONFIG: dict = {
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def slugify(text: str) -> str:
@@ -68,7 +67,7 @@ def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    tmp.replace(path)
 
 
 # libyaml's C loader and dumper when installed: about ten times faster than the pure-Python ones.
@@ -77,7 +76,7 @@ _Dumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def _load_yaml(text: str):
-    return yaml.load(text, Loader=_Loader)  # noqa: S506 - a safe loader
+    return yaml.load(text, Loader=_Loader)
 
 
 def _dump_yaml(data) -> str:
@@ -309,8 +308,8 @@ class KnowledgeStore:
         A person's verdict (confirmed / rejected) always overrides; automatic learning only adds
         new 'learned' entries or reinforces existing ones, and never touches a rejected entry.
         """
-        return self.upsert_entries([dict(phrase=phrase, curie=curie, status=status, source=source, kind=kind,
-                                         label=label, note=note)])[0]
+        return self.upsert_entries([{"phrase": phrase, "curie": curie, "status": status, "source": source, "kind": kind,
+                                         "label": label, "note": note}])[0]
 
     def upsert_entries(self, rows: list[dict]) -> list[tuple[DictionaryEntry, bool]]:
         """upsert_entry for several entries, with one write of the file."""
@@ -384,7 +383,7 @@ class KnowledgeStore:
 
     # ------------------------------------------------------------ runs
     def new_run_id(self) -> str:
-        return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        return datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
     def save_run(self, result: AnalysisResult) -> None:
         self._write(self.runs_dir / f"{result.run_id}.json", result.model_dump_json(indent=2))

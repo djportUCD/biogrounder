@@ -7,7 +7,6 @@ import asyncio
 import httpx
 
 from .httpcache import client_limits
-
 from .models import Candidate
 
 _TAXA = {9606: "human", 10090: "mouse", 10116: "rat", 7955: "zebrafish", 7227: "fly", 6239: "worm"}

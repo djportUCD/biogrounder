@@ -17,6 +17,9 @@ kind_ontologies:
   gene: [ncbigene]
   organism: [ncbitaxon]
   assay: [bao, obi]           # the test method itself: BioAssay Ontology, Ontology for Biomedical Investigations
+  medical_action: [maxo]      # treatments, procedures, therapies, diagnostic tests: Medical Action Ontology
+  genotype: [geno]            # zygosity and genotype parts (homozygous, compound heterozygous, wild-type allele): GENO
+  chromosome: [chr]           # chromosomes, arms and cytogenetic bands (22q11.2): CHR from Monarch's monochrom
   other: [mondo, go, hp, uberon, chebi]
 
 # After a term is chosen, also report equivalent IDs in these ontologies
@@ -78,6 +81,8 @@ code_systems:
   HMDB: [hmdb]
   FMA: [FMA]
   Reactome: [Reactome]
+  MAxO: [MAXO]
+  GENO: [GENO]
 
 # Identifiers that may already be written in a description (an OMIM number, an rsID, an ICD code,
 # a CAS number, an ontology ID ...). Each is found by `regex` ({1}, {2} = capture groups) and resolved

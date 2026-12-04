@@ -48,7 +48,11 @@ Choose `kind` carefully: a disease is a disorder; a phenotype is an observable a
 (hyperphagia, muscle weakness); a biological_process is something cells or organisms do; \
 a molecular_function is an activity of a gene product; a cellular_component is a location in a cell; \
 an assay is a test method or measurement technique itself (a cell viability assay, a genotoxicity \
-assay, a reporter gene assay), as opposed to what it measures.
+assay, a reporter gene assay), as opposed to what it measures; a medical_action is a treatment, \
+procedure or diagnostic test done to a patient (enzyme replacement therapy, bone marrow transplantation, \
+physical therapy), while a drug itself is a chemical; a genotype is zygosity or a genotype part \
+(homozygous, compound heterozygous, wild-type allele); a chromosome is a chromosome, arm or \
+cytogenetic band (22q11.2, chromosome 21).
 
 Relations are the connection points: short subject-predicate-object statements such as \
 "CFTR | transports | chloride ion" or "loss of DMD | causes | muscle degeneration".

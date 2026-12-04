@@ -65,6 +65,12 @@ def main(argv: list[str] | None = None) -> None:
     ch.add_argument("ids", nargs="*", help="IDs chosen for --text")
     ch.add_argument("--run", help="a saved run_id")
     ch.add_argument("--text", help="the text, or - to read stdin")
+    cs = sub.add_parser("consistency", help="do the grounded terms agree with curated knowledge? (a run, or IDs)")
+    cs.add_argument("ids", nargs="*")
+    cs.add_argument("--run")
+    ex = sub.add_parser("export", help="write a saved run as a KGX graph: <out>_nodes.jsonl and <out>_edges.jsonl")
+    ex.add_argument("run")
+    ex.add_argument("--out", help="file prefix (default: the run_id)")
     sm = sub.add_parser("schemas", help="write JSON Schemas for the knowledge files (for editors and CI)")
     sm.add_argument("--out", default="schemas")
     sc = sub.add_parser("score", help="score an answer to a worked example: a saved run or a list of IDs")
@@ -201,6 +207,21 @@ async def _run_command(args, settings: Settings) -> None:
         elif args.cmd == "check":
             text = sys.stdin.read() if args.text == "-" else args.text
             _print(await engine.check_support(args.run, text, args.ids))
+        elif args.cmd == "export":
+            from pathlib import Path
+
+            from .export import as_jsonl, run_to_kgx
+
+            run = engine.store.get_run(args.run)
+            if run is None:
+                sys.exit(f"run {args.run} not found")
+            graph, prefix = run_to_kgx(run), args.out or args.run
+            for part in ("nodes", "edges"):
+                path = Path(f"{prefix}_{part}.jsonl")
+                path.write_bytes(as_jsonl(graph[part]).encode("utf-8"))
+                print(f"{path} ({len(graph[part])} {part})")
+        elif args.cmd == "consistency":
+            _print(await engine.check_consistency(args.run, args.ids))
         elif args.cmd == "score":
             _print(await engine.score_answer(args.example, args.run, args.ids))
     finally:

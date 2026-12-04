@@ -78,7 +78,10 @@ sources:
     helps_with: >-
       A second opinion for diseases and phenotypes. Searches MONDO and the phenotype ontologies
       (HP, MP, ZP, ...) with synonyms and cross-references in one call. Also used after grounding to
-      add codes to diseases and genes, and the curated gene–disease causal links (MONDO).
+      add codes to diseases and genes, and the curated gene–disease causal links (MONDO). Its
+      semantic similarity service (semsimian over PHENIO) scores how close two terms are, even
+      across species (MP against HP), and which diseases best fit a set of phenotypes: used by
+      check_consistency and to tell near misses from wrong answers when scoring.
     good_for: [phenotypes, diseases, cross-species phenotypes]
     not_for: [chemicals, pathways]
     kinds: [disease, phenotype]
@@ -90,6 +93,62 @@ sources:
         disease: biolink:Disease
         phenotype: biolink:PhenotypicFeature
         gene: biolink:Gene
+
+  - id: quickgo
+    name: QuickGO (EBI) Gene Ontology annotations
+    adapter: quickgo
+    enabled: true
+    url: https://www.ebi.ac.uk/QuickGO/services
+    docs: https://www.ebi.ac.uk/QuickGO/api/index.html
+    helps_with: >-
+      Checks statements that a gene does something: is the gene's product annotated to a GO
+      function, process or location (or a more specific one), with which evidence code and
+      reference? Used by check_consistency, not for searching terms. "Not annotated" means nobody
+      has curated it, not that it is false; a NOT annotation means curators say it does not.
+    good_for: [checking gene-function statements, evidence codes and references for GO claims]
+    not_for: [finding terms]
+    kinds: []
+    returns: [GO annotations]
+    rate_limit: 5
+    terms: Free, no key. GO annotations are CC BY 4.0 (Gene Ontology Consortium).
+
+  - id: maxo_annotations
+    name: MAxO annotations (Monarch Initiative)
+    adapter: maxo_annotations
+    enabled: true
+    url: https://github.com/monarch-initiative/maxo-annotations/releases/latest/download/maxo-annotations.tsv
+    docs: https://github.com/monarch-initiative/maxo-annotations
+    helps_with: >-
+      Curated medical actions for a disease: which treatments, procedures and diagnostics (MAxO
+      terms) treat or prevent which of its phenotypes (HP), with an evidence code and a PMID.
+      Added to grounded MONDO diseases as related terms. A small, hand-curated set (a few hundred
+      diseases), so absence means "not curated yet".
+    good_for: [treatments of rare diseases, which phenotype a treatment targets]
+    not_for: [drugs as chemicals (use ChEBI), common diseases]
+    kinds: []
+    returns: [MAXO, HP]
+    rate_limit: 1
+    terms: CC BY 4.0. Downloaded once a day from the latest GitHub release.
+
+  - id: dismech
+    name: DisMech disease mechanisms (Monarch Initiative)
+    adapter: dismech
+    enabled: true
+    url: https://github.com/monarch-initiative/dismech/releases/latest/download/mondo_emc.tsv
+    docs: https://dismech.monarchinitiative.org
+    helps_with: >-
+      Links a grounded MONDO disease to its DisMech page: a curated description of the disease
+      mechanism (genes, processes, cell types, phenotypes), with the papers it cites. DisMech
+      entries are drafted by AI agents and reviewed by people; the project says it is not medical advice.
+    good_for: [how a disease works, mechanism summaries with citations]
+    not_for: [grounding terms]
+    kinds: []
+    returns: [links to mechanism pages, PMIDs]
+    rate_limit: 1
+    terms: >-
+      Repository licensed BSD-3-Clause (its LICENSE file still carries a template copyright line);
+      parts of its knowledge base contain LOINC content under LOINC's own terms. Only links,
+      summaries and PMIDs are shown here. Downloaded once a day from the latest GitHub release (about 6 MB).
 
   - id: mychem
     name: MyChem.info (BioThings)

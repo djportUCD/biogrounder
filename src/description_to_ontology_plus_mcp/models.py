@@ -21,6 +21,9 @@ EntityKind = Literal[
     "gene",
     "organism",
     "assay",
+    "medical_action",
+    "genotype",
+    "chromosome",
     "other",
 ]
 
@@ -186,7 +189,9 @@ class AnalysisResult(BaseModel):
             "diseases": {"disease"}, "phenotypes": {"phenotype"}, "genes": {"gene"},
             "functions and processes": {"molecular_function", "biological_process"}, "pathways": {"pathway"},
             "cell locations": {"cellular_component"}, "tissues and anatomy": {"anatomy"}, "cell types": {"cell_type"},
-            "chemicals": {"chemical"}, "organisms": {"organism"}, "assays and methods": {"assay"}, "other": {"other"},
+            "chemicals": {"chemical"}, "organisms": {"organism"}, "assays and methods": {"assay"},
+            "treatments and medical actions": {"medical_action"}, "genotypes and zygosity": {"genotype"},
+            "chromosomes and bands": {"chromosome"}, "other": {"other"},
         }
         out: dict[str, list[dict]] = {}
         for a in self.annotations:

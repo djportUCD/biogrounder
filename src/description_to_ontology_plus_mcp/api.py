@@ -258,6 +258,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "run not found")
             return res
 
+        @r.get("/runs/{run_id}/kgx")
+        def run_kgx(run_id: str) -> dict:
+            """The run as a KGX knowledge graph (Biolink nodes and edges, with provenance)."""
+            from .export import run_to_kgx
+
+            res = engine().store.get_run(run_id)
+            if res is None:
+                raise HTTPException(404, "run not found")
+            return run_to_kgx(res)
+
         @r.post("/learn")
         async def learn(body: LearnIn) -> dict:
             if not engine().store.config.get("learning", {}).get("auto_learn", True):
@@ -309,6 +319,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(422, str(exc))
             except BrainError as exc:
                 raise HTTPException(502, str(exc))
+
+        @r.post("/check/consistency", tags=["check"])
+        async def check_consistency(body: CheckIn) -> dict:
+            """Do the grounded terms agree with curated knowledge (phenotype fit, GO annotations, MAxO)?"""
+            try:
+                return await engine().check_consistency(body.run_id, body.curies)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
 
         @r.get("/check/cases", tags=["check"])
         def test_cases() -> dict:

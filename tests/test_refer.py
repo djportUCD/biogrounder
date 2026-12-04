@@ -100,7 +100,15 @@ def test_every_term_lists_its_own_id_and_monarch_codes_and_links(knowledge_dir, 
     disease, gene = res.annotations
     assert disease.codes["MONDO"] == ["0010679"]  # its own ID, not only its cross-references
     assert disease.codes["NANDO"] == ["1200488"] and "C75482" in disease.codes["NCI Thesaurus"]  # from Monarch
-    assert disease.related == [{"relation": "caused by", "id": "HGNC:2928", "label": "DMD", "source": "monarch"}]
+    assert [r for r in disease.related if r["source"] == "monarch"] == [
+        {"relation": "caused by", "id": "HGNC:2928", "label": "DMD", "source": "monarch"}]
+    # Curated Monarch tables add medical actions (MAxO annotations) and the DisMech mechanism page.
+    actions = [r for r in disease.related if r["source"] == "maxo-annotations"]
+    assert actions[0] == {"relation": "treats", "id": "MAXO:0000011", "label": "physical therapy", "source": "maxo-annotations",
+                          "for_phenotype": "HP:0001324", "evidence": "TAS", "reference": "PMID:20301468"}
+    [mech] = [r for r in disease.related if r["source"] == "dismech"]
+    assert mech["id"].startswith("https://dismech.monarchinitiative.org/") and mech["references"] == ["PMID:3319190", "PMID:2482925"]
+    assert {"monarch", "maxo-annotations", "dismech"} <= set(disease.sources)
     assert "monarch" in disease.sources
     assert gene.codes["NCBI Gene"] == ["1756"] and gene.codes["UniProt"] == ["P11532"]
     assert "300377" in gene.codes["OMIM"]  # the gene's own OMIM number, from Monarch
@@ -124,7 +132,7 @@ def test_monarch_being_down_never_breaks_an_analysis(knowledge_dir, fake_service
 
     [disease] = run(go()).annotations
     assert disease.codes["MONDO"] == ["0010679"] and disease.codes["OMIM"] == ["310200"]
-    assert disease.related == []
+    assert [r for r in disease.related if r["source"] == "monarch"] == []
 
 
 def test_literature_connections_between_grounded_terms(knowledge_dir, fake_services):

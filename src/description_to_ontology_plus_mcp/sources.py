@@ -12,6 +12,9 @@ which parameters, lives in the YAML.
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+import json
 import re
 import time
 from typing import Any, Callable
@@ -118,12 +121,13 @@ class Adapter:
         await self._client.aclose()
 
     async def _request(self, method: str, url: str, *, params: dict | None = None, data: dict | None = None,
-                       headers: dict | None = None, text: bool = False) -> Any:
-        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())), text)
-        return await self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text))
+                       headers: dict | None = None, text: bool = False, json_body: Any = None) -> Any:
+        key = (method, url, tuple(sorted((params or {}).items())), tuple(sorted((data or {}).items())), text,
+               json.dumps(json_body, sort_keys=True) if json_body is not None else None)
+        return await self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text, json_body))
 
     async def _fetch(self, method: str, url: str, params: dict | None, data: dict | None, headers: dict | None,
-                     text: bool) -> Any:
+                     text: bool, json_body: Any = None) -> Any:
         result: Any = None
         for attempt in range(3):
             async with self._lock:  # space requests out to respect the service's rate limit
@@ -132,7 +136,7 @@ class Adapter:
                     await asyncio.sleep(wait)
                 self._last = time.monotonic()
             try:
-                r = await self._client.request(method, url, params=params, data=data, headers=headers)
+                r = await self._client.request(method, url, params=params, data=data, headers=headers, json=json_body)
                 if r.status_code == 404:
                     result = None
                     break
@@ -262,6 +266,49 @@ class MonarchAdapter(Adapter):
         return {"id": data["id"], "label": data.get("name") or "",
                 "xrefs": [i for i in dict.fromkeys(ids) if i and i != data["id"]],
                 "related": linked("causes_disease", "causes") + linked("causal_gene", "caused by")}
+
+    # Semantic similarity over PHENIO (Monarch's merged ontology: HP, MP, uPheno, MONDO, GO, UBERON, CL, ...),
+    # computed by semsimian on Monarch's servers. Works across species: an MP term against an HP term.
+    SEMSIM_PREFIXES = {"HP", "MP", "ZP", "MONDO", "GO", "UBERON", "CL", "UPHENO"}
+
+    async def semsim_compare(self, subjects: list[str], objects: list[str],
+                             metric: str = "jaccard_similarity") -> dict[str, dict]:
+        """For each subject term, its best match among the objects: {subject: {match, score, subsumer, label}}."""
+        if not subjects or not objects:
+            return {}
+        data = await self._get(f"/semsim/compare/{','.join(subjects)}/{','.join(objects)}", {"metric": metric})
+        out = {}
+        for sid, m in ((data or {}).get("subject_best_matches") or {}).items():
+            out[sid] = {"match": m.get("match_target"), "label": m.get("match_target_label"),
+                        "score": round(float(m.get("score") or 0), 3),
+                        "subsumer": m.get("match_subsumer"), "subsumer_label": m.get("match_subsumer_label")}
+        return out
+
+    PHENOTYPE_CATEGORY = {"MONDO": "biolink:DiseaseToPhenotypicFeatureAssociation",
+                          "HGNC": "biolink:GeneToPhenotypicFeatureAssociation",
+                          "MGI": "biolink:GeneToPhenotypicFeatureAssociation"}
+
+    async def phenotypes_of(self, curie: str, limit: int = 500) -> list[dict]:
+        """The curated phenotypes of a disease (MONDO) or gene (HGNC, MGI): [{id, label}]."""
+        category = self.PHENOTYPE_CATEGORY.get(curie.split(":")[0])
+        if not category:
+            return []
+        data = await self._get("/association", {"subject": curie, "category": category, "limit": limit})
+        seen: dict[str, str] = {}
+        for row in (data or {}).get("items") or []:
+            if isinstance(row, dict) and row.get("object"):
+                seen.setdefault(row["object"], row.get("object_label") or "")
+        return [{"id": k, "label": v} for k, v in seen.items()]
+
+    async def semsim_search(self, termset: list[str], group: str = "Human Diseases", limit: int = 50) -> list[dict]:
+        """Which diseases (or genes of a species) best match a set of phenotypes: [{id, label, score}], best first.
+        group: Human Diseases, Human Genes, Mouse Genes, Rat Genes, Zebrafish Genes, C. Elegans Genes."""
+        if not termset:
+            return []
+        data = await self._request("POST", f"{self.base}/semsim/search",
+                                   json_body={"termset": termset, "group": group, "limit": limit})
+        return [{"id": (x.get("subject") or {}).get("id"), "label": (x.get("subject") or {}).get("name") or "",
+                 "score": round(float(x.get("score") or 0), 2)} for x in (data or []) if (x.get("subject") or {}).get("id")]
 
 
 class MyChemAdapter(Adapter):
@@ -741,7 +788,96 @@ class RestJsonAdapter(Adapter):
         return TermDetail(**c.model_dump()) if c else None
 
 
+class QuickGOAdapter(Adapter):
+    """Gene Ontology annotations (EBI QuickGO): is this gene product annotated to this GO term or a
+    descendant of it? For checking 'gene X does Y' statements. Any species, by UniProt accession."""
+
+    async def search(self, query, kind, limit=5):
+        return []  # not a term search: used by check_consistency
+
+    async def annotations(self, uniprot: str, go_id: str, limit: int = 25) -> dict:
+        acc = uniprot.split(":", 1)[-1]
+        data = await self._get("/annotation/search", {
+            "geneProductId": f"UniProtKB:{acc}", "goId": go_id, "goUsage": "descendants",
+            "goUsageRelationships": "is_a,part_of,occurs_in", "limit": limit,
+        })
+        rows = (data or {}).get("results") or []
+        positive = [r for r in rows if not str(r.get("qualifier") or "").startswith("NOT")]
+        negative = [r for r in rows if str(r.get("qualifier") or "").startswith("NOT")]
+
+        def brief(r: dict) -> dict:
+            return {"go_id": r.get("goId"), "qualifier": r.get("qualifier"), "evidence": r.get("goEvidence"),
+                    "eco": r.get("evidenceCode"), "reference": r.get("reference"), "assigned_by": r.get("assignedBy")}
+
+        return {"hits": int((data or {}).get("numberOfHits") or 0), "positive": [brief(r) for r in positive[:8]],
+                "negated": [brief(r) for r in negative[:8]]}
+
+
+class CuratedTableAdapter(Adapter):
+    """A curated table published as a file (TSV) rather than an API: downloaded once a day, then indexed in
+    memory. Not a term search; it adds curated links to terms that were already grounded."""
+
+    key_column = "disease_id"
+
+    def __init__(self, spec: SourceSpec, timeout: float, key: str | None = None):
+        super().__init__(spec, max(timeout, 120.0), key)
+        self._index: dict[str, list[dict]] | None = None
+        self._loaded = 0.0
+        self._load_lock = asyncio.Lock()
+
+    async def search(self, query, kind, limit=5):
+        return []
+
+    async def rows_for(self, curie: str) -> list[dict]:
+        async with self._load_lock:
+            if self._index is None or time.monotonic() - self._loaded > 86400:
+                text = await self._request("GET", self.spec.params.get("file") or self.base, text=True)
+                index: dict[str, list[dict]] = {}
+                for row in csv.DictReader(io.StringIO(text or ""), delimiter="\t"):
+                    if row.get(self.key_column):
+                        index.setdefault(row[self.key_column], []).append(row)
+                self._index, self._loaded = index, time.monotonic()
+                self._cache.clear()  # the parsed index is kept; the raw file is not
+        return self._index.get(curie, [])
+
+
+class MaxoAnnotationsAdapter(CuratedTableAdapter):
+    """Monarch's curated disease -> medical action annotations (MAxO): treatments, procedures and
+    diagnostics for a MONDO disease, each with the phenotype it targets, a relation and a PMID."""
+
+    key_column = "disease_id"
+
+    async def for_disease(self, mondo: str) -> list[dict]:
+        out = []
+        for r in await self.rows_for(mondo):
+            out.append({"relation": r.get("relation") or "related to", "id": r.get("maxo_id"),
+                        "label": r.get("maxo_name") or "", "source": "maxo-annotations",
+                        "for_phenotype": r.get("hpo_id") or None, "evidence": r.get("evidence") or None,
+                        "reference": r.get("source_id") or None})
+        return [x for x in out if x["id"]]
+
+
+class DisMechAdapter(CuratedTableAdapter):
+    """DisMech (Monarch): curated, cited disease-mechanism pages. Adds a link to a disease's mechanism page,
+    its curated definition and the papers it cites."""
+
+    key_column = "mondo_id"
+
+    async def for_disease(self, mondo: str) -> dict | None:
+        rows = await self.rows_for(mondo)
+        if not rows:
+            return None
+        r = rows[0]
+        return {"relation": "mechanism described in", "id": r.get("dismech_url"),
+                "label": f"DisMech: {r.get('mondo_label') or mondo}", "source": "dismech",
+                "summary": (r.get("dismech_definition") or "")[:600],
+                "references": [p for p in (r.get("dismech_pmids") or "").split("|") if p][:8]}
+
+
 ADAPTERS = {
+    "quickgo": QuickGOAdapter,
+    "maxo_annotations": MaxoAnnotationsAdapter,
+    "dismech": DisMechAdapter,
     "mydisease": MyDiseaseAdapter,
     "monarch": MonarchAdapter,
     "mychem": MyChemAdapter,

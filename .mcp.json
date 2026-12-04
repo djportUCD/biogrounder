@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "description-to-ontology": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/djportUCD/description-to-ontology-plus-mcp",
+        "description-to-ontology-plus-mcp",
+        "mcp"
+      ]
+    }
+  }
+}

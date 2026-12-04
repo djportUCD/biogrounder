@@ -247,3 +247,84 @@ def test_the_committed_json_schemas_are_current():
     for name, schema in checks.json_schemas().items():
         committed = json.loads((checks.REPO_ROOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
         assert committed == schema, f"schemas/{name}.schema.json is stale: run `description-to-ontology-plus-mcp schemas`"
+
+
+# ------------------------------------------------------------------ Monarch: similarity and consistency
+def test_a_cross_species_near_miss_is_recognised_by_semantic_similarity(knowledge_dir, fake_services):
+    """MP:0000747 (mouse) for HP:0003701 (human): no shared hierarchy, but close by Monarch semsim."""
+    async def go():
+        engine = Engine(Settings())
+        engine.store.save_example(EXAMPLE.model_copy(update={"id": "dmd-boys"}))
+        row = await engine.score_answer("dmd-boys", curies=["MONDO:0010679", "MP:0000747", "HP:0001513"])
+        await engine.aclose()
+        return row
+
+    row = run(go())
+    assert row["near_misses"] == [{"expected": "HP:0003701", "label": "", "chosen": "MP:0000747",
+                                   "chosen_is": "similar", "similarity": 0.62}]
+    assert row["half_credit"] == 0  # similar is reported, not credited
+    assert next(e for e in row["extra"] if e["curie"] == "HP:0001513")["near"] is None  # 0.21: unrelated
+
+
+def test_consistency_between_grounded_terms(knowledge_dir, fake_services):
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.check_consistency(curies=[
+            "MONDO:0010679", "HP:0001324", "HP:0003701", "HP:0001513", "NCBIGene:1756",
+            "GO:0003779", "GO:0006096", "MAXO:0000011", "MAXO:0000999"])
+        await engine.aclose()
+        return res
+
+    res = run(go())
+    [disease] = res["phenotypes_vs_disease"]
+    assert disease["term"] == "MONDO:0010679" and disease["verdict"] == "fits"
+    assert disease["curated_phenotypes"] == 3 and disease["phenotypes_matched"] == "2/3"
+    match = {m["phenotype"]: (m["closest"], m["match"]) for m in disease["matches"]}
+    assert match == {"HP:0003701": ("HP:0003701", "exact"), "HP:0001324": ("HP:0003701", "close"),
+                     "HP:0001513": (match["HP:0001513"][0], "none")}  # obesity is not part of Duchenne
+    [gene] = res["phenotypes_vs_gene"]
+    assert gene["term"] == "NCBIGene:1756" and gene["via"] == "HGNC:2928"  # compared through its HGNC ID
+    assert gene["verdict"] == "fits"
+    assert res["best_fitting_diseases"][0]["id"] == "MONDO:0010679"  # context only
+    claims = {c["go"]: c["verdict"] for c in res["gene_function"]}
+    assert claims["GO:0003779"] == "annotated" and claims["GO:0006096"] == "curators say NOT"
+    actions = {t["action"]: t["verdict"] for t in res["medical_actions"]}
+    assert actions == {"MAXO:0000011": "curated: treats", "MAXO:0000999": "not curated for this disease"}
+    assert "not proof" in res["how_to_read"]
+
+
+def test_new_kinds_search_their_ontologies(knowledge_dir):
+    from description_to_ontology_plus_mcp.knowledge import KnowledgeStore
+
+    store = KnowledgeStore(knowledge_dir)
+    assert store.ontologies_for("medical_action") == ["maxo"]
+    assert store.ontologies_for("genotype") == ["geno"]
+    assert store.ontologies_for("chromosome") == ["chr"]
+
+
+def test_a_run_exports_as_a_kgx_graph_with_provenance(knowledge_dir, fake_services):
+    from description_to_ontology_plus_mcp.export import as_jsonl, run_to_kgx
+    from description_to_ontology_plus_mcp.models import Relation
+
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.record_client_analysis(
+            "Loss of DMD causes Duchenne muscular dystrophy.", "", "", "", "",
+            [Relation(subject="DMD", predicate="causes", object="Duchenne muscular dystrophy", evidence="Loss of DMD causes")],
+            [{"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
+             {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95}],
+        )
+        await engine.aclose()
+        return res
+
+    graph = run_to_kgx(run(go()))
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert nodes["MONDO:0010679"]["category"] == ["biolink:Disease"] and nodes["NCBIGene:1756"]["category"] == ["biolink:Gene"]
+    edges = {(e["subject"], e["predicate"], e["object"]): e for e in graph["edges"]}
+    curated = edges[("HGNC:2928", "biolink:causes", "MONDO:0010679")]
+    assert curated["agent_type"] == "manual_agent" and curated["knowledge_level"] == "knowledge_assertion"
+    action = edges[("MAXO:0000011", "biolink:treats_or_applied_or_studied_to_treat", "MONDO:0010679")]
+    assert action["publications"] == ["PMID:20301468"]
+    read = edges[("NCBIGene:1756", "biolink:related_to", "MONDO:0010679")]
+    assert read["ai_generated"] and read["knowledge_level"] == "prediction" and read["original_predicate"] == "causes"
+    assert all(json.loads(line) for line in as_jsonl(graph["edges"]).splitlines())

@@ -32,6 +32,9 @@
                 "gene",
                 "organism",
                 "assay",
+                "medical_action",
+                "genotype",
+                "chromosome",
                 "other"
               ],
               "type": "string"

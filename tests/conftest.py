@@ -139,7 +139,8 @@ def mygene(request):
 
 def mygene_by_id(request):
     if request.url.path.endswith("/1756"):
-        return Response(200, json={"_id": "1756", "entrezgene": "1756", "symbol": "DMD", "name": "dystrophin", "taxid": 9606, "HGNC": "2928"})
+        return Response(200, json={"_id": "1756", "entrezgene": "1756", "symbol": "DMD", "name": "dystrophin", "taxid": 9606,
+                                   "HGNC": "2928", "uniprot": {"Swiss-Prot": "P11532"}})
     return Response(404, json={"success": False})
 
 
@@ -179,6 +180,71 @@ MONARCH_ENTITIES = {  # shaped like api-v3.monarchinitiative.org/v3/api/entity/{
         "causal_gene": None,
     },
 }
+
+
+# Monarch semantic similarity (Jaccard over PHENIO), for the pairs the tests use.
+SEMSIM = {("HP:0001324", "HP:0003701"): 0.971, ("MP:0000747", "HP:0003701"): 0.62, ("HP:0001513", "HP:0003701"): 0.21}
+
+
+def monarch_semsim_compare(request):
+    subjects, objects = (x.split(",") for x in request.url.path.split("/semsim/compare/")[1].split("/"))
+    best = {}
+    for s_ in subjects:
+        scored = [(1.0 if s_ == o else SEMSIM.get((s_, o), 0.1), o) for o in objects]
+        score, o = max(scored)
+        best[s_] = {"match_source": s_, "match_target": o, "match_target_label": LABELS.get(o, ""),
+                    "score": score, "match_subsumer": None}
+    return Response(200, json={"subject_best_matches": best})
+
+
+LABELS = {"HP:0003701": "Proximal muscle weakness", "HP:0003202": "Skeletal muscle atrophy",
+          "HP:0001270": "Motor delay"}
+# Curated phenotype profiles, shaped like /v3/api/association?subject=..&category=..PhenotypicFeatureAssociation
+PROFILES = {"MONDO:0010679": ["HP:0003701", "HP:0003202", "HP:0001270"], "HGNC:2928": ["HP:0003701", "HP:0003202"]}
+
+
+def monarch_association(request):
+    subject, category = request.url.params.get("subject"), request.url.params.get("category", "")
+    rows = [{"subject": subject, "object": o, "object_label": LABELS.get(o, ""), "category": category}
+            for o in PROFILES.get(subject, [])] if category.endswith("PhenotypicFeatureAssociation") else []
+    return Response(200, json={"items": rows, "total": len(rows)})
+
+
+def monarch_semsim_search(request):
+    body = json.loads(request.content)
+    muscle = {"HP:0001324", "HP:0003701", "HP:0003202"} & set(body["termset"])
+    if body["group"] == "Human Diseases" and muscle:
+        ranked = [("MONDO:0010679", "Duchenne muscular dystrophy", 13.9), ("MONDO:0010311", "Becker muscular dystrophy", 13.1)]
+    elif body["group"] == "Human Genes" and muscle:
+        ranked = [("HGNC:2928", "DMD", 12.0)]
+    else:
+        ranked = [("MONDO:0005015", "diabetes mellitus", 5.0)]
+    return Response(200, json=[{"subject": {"id": i, "name": n}, "score": sc} for i, n, sc in ranked])
+
+
+def quickgo(request):
+    gp, go = request.url.params.get("geneProductId"), request.url.params.get("goId")
+    if gp == "UniProtKB:P11532" and go == "GO:0003779":  # dystrophin binds actin
+        rows = [{"goId": "GO:0003779", "qualifier": "enables", "goEvidence": "IDA", "evidenceCode": "ECO:0000314",
+                 "reference": "PMID:1551113", "assignedBy": "UniProt"}]
+    elif gp == "UniProtKB:P11532" and go == "GO:0006096":  # glycolysis: curators say not
+        rows = [{"goId": "GO:0006096", "qualifier": "NOT|involved_in", "goEvidence": "IDA", "reference": "PMID:1",
+                 "assignedBy": "test"}]
+    else:
+        rows = []
+    return Response(200, json={"numberOfHits": len(rows), "results": rows})
+
+
+MAXO_TSV = (
+    "disease_id\tdisease_name\tsource_id\tmaxo_id\tmaxo_name\thpo_id\trelation\tevidence\textension_id\textension_name\tcomment\tother\tauthor\tlast_updated\tcreated\n"
+    "MONDO:0010679\tDuchenne muscular dystrophy\tPMID:20301468\tMAXO:0000011\tphysical therapy\tHP:0001324\ttreats\tTAS\t\t\t\t\tORCID:0000\t2024-01-01\t2023-01-01\n"
+    "MONDO:0010679\tDuchenne muscular dystrophy\tPMID:20301468\tMAXO:0000059\tglucocorticoid therapy\tHP:0003701\ttreats\tTAS\t\t\t\t\tORCID:0000\t2024-01-01\t2023-01-01\n"
+)
+DISMECH_TSV = (
+    "mondo_id\tmondo_label\tdismech_url\tdismech_definition\tdismech_exact_synonyms\tdismech_pmids\n"
+    "MONDO:0010679\tDuchenne muscular dystrophy\thttps://dismech.monarchinitiative.org/pages/disorders/Duchenne.html"
+    "\tLoss of dystrophin destabilises the sarcolemma.\tDMD\tPMID:3319190|PMID:2482925\n"
+)
 
 
 def monarch_entity(request):
@@ -367,6 +433,12 @@ def fake_services():
         router.get(url__regex=r"https://mydisease\.info/v1/query.*").mock(side_effect=mydisease)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/search.*").mock(side_effect=monarch)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(side_effect=monarch_entity)
+        router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/semsim/compare/.*").mock(side_effect=monarch_semsim_compare)
+        router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/association.*").mock(side_effect=monarch_association)
+        router.post(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/semsim/search").mock(side_effect=monarch_semsim_search)
+        router.get(url__regex=r"https://www\.ebi\.ac\.uk/QuickGO/services/annotation/search.*").mock(side_effect=quickgo)
+        router.get(url__regex=r"https://github\.com/monarch-initiative/maxo-annotations/.*").mock(return_value=Response(200, text=MAXO_TSV))
+        router.get(url__regex=r"https://github\.com/monarch-initiative/dismech/.*").mock(return_value=Response(200, text=DISMECH_TSV))
         router.get(url__regex=r"https://mychem\.info/v1/query.*").mock(side_effect=mychem)
         router.get(url__regex=r"https://reactome\.org/ContentService/search/query.*").mock(side_effect=reactome_search)
         router.get(url__regex=r"https://reactome\.org/ContentService/data/query/.*").mock(side_effect=reactome_get)

@@ -1,0 +1,11 @@
+{
+  "name": "description-to-ontology",
+  "owner": { "name": "djportUCD" },
+  "plugins": [
+    {
+      "name": "description-to-ontology",
+      "source": "./",
+      "description": "The description-to-ontology MCP server plus the ontology-grounding skill."
+    }
+  ]
+}

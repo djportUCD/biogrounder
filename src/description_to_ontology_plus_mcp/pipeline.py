@@ -23,7 +23,7 @@ from .ols import OLSClient, ontology_for_curie
 from .identifiers import IdentifierFinder, codes_from_xrefs
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import normalize
-from .validation import SCORING_NOTE, norm, score_example, summarize, text_support
+from .validation import SCORING_NOTE, SIMILAR, norm, score_example, summarize, text_support
 
 
 def _replacement_curie(replaced_by: str | None) -> str | None:
@@ -374,7 +374,7 @@ class Engine:
             ann.xrefs = list(dict.fromkeys(xrefs))
             all_xrefs = [ann.curie, *term.xrefs, *ann.xrefs, *(chosen.xrefs if chosen is not None else [])]
             ann.codes = codes_from_xrefs(all_xrefs, systems)
-            await self.add_monarch(ann, systems)
+            await asyncio.gather(self.add_monarch(ann, systems), self.add_curated(ann))
             return ann
 
         annotations, identifiers = await asyncio.gather(
@@ -628,9 +628,36 @@ class Engine:
             new = [v for v in values if v not in have]
             have.extend(new)
             added = added or bool(new)
-        ann.related = rec["related"][:25]
-        if (added or ann.related) and "monarch" not in ann.sources:
+        ann.related = rec["related"][:25] + [r for r in ann.related if r.get("source") != "monarch"]
+        if (added or rec["related"]) and "monarch" not in ann.sources:
             ann.sources.append("monarch")
+
+    async def add_curated(self, ann) -> None:
+        """Curated links for a disease from published Monarch tables: medical actions from MAxO annotations
+        (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page."""
+        if ann.kind != "disease" or not ann.curie:
+            return
+        mondo = ann.curie if ann.curie.startswith("MONDO:") else (
+            f"MONDO:{ann.codes['MONDO'][0]}" if ann.codes.get("MONDO") else None)
+        if not mondo:
+            return
+
+        async def safe(source_id: str):
+            adapter = self.sources.adapter(source_id)
+            if adapter is None or not hasattr(adapter, "for_disease"):
+                return None
+            try:
+                return await adapter.for_disease(mondo)
+            except Exception:
+                return None  # a curated file being unreachable never breaks an analysis
+
+        actions, mechanism = await asyncio.gather(safe("maxo_annotations"), safe("dismech"))
+        extra = [*(actions or [])[:15], *([mechanism] if mechanism else [])]
+        if extra:
+            ann.related = [*ann.related, *extra]
+            for src in {x["source"] for x in extra}:
+                if src not in ann.sources:
+                    ann.sources.append(src)
 
     async def _terms_for_ids(self, curies: list[str]) -> list[dict]:
         """Bare IDs -> the term dicts the literature code needs: label, kind, synonyms and codes."""
@@ -834,7 +861,158 @@ class Engine:
         if not first["missed"] or not first["extra"]:
             return first
         ancestors, parents = await self._hierarchy({m["curie"] for m in first["missed"]} | {e["curie"] for e in first["extra"]})
-        return score_example(example, annotations, ancestors, parents)
+        second = score_example(example, annotations, ancestors, parents)
+        near = {n["chosen"] for n in second["near_misses"]}
+        similarity = await self._similarity([e["curie"] for e in second["extra"] if e["curie"] not in near],
+                                            [m["curie"] for m in second["missed"]])
+        return score_example(example, annotations, ancestors, parents, similarity) if similarity else second
+
+    async def _similarity(self, subjects: list[str], objects: list[str]) -> dict[tuple[str, str], float]:
+        """Monarch semantic similarity (Jaccard over PHENIO) between chosen and expected terms; {} if unavailable."""
+        mon = self.sources.adapter("monarch")
+        if mon is None or not hasattr(mon, "semsim_compare"):
+            return {}
+        ok = mon.SEMSIM_PREFIXES
+        subjects = [s for s in subjects if s.split(":")[0].upper() in ok]
+        objects = [o for o in objects if o.split(":")[0].upper() in ok]
+        out: dict[tuple[str, str], float] = {}
+        for o in objects:  # one call per expected term, so each chosen term is scored against each one
+            try:
+                best = await mon.semsim_compare(subjects, [o])
+            except Exception:
+                return out
+            for s, m in best.items():
+                out[(s, o)] = m["score"]
+        return out
+
+    # ------------------------------------------------------------ consistency between the grounded terms
+    async def check_consistency(self, run_id: str | None = None, curies: list[str] | None = None) -> dict:
+        """Do the grounded terms agree with each other, by curated knowledge?
+        - phenotypes vs disease: is each chosen phenotype, or a close one, among the disease's curated phenotypes
+          in Monarch (semantic similarity over PHENIO)?
+        - phenotypes vs gene: the same for genes (human genes for HP terms, mouse genes for MP terms).
+        - best_fitting_diseases: for context, the diseases that fit the phenotypes best overall.
+        - gene vs function: is each gene annotated to each chosen GO term or a more specific one (QuickGO)?
+        - disease vs medical action: is the treatment curated for that disease (MAxO annotations)?
+        Absence of a curated link is not evidence against: it may simply not be curated yet."""
+        if run_id:
+            run = self.store.get_run(run_id)
+            if run is None:
+                raise KeyError(f"unknown run: {run_id}")
+            anns = [a for a in run.annotations if a.curie]
+        else:
+            ids = list(dict.fromkeys(curies or []))
+            if not ids:
+                raise ValueError("give a run_id or a list of IDs")
+            terms = await self._terms_for_ids(ids)
+            genes = await asyncio.gather(*(self.genes.get(c) for c in ids if c.startswith("NCBIGene:")))
+            gene_xrefs = {g.curie: g.xrefs for g in genes if g}
+            anns = [Annotation(mention=t.get("label") or t["curie"], kind="other", curie=t["curie"], label=t.get("label"),
+                               xrefs=gene_xrefs.get(t["curie"], [])) for t in terms]
+            for a in anns:  # the kind follows from the ID
+                p = (a.curie or "").split(":")[0].upper()
+                a.kind = {"MONDO": "disease", "DOID": "disease", "HP": "phenotype", "MP": "phenotype",
+                          "NCBIGENE": "gene", "GO": "biological_process", "MAXO": "medical_action"}.get(p, "other")
+        by = lambda pre: [a for a in anns if (a.curie or "").upper().startswith(pre)]  # noqa: E731
+        hp, mp, mondo, go, maxo = by("HP:"), by("MP:"), by("MONDO:"), by("GO:"), by("MAXO:")
+        genes = [a for a in anns if (a.curie or "").startswith("NCBIGene:")]
+        mon, quickgo, maxo_ann = (self.sources.adapter(x) for x in ("monarch", "quickgo", "maxo_annotations"))
+        notes: list[str] = []
+
+        async def fit(termset: list[str], targets: list[Annotation], ids_of) -> list[dict]:
+            """Each phenotype against the target's own curated phenotype profile (Monarch), by semantic similarity."""
+            if not termset or not targets or mon is None:
+                return []
+
+            async def one(t: Annotation) -> dict:
+                row = {"term": t.curie, "label": t.label}
+                key = next(iter(ids_of(t)), None)
+                try:
+                    profile = await mon.phenotypes_of(key) if key else []
+                    if not profile:
+                        return {**row, "verdict": "no curated phenotypes to compare with"}
+                    best = await mon.semsim_compare(termset, [p["id"] for p in profile][:150])
+                except Exception as exc:
+                    notes.append(f"Monarch unavailable for {t.curie} ({type(exc).__name__}); try again later")
+                    return {**row, "verdict": "not checked"}
+                matches = [{"phenotype": p, "closest": b["match"], "closest_label": b.get("label"), "score": b["score"],
+                            "match": "exact" if b["score"] >= 0.999 else "close" if b["score"] >= SIMILAR else "none"}
+                           for p, b in best.items()]
+                close = sum(m["match"] != "none" for m in matches)
+                share = close / len(termset)
+                return {**row, "via": key, "curated_phenotypes": len(profile), "phenotypes_matched": f"{close}/{len(termset)}",
+                        "verdict": "fits" if share >= 2 / 3 else "partly fits" if share >= 1 / 3 else "fits poorly",
+                        "matches": matches}
+
+            return list(await asyncio.gather(*(one(t) for t in targets)))
+
+        def monarch_ids(g: Annotation) -> list[str]:
+            return [x for x in g.xrefs if x.split(":")[0] in ("HGNC", "MGI")] or [g.curie or ""]
+
+        async def alternatives() -> list[dict]:
+            """For context: the diseases that best fit the phenotypes overall (many may fit generic ones)."""
+            if len(hp) < 2 or mon is None or not mondo:
+                return []
+            try:
+                ranked = await mon.semsim_search([a.curie for a in hp], "Human Diseases", 20)
+                return [r for r in ranked if not r["label"].lower().startswith("obsolete")][:5]
+            except Exception:
+                return []
+
+        human_genes = [g for g in genes if "(human)" in (g.label or "") or any(x.startswith("HGNC:") for x in g.xrefs)]
+        mouse_genes = [g for g in genes if "(mouse)" in (g.label or "") or any(x.startswith("MGI:") for x in g.xrefs)]
+        phen_disease, phen_human_gene, phen_mouse_gene, others = await asyncio.gather(
+            fit([a.curie for a in hp], mondo, lambda t: [t.curie]),
+            fit([a.curie for a in hp], human_genes, monarch_ids),
+            fit([a.curie for a in mp], mouse_genes, monarch_ids),
+            alternatives(),
+        )
+
+        async def claim(g: Annotation, t: Annotation) -> dict:
+            acc = next((x for x in g.xrefs if x.startswith("UniProtKB:")), None)
+            row = {"gene": g.curie, "gene_label": g.label, "go": t.curie, "go_label": t.label}
+            if not acc or quickgo is None:
+                return {**row, "verdict": "not checked", "why": "no UniProt accession" if not acc else "QuickGO off"}
+            try:
+                res = await quickgo.annotations(acc, t.curie)
+            except Exception as exc:
+                return {**row, "verdict": "not checked", "why": type(exc).__name__}
+            verdict = ("curators say NOT" if res["negated"] and not res["positive"] else
+                       "annotated" if res["positive"] else "not annotated (not curated, or not true)")
+            return {**row, "verdict": verdict, "evidence": (res["positive"] or res["negated"])[:4]}
+
+        pairs = [(g, t) for g in genes for t in go][:16]
+        claims = list(await asyncio.gather(*(claim(g, t) for g, t in pairs)))
+
+        treatments = []
+        if maxo and mondo and maxo_ann is not None:
+            for d in mondo:
+                try:
+                    curated = await maxo_ann.for_disease(d.curie)
+                except Exception:
+                    notes.append("MAxO annotations unavailable; try again later")
+                    break
+                known = {c["id"]: c for c in curated}
+                for m in maxo:
+                    c = known.get(m.curie)
+                    treatments.append({"disease": d.curie, "action": m.curie, "label": m.label,
+                                       "verdict": f"curated: {c['relation']}" if c else "not curated for this disease",
+                                       **({"reference": c["reference"], "for_phenotype": c["for_phenotype"]} if c else {})})
+        if not (hp or mp):
+            notes.append("No HP or MP phenotypes: phenotype fit not checked.")
+        return {
+            "phenotypes_vs_disease": phen_disease,
+            "phenotypes_vs_gene": phen_human_gene + phen_mouse_gene,
+            "best_fitting_diseases": others,
+            "gene_function": claims,
+            "medical_actions": treatments,
+            "notes": notes,
+            "how_to_read": "Curated knowledge, not proof. Each phenotype is compared with the disease's or gene's "
+                           f"curated phenotypes in Monarch (semantic similarity; 'close' is Jaccard >= {SIMILAR}). "
+                           "'fits poorly' or 'not annotated' can mean nobody has curated it yet; it is worth a "
+                           "second look at the phenotypes or at the disease chosen. best_fitting_diseases is "
+                           "context only: generic phenotypes fit many diseases.",
+        }
 
     async def evaluate(self, example_ids: list[str] | None = None) -> dict:
         """Re-analyze each example (hiding it from itself) and score the answer: what must be found, what must

@@ -53,14 +53,21 @@ def _same(curie: str, targets: set[str], equivalents: Mapping[str, str]) -> str 
     return None
 
 
-def nearness(a: str, b: str, ancestors: Mapping[str, set[str]], parents: Mapping[str, set[str]]) -> str | None:
-    """How predicted term a relates to expected term b in the ontology: broader, narrower, sibling, or None."""
+SIMILAR = 0.6  # Jaccard over PHENIO ancestors: about 0.97 for parent and child, 0.3 for unrelated terms
+
+
+def nearness(a: str, b: str, ancestors: Mapping[str, set[str]], parents: Mapping[str, set[str]],
+             similarity: Mapping[tuple[str, str], float] | None = None) -> str | None:
+    """How predicted term a relates to expected term b: broader, narrower or sibling in the ontology's own
+    hierarchy, else similar (close by semantic similarity, e.g. the mouse MP term for a human HP one), or None."""
     if a in ancestors.get(b, set()):
         return "broader"
     if b in ancestors.get(a, set()):
         return "narrower"
     if parents.get(a, set()) & parents.get(b, set()):
         return "sibling"
+    if similarity and similarity.get((a, b), 0.0) >= SIMILAR:
+        return "similar"
     return None
 
 
@@ -69,6 +76,7 @@ def score_example(
     annotations: list[Annotation],
     ancestors: Mapping[str, set[str]] | None = None,
     parents: Mapping[str, set[str]] | None = None,
+    similarity: Mapping[tuple[str, str], float] | None = None,
 ) -> dict:
     """Score one answer. 'annotations' is what the system (or an AI in client mode) chose for example.text."""
     ancestors, parents = ancestors or {}, parents or {}
@@ -106,9 +114,11 @@ def score_example(
     for p in extra:
         rel = None
         for exp in missed:
-            rel = nearness(p, exp.curie, ancestors, parents)
+            rel = nearness(p, exp.curie, ancestors, parents, similarity)
             if rel:
-                near_misses.append({"expected": exp.curie, "label": exp.label, "chosen": p, "chosen_is": rel})
+                near_misses.append({"expected": exp.curie, "label": exp.label, "chosen": p, "chosen_is": rel,
+                                    **({"similarity": similarity[(p, exp.curie)]}
+                                       if similarity and (p, exp.curie) in similarity else {})})
                 if rel in ("broader", "narrower"):
                     half_credit += 0.5
                 break
@@ -169,6 +179,7 @@ SCORING_NOTE = (
     "lenient_recall: half credit when the parent or a child of an expected term was chosen instead. "
     "forbidden_found: IDs or phrases the example says must not be in the answer; these are real errors. "
     "'extra' terms are not necessarily wrong: examples list the key terms, not every possible one; "
-    "'near' says how an extra term relates to a missed one (broader, narrower, sibling). "
+    "'near' says how an extra term relates to a missed one (broader, narrower, sibling in the ontology; "
+    "similar: close by Monarch semantic similarity, e.g. the mouse term for a human one). "
     "unsupported_by_text: chosen terms whose label, synonyms and quoted evidence are all absent from the text."
 )

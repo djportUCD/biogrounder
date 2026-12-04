@@ -76,6 +76,8 @@ REFINE route (a person teaches it; nothing is hard-coded, everything is an edita
 
 CHECK (is an answer right? both directions)
 - check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / implied / none) per term, checked without any model.
+- check_consistency(run_id): do the terms agree with curated knowledge? Phenotypes vs disease and gene \
+(Monarch semantic similarity), gene vs GO function (QuickGO), disease vs treatment (MAxO annotations).
 - get_test_cases + score_answer: the worked examples as questions; answer one (record_analysis), then score your run: what must be found, what must NOT be found, and how near the misses were.
 - validate_knowledge: are the knowledge files well formed and is every ID in them real, current and correctly labelled.
 - list_tests / read_test: how the project tests itself. run_tests runs them (refine route, source checkout).
@@ -299,6 +301,17 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 return _err(exc)
 
         @mcp.tool()
+        async def check_consistency(run_id: str | None = None, curies: list[str] | None = None) -> dict:
+            """Do the grounded terms agree with each other, by curated knowledge? Phenotypes vs the chosen disease
+            (each compared with the disease's curated phenotypes, Monarch semantic similarity), phenotypes vs the
+            gene (human or mouse), gene vs each GO function or process (QuickGO annotations, incl. NOT), and disease
+            vs each medical action (MAxO annotations). Missing curation is not evidence against."""
+            try:
+                return await engine().check_consistency(run_id, curies)
+            except (KeyError, ValueError) as exc:
+                return _err(exc)
+
+        @mcp.tool()
         def get_test_cases(example_ids: list[str] | None = None) -> dict:
             """The worked examples as questions, without their answers. Answer one the usual way (ending with
             record_analysis), then call score_answer(example_id, run_id) to see how you did."""
@@ -339,6 +352,17 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             """A saved analysis by run_id."""
             r = engine().store.get_run(run_id)
             return r.model_dump() if r else {"error": f"run {run_id} not found"}
+
+        @mcp.tool()
+        def export_run_kgx(run_id: str) -> dict:
+            """A saved run as a KGX knowledge graph (the Biolink format Monarch and NCATS Translator use): the
+            grounded terms as nodes, and as edges the curated links (Monarch, MAxO annotations), the literature
+            connections (PubTator3) and the relations the model read, each with its provenance
+            (primary_knowledge_source, agent_type, knowledge_level; model-inferred edges flagged ai_generated)."""
+            from .export import run_to_kgx
+
+            r = engine().store.get_run(run_id)
+            return run_to_kgx(r) if r else {"error": f"run {run_id} not found"}
 
         @mcp.tool()
         def list_runs(status: str | None = None, limit: int = 20) -> dict:
@@ -556,10 +580,26 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             "again with a better query.\n"
             "5. Call record_analysis with your result. Confident mappings are added to the learning "
             "dictionary automatically.\n"
-            "6. If you worked out that an unusual phrase (jargon, abbreviation, strain name) means a specific ID "
+            "6. Check it backward: call check_support with the run_id and judge each term against its definition. "
+            "Fix anything broader, narrower, related or unsupported with refine_feedback, or say why you kept it. "
+            "Look at each term's text_support and id_check too.\n"
+            "7. If you worked out that an unusual phrase (jargon, abbreviation, strain name) means a specific ID "
             "that search did not surface directly, call learn_term so it is found next time.\n"
-            "7. Show me the result, what was learned, and anything flagged for review.\n\n"
+            "8. Show me the result, what was learned, and anything flagged for review.\n\n"
             f"Text:\n{text}"
+        )
+
+    @mcp.prompt()
+    def review_queue() -> str:
+        """Walk a curator through what is waiting for a person: flagged runs and dictionary entries learned on their own."""
+        return (
+            "Help me review what the Description to Ontology service is unsure about.\n"
+            "1. list_runs(status='needs_review'): for each run, read its review_reasons, then check_support(run_id). "
+            "Propose a verdict per flagged term; after I agree, call refine_feedback or refine_confirm_run.\n"
+            "2. refine_list_dictionary(status='learned'): for each entry, lookup_term the ID and say whether the "
+            "phrase really means it. After I agree, call refine_review_entry with confirmed or rejected and a note.\n"
+            "3. If a run is a good teaching case, suggest refine_promote_to_example, with forbidden look-alikes.\n"
+            "Ask me before every change; show me what you would change and why."
         )
 
     @mcp.prompt()

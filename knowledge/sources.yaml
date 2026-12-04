@@ -77,7 +77,8 @@ sources:
     docs: https://api-v3.monarchinitiative.org/v3/docs
     helps_with: >-
       A second opinion for diseases and phenotypes. Searches MONDO and the phenotype ontologies
-      (HP, MP, ZP, ...) with synonyms and cross-references in one call.
+      (HP, MP, ZP, ...) with synonyms and cross-references in one call. Also used after grounding to
+      add codes to diseases and genes, and the curated gene–disease causal links (MONDO).
     good_for: [phenotypes, diseases, cross-species phenotypes]
     not_for: [chemicals, pathways]
     kinds: [disease, phenotype]

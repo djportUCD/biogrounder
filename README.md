@@ -21,7 +21,8 @@ real source:
 | "cinnamaldehyde", "CAS 60-18-4" | **chemical** CHEBI:16731 (E)-cinnamaldehyde · CHEBI:17895 L-tyrosine |
 | "a cell viability assay", "genotoxicity testing" | **assay / method** BAO:0003009 · BAO:0002167 |
 | "OMIM 219700", "ICD-10 E84.0", "ORPHA:586", "rs113993960" | **IDs already in the text, resolved**: cystic fibrosis (MONDO:0009061); rs113993960 sits in CFTR |
-| any disease it finds | its **medical codes**: OMIM, ICD-10-CM, ICD-10 (WHO), ICD-11, ICD-9, MeSH, UMLS, SNOMED CT, Orphanet, NCI Thesaurus, MedDRA, MedGen, GARD, Disease Ontology |
+| any disease it finds | its **MONDO ID and medical codes**: MONDO, OMIM, ICD-10-CM, ICD-10 (WHO), ICD-11, ICD-9, MeSH, UMLS, SNOMED CT, Orphanet, NCI Thesaurus, MedDRA, MedGen, GARD, NANDO, Disease Ontology; and the genes that cause it (Monarch) |
+| any gene it finds | NCBI Gene, HGNC / MGI, OMIM, Ensembl, UniProt; and the **MONDO diseases it causes** (Monarch) |
 | the whole set | **how they connect in the literature**: "cinnamaldehyde *cause* allergic contact dermatitis (12 papers)", "cinnamaldehyde *positive_correlate* NFE2L2 (34 papers)", with example PubMed IDs |
 
 It also works out **what the thing does, how and why**: its function, mechanism and purpose, and
@@ -161,9 +162,18 @@ picked up automatically. What the service *knows how to do* is kept as plain fil
 
 **Codes for what it found.** Diseases are grounded to MONDO, which carries curated cross-references
 to other vocabularies. `code_systems` in `config.yaml` names them, and every annotation gets a
-`codes` block. For example, for Duchenne muscular dystrophy: `{"OMIM": ["310200"], "ICD-10-CM":
-["G71.01"], "MeSH": ["D020388"], "UMLS": ["C0013264"], "SNOMED CT": [...], "Orphanet": [...]}`.
-Genes get HGNC / MGI, OMIM, Ensembl and UniProt IDs from MyGene.info.
+`codes` block that starts with the term's own ID. For example, for Duchenne muscular dystrophy:
+`{"MONDO": ["0010679"], "OMIM": ["310200"], "ICD-10-CM": ["G71.01"], "MeSH": ["D020388"], "UMLS":
+["C0013264"], "SNOMED CT": [...], "Orphanet": [...], "NANDO": [...]}`. A disease grounded to another
+ontology (Disease Ontology, say) still gets its MONDO code. Genes get NCBI Gene, HGNC / MGI, OMIM,
+Ensembl and UniProt IDs from MyGene.info.
+
+**Codes and links from the Monarch Initiative.** Each disease and gene is also looked up in the
+[Monarch Initiative](https://monarchinitiative.org/) knowledge graph (`/v3/api/entity/{id}`): a
+disease by its MONDO ID, a gene by its HGNC (human) or MGI (mouse) code. Monarch's mappings are
+added to `codes`, and its curated causal links go in `related`: for a gene, the MONDO diseases it
+causes (CFTR → MONDO:0009061 cystic fibrosis, …); for a disease, the genes that cause it. If Monarch
+is down or disabled in `sources.yaml`, analyses still work without it.
 
 **IDs already in the text.** `identifier_patterns` in `config.yaml` is a list of regular
 expressions, each with how to resolve the match: as an ontology ID, through MyDisease's
@@ -446,7 +456,8 @@ pytest -m live            # hits the real services
 - **Not for clinical use.** The answers are machine-generated and can be wrong. Use the review
   queue: anything below `review_threshold`, ungrounded, dropped or obsolete is flagged.
 - Medical codes are only as complete as the sources' cross-references. MONDO maps many diseases
-  to OMIM, Orphanet, MeSH, UMLS, ICD and SNOMED CT, but not all of them. An ICD-10 sub-code may only
+  to OMIM, Orphanet, MeSH, UMLS, ICD and SNOMED CT, but not all of them. Phenotype terms (HP, MP)
+  often have no cross-references at all, so they usually carry only their own ID. An ICD-10 sub-code may only
   match its parent, and the answer says so when it does.
 - OLS search needs every word of a query to match, so "thyroid hormone synthesis" doesn't find GO's
   "thyroid hormone generation". The reading step is asked to give alternative queries, and outside
@@ -494,7 +505,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **NCBI Gene** (via MyGene.info) | gene IDs | Brown GR et al. (2015) *Nucleic Acids Res* 43(D1):D36–D42. [doi:10.1093/nar/gku1055](https://doi.org/10.1093/nar/gku1055) | Public domain |
 | **dbSNP** (via MyVariant.info) | rsIDs | Sherry ST et al. (2001) *Nucleic Acids Res* 29(1):308–311. [doi:10.1093/nar/29.1.308](https://doi.org/10.1093/nar/29.1.308) | Public domain |
 | **ClinVar** (via MyVariant.info) | variant–condition links | Landrum MJ et al. (2018) *Nucleic Acids Res* 46(D1):D1062–D1067. [doi:10.1093/nar/gkx1153](https://doi.org/10.1093/nar/gkx1153) | Public domain |
-| **Monarch Initiative** | diseases and phenotypes (second opinion) | Putman TE et al. (2024) *Nucleic Acids Res* 52(D1):D938–D949. [doi:10.1093/nar/gkad1082](https://doi.org/10.1093/nar/gkad1082) | Software BSD-3-Clause; data under each source's licence |
+| **Monarch Initiative** | diseases and phenotypes (second opinion); extra disease and gene codes; gene–disease causal links | Putman TE et al. (2024) *Nucleic Acids Res* 52(D1):D938–D949. [doi:10.1093/nar/gkad1082](https://doi.org/10.1093/nar/gkad1082) | Software BSD-3-Clause; data under each source's licence |
 | **Reactome** | pathways | Ragueneau E et al. (2026) *Nucleic Acids Res* 54(D1):D673–D681. [doi:10.1093/nar/gkaf1223](https://doi.org/10.1093/nar/gkaf1223) | CC0 |
 | **NCBI E-utilities** | NCBI Taxonomy queries | Entrez Programming Utilities Help, NCBI, [ncbi.nlm.nih.gov/books/NBK25497](https://www.ncbi.nlm.nih.gov/books/NBK25497/); Sayers EW et al. (2026) Database resources of the NCBI, *Nucleic Acids Res* 54(D1):D20–D27. [doi:10.1093/nar/gkaf1060](https://doi.org/10.1093/nar/gkaf1060) | Public domain; [NCBI usage policies](https://www.ncbi.nlm.nih.gov/home/about/policies/) |
 | **PubTator3** | entity names, literature relations, example papers, text annotation | Wei CH et al. (2024) *Nucleic Acids Res* 52(W1):W540–W546. [doi:10.1093/nar/gkae235](https://doi.org/10.1093/nar/gkae235) | Public domain; at most 3 requests/second |
@@ -506,7 +517,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 ### Code systems passed through as cross-references
 
 These identifiers are **not looked up from the code systems themselves**. They are copied from the
-cross-references that MONDO, MyGene.info and MyChem.info publish, and named by `code_systems` in
+cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info publish, and named by `code_systems` in
 `config.yaml`. They belong to their owners, and some need a licence for some uses:
 [OMIM](https://www.omim.org/) (Johns Hopkins University) ·
 [Orphanet](https://www.orpha.net/) (INSERM) ·
@@ -518,6 +529,8 @@ cross-references that MONDO, MyGene.info and MyChem.info publish, and named by `
 [MedDRA](https://www.meddra.org/) (ICH; subscription) ·
 [MedGen](https://www.ncbi.nlm.nih.gov/medgen/) (NCBI) ·
 [GARD](https://rarediseases.info.nih.gov/) (NIH NCATS) ·
+[NANDO](https://nanbyodata.jp/ontology/nando) (Nanbyo Disease Ontology, Japanese intractable diseases; DBCLS) ·
+[NCBI Gene](https://www.ncbi.nlm.nih.gov/gene/) (NCBI) ·
 [HGNC](https://www.genenames.org/) ·
 [MGI](https://www.informatics.jax.org/) ·
 [Ensembl](https://www.ensembl.org/) ·

@@ -124,6 +124,11 @@ class Annotation(BaseModel):
         default_factory=dict,
         description="Medical codes and other identifiers for this term, by system (OMIM, ICD-10-CM, MeSH, UMLS, SNOMED CT, ...).",
     )
+    related: list[dict] = Field(
+        default_factory=list,
+        description="Linked terms from the Monarch Initiative knowledge graph: the MONDO diseases a gene "
+                    "causes, or the genes that cause a disease. Each: relation, id, label, source.",
+    )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
 
@@ -169,10 +174,13 @@ class AnalysisResult(BaseModel):
             if not a.curie:
                 continue
             cat = next((g for g, kinds in groups.items() if a.kind in kinds), "other")
-            out.setdefault(cat, []).append({
+            entry = {
                 "mention": a.mention, "id": a.curie, "label": a.label, "implied": a.implied,
                 "equivalents": a.xrefs, "codes": a.codes, "confidence": a.confidence,
-            })
+            }
+            if a.related:
+                entry["related"] = a.related
+            out.setdefault(cat, []).append(entry)
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [
                 {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")} for i in self.identifiers_in_text

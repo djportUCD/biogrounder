@@ -101,3 +101,25 @@ def test_live_identifiers_and_literature_connections():
     assert not lit["not_mapped"]
     pairs = {(c["subject_id"], c["relation"], c["object_id"]) for c in lit["connections"]}
     assert ("CHEBI:16731", "cause", "MONDO:0006525") in pairs
+
+
+def test_live_mondo_and_monarch_codes(knowledge_dir):
+    """A disease lists its own MONDO ID; Monarch adds codes and the curated gene-disease links."""
+    from description_to_ontology_plus_mcp.config import Settings
+    from description_to_ontology_plus_mcp.pipeline import Engine
+
+    async def go():
+        e = Engine(Settings())
+        res = await e.record_client_analysis(
+            "CFTR mutations cause cystic fibrosis.", "s", "f", "m", "w", [],
+            [{"mention": "cystic fibrosis", "kind": "disease", "curie": "MONDO:0009061", "confidence": 0.95},
+             {"mention": "Duchenne", "kind": "disease", "curie": "DOID:11723", "confidence": 0.9},
+             {"mention": "CFTR", "kind": "gene", "curie": "NCBIGene:1080", "confidence": 0.95}])
+        await e.aclose()
+        return res.annotations
+
+    cf, dmd, cftr = asyncio.run(go())
+    assert cf.codes["MONDO"] == ["0009061"] and "219700" in cf.codes["OMIM"]
+    assert ("caused by", "HGNC:1884") in {(r["relation"], r["id"]) for r in cf.related}
+    assert dmd.codes["MONDO"] == ["0010679"]  # grounded to DOID, still gets its MONDO code
+    assert "MONDO:0009061" in {r["id"] for r in cftr.related} and cftr.codes["NCBI Gene"] == ["1080"]

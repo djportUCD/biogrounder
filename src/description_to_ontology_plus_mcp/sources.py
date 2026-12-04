@@ -245,6 +245,23 @@ class MonarchAdapter(Adapter):
             ))
         return out
 
+    async def entity(self, curie: str) -> dict | None:
+        """Monarch's knowledge-graph record for one ID: the codes it maps to, and linked terms (the
+        MONDO diseases a gene causes, or the genes that cause a disease). None if Monarch lacks it."""
+        data = await self._get(f"/entity/{curie}")
+        if not isinstance(data, dict) or not data.get("id"):
+            return None
+        ids = [*_as_list(data.get("xref")),
+               *(m.get("id") for m in _as_list(data.get("mappings")) if isinstance(m, dict))]
+
+        def linked(field: str, relation: str) -> list[dict]:
+            return [{"relation": relation, "id": x["id"], "label": x.get("name") or "", "source": "monarch"}
+                    for x in _as_list(data.get(field)) if isinstance(x, dict) and x.get("id")]
+
+        return {"id": data["id"], "label": data.get("name") or "",
+                "xrefs": [i for i in dict.fromkeys(ids) if i and i != data["id"]],
+                "related": linked("causes_disease", "causes") + linked("causal_gene", "caused by")}
+
 
 class MyChemAdapter(Adapter):
     FIELDS = "chebi.id,chebi.name,pubchem.cid,drugbank.id"

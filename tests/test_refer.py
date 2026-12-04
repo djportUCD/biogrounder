@@ -83,6 +83,50 @@ def test_recorded_analysis_carries_codes_and_a_grouped_answer(knowledge_dir, fak
     assert refs["identifiers written in the text"][0]["found"].startswith("OMIM")
 
 
+def test_every_term_lists_its_own_id_and_monarch_codes_and_links(knowledge_dir, fake_services):
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.record_client_analysis(
+            "DMD mutations cause Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
+            [
+                {"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95},
+                {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756", "confidence": 0.95},
+            ],
+        )
+        await engine.aclose()
+        return res
+
+    res = run(go())
+    disease, gene = res.annotations
+    assert disease.codes["MONDO"] == ["0010679"]  # its own ID, not only its cross-references
+    assert disease.codes["NANDO"] == ["1200488"] and "C75482" in disease.codes["NCI Thesaurus"]  # from Monarch
+    assert disease.related == [{"relation": "caused by", "id": "HGNC:2928", "label": "DMD", "source": "monarch"}]
+    assert "monarch" in disease.sources
+    assert gene.codes["NCBI Gene"] == ["1756"] and gene.codes["UniProt"] == ["P11532"]
+    assert "300377" in gene.codes["OMIM"]  # the gene's own OMIM number, from Monarch
+    assert [r["id"] for r in gene.related] == ["MONDO:0010679", "MONDO:0010311"]  # the diseases DMD causes
+    assert res.references()["genes"][0]["related"][1]["label"] == "Becker muscular dystrophy"
+
+
+def test_monarch_being_down_never_breaks_an_analysis(knowledge_dir, fake_services):
+    from httpx import Response
+    fake_services.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(
+        return_value=Response(404))
+
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.record_client_analysis(
+            "Duchenne muscular dystrophy.", "s", "f", "m", "w", [],
+            [{"mention": "Duchenne muscular dystrophy", "kind": "disease", "curie": "MONDO:0010679", "confidence": 0.95}],
+        )
+        await engine.aclose()
+        return res
+
+    [disease] = run(go()).annotations
+    assert disease.codes["MONDO"] == ["0010679"] and disease.codes["OMIM"] == ["310200"]
+    assert disease.related == []
+
+
 def test_literature_connections_between_grounded_terms(knowledge_dir, fake_services):
     async def go():
         engine = Engine(Settings())

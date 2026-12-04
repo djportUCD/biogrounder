@@ -283,8 +283,9 @@ class Engine:
                     ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                     return ann
                 ann.ontology, ann.label, ann.xrefs = "ncbigene", gene.label, list(gene.xrefs)
-                ann.codes = codes_from_xrefs(gene.xrefs, systems)
+                ann.codes = codes_from_xrefs([ann.curie, *gene.xrefs], systems)
                 ann.sources = chosen.source.split(",") if chosen is not None else []
+                await self.add_monarch(ann, systems)
                 return ann
             # Verify the ID really exists and is current, with whichever service is its authority.
             try:
@@ -312,8 +313,9 @@ class Engine:
                 except Exception:
                     pass
             ann.xrefs = list(dict.fromkeys(xrefs))
-            all_xrefs = list(term.xrefs) + ann.xrefs + (list(chosen.xrefs) if chosen is not None else [])
+            all_xrefs = [ann.curie, *term.xrefs, *ann.xrefs, *(chosen.xrefs if chosen is not None else [])]
             ann.codes = codes_from_xrefs(all_xrefs, systems)
+            await self.add_monarch(ann, systems)
             return ann
 
         annotations, identifiers = await asyncio.gather(
@@ -398,6 +400,44 @@ class Engine:
                     "not curated facts. Read the example papers before relying on one.",
         }
 
+    # Prefixes Monarch keys its records by. Genes are found through their HGNC (human) or MGI (mouse) code.
+    MONARCH_PREFIXES = {"MONDO", "HP", "MP", "ZP"}
+
+    async def add_monarch(self, ann, systems: dict) -> None:
+        """Add codes and linked terms from the Monarch Initiative knowledge graph to one annotation.
+
+        A disease is looked up by its MONDO ID (its own, or the one it maps to); a gene by its HGNC or MGI
+        code, which gives the MONDO diseases it causes. Monarch being down never breaks an analysis."""
+        mon = self.sources.adapter("monarch")
+        if mon is None or not hasattr(mon, "entity") or not ann.curie:
+            return
+        prefix = ann.curie.split(":")[0].upper()
+        if prefix in self.MONARCH_PREFIXES:
+            key = ann.curie
+        elif ann.codes.get("MONDO"):
+            key = f"MONDO:{ann.codes['MONDO'][0]}"
+        elif ann.codes.get("HGNC"):
+            key = f"HGNC:{ann.codes['HGNC'][0]}"
+        elif ann.codes.get("MGI"):
+            key = f"MGI:{ann.codes['MGI'][0]}"
+        else:
+            return
+        try:
+            rec = await mon.entity(key)
+        except Exception:
+            return
+        if not rec:
+            return
+        added = False
+        for system, values in codes_from_xrefs([key, *rec["xrefs"]], systems).items():
+            have = ann.codes.setdefault(system, [])
+            new = [v for v in values if v not in have]
+            have.extend(new)
+            added = added or bool(new)
+        ann.related = rec["related"][:25]
+        if (added or ann.related) and "monarch" not in ann.sources:
+            ann.sources.append("monarch")
+
     async def literature_for_ids(self, curies: list[str]) -> dict:
         """literature_connections for bare IDs: look each up, work out its kind and codes, then connect."""
         kinds = {"ncbigene": "gene", "mondo": "disease", "doid": "disease", "hp": "phenotype", "mp": "phenotype",
@@ -412,7 +452,7 @@ class Engine:
             onto = (t.ontology or c.split(":")[0]).lower()
             terms.append({"curie": c, "label": t.label, "ontology": onto, "kind": kinds.get(onto, ""),
                           "synonyms": list(getattr(t, "synonyms", None) or [])[:3],
-                          "codes": codes_from_xrefs(list(t.xrefs or []), systems)})
+                          "codes": codes_from_xrefs([c, *(t.xrefs or [])], systems)})
         return await self.literature_connections(terms)
 
     async def what_does_this_refer_to(self, text: str, focus: str | None = None) -> dict:

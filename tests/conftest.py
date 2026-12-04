@@ -128,6 +128,29 @@ def monarch(request):
     return Response(200, json={"items": items})
 
 
+MONARCH_ENTITIES = {  # shaped like api-v3.monarchinitiative.org/v3/api/entity/{id}
+    "MONDO:0010679": {
+        "id": "MONDO:0010679", "name": "Duchenne muscular dystrophy",
+        "xref": ["DOID:11723", "NANDO:1200488", "OMIM:310200", "Orphanet:98896", "UMLS:C0013264"],
+        "mappings": [{"id": "SCTID:76670001", "url": "x"}, {"id": "NCIT:C75482", "url": "x"}],
+        "causal_gene": [{"id": "HGNC:2928", "name": "DMD", "category": "biolink:Gene"}],
+        "causes_disease": None,
+    },
+    "HGNC:2928": {
+        "id": "HGNC:2928", "name": "DMD", "xref": ["ENSEMBL:ENSG00000198947", "OMIM:300377"],
+        "mappings": [{"id": "NCBIGene:1756", "url": "x"}, {"id": "UniProtKB:P11532", "url": "x"}],
+        "causes_disease": [{"id": "MONDO:0010679", "name": "Duchenne muscular dystrophy"},
+                           {"id": "MONDO:0010311", "name": "Becker muscular dystrophy"}],
+        "causal_gene": None,
+    },
+}
+
+
+def monarch_entity(request):
+    rec = MONARCH_ENTITIES.get(request.url.path.rsplit("/", 1)[-1])
+    return Response(200, json=rec) if rec else Response(404, json={"detail": "not found"})
+
+
 def mychem(request):
     if "60-18-4" in request.url.params.get("q", ""):
         return Response(200, json={"hits": [{"chebi": [{"id": "CHEBI:17895", "name": "L-tyrosine"},
@@ -273,6 +296,7 @@ def fake_services():
         router.get(url__regex=r"https://mygene\.info/v3/gene/.*").mock(side_effect=mygene_by_id)
         router.get(url__regex=r"https://mydisease\.info/v1/query.*").mock(side_effect=mydisease)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/search.*").mock(side_effect=monarch)
+        router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(side_effect=monarch_entity)
         router.get(url__regex=r"https://mychem\.info/v1/query.*").mock(side_effect=mychem)
         router.get(url__regex=r"https://reactome\.org/ContentService/search/query.*").mock(side_effect=reactome_search)
         router.get(url__regex=r"https://reactome\.org/ContentService/data/query/.*").mock(side_effect=reactome_get)

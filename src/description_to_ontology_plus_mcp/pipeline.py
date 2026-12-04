@@ -23,6 +23,17 @@ from .ols import OLSClient, ontology_for_curie
 from .identifiers import IdentifierFinder, codes_from_xrefs
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import normalize
+from .validation import SCORING_NOTE, norm, score_example, summarize, text_support
+
+
+def _replacement_curie(replaced_by: str | None) -> str | None:
+    """OLS gives a replacement as an IRI or 'GO_0005635'; turn it into a CURIE."""
+    if not replaced_by:
+        return None
+    tail = replaced_by.rstrip("/").rsplit("/", 1)[-1]
+    if ":" in tail:
+        return tail
+    return tail.replace("_", ":", 1) if "_" in tail else None
 
 
 def _background(coro) -> None:
@@ -311,6 +322,10 @@ class Engine:
                     ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                     return ann
                 ann.ontology, ann.label, ann.xrefs = "ncbigene", gene.label, list(gene.xrefs)
+                ann.id_check = "valid"
+                symbol, _, name = gene.label.partition(":")
+                names = [symbol.split("(")[0].strip(), name.strip(), *gene.synonyms]
+                ann.text_support = text_support(text, None, names, ann.evidence, ann.implied)
                 ann.codes = codes_from_xrefs([ann.curie, *gene.xrefs], systems)
                 ann.sources = chosen.source.split(",") if chosen is not None else []
                 await self.add_monarch(ann, systems)
@@ -322,16 +337,32 @@ class Engine:
                 term = None
             if term is None:
                 if chosen is not None:  # service hiccup; trust the search hit
-                    ann.label, ann.ontology = chosen.label, chosen.ontology
+                    ann.label, ann.ontology, ann.id_check = chosen.label, chosen.ontology, "unverified"
+                    ann.text_support = text_support(text, chosen.label, chosen.synonyms, ann.evidence, ann.implied)
                     return ann
                 reasons.append(f"'{ann.mention}': {ann.curie} not found in the ontology service; dropped")
                 ann.rationale = f"[dropped {ann.curie}: not found] {ann.rationale}"
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
+            ann.id_check = "valid"
             if term.obsolete:
-                reasons.append(f"'{ann.mention}': {ann.curie} is obsolete" + (f" (replaced by {term.replaced_by})" if term.replaced_by else ""))
-                ann.confidence = min(ann.confidence, 0.3)
+                # The ontology's own replacement is the right answer when there is exactly one (OntoGPT does the same).
+                new = _replacement_curie(term.replaced_by)
+                try:
+                    replacement = await self.sources.resolve(new) if new else None
+                except Exception:
+                    replacement = None
+                if replacement is not None and not replacement.obsolete:
+                    reasons.append(f"'{ann.mention}': {ann.curie} is obsolete; replaced by {replacement.curie}")
+                    ann.rationale = f"[{ann.curie} is obsolete; replaced by {replacement.curie}] {ann.rationale}"
+                    ann.curie, term, ann.id_check = replacement.curie, replacement, "replaced"
+                else:
+                    reasons.append(f"'{ann.mention}': {ann.curie} is obsolete" + (f" (see {term.replaced_by})" if term.replaced_by else ""))
+                    ann.confidence, ann.id_check = min(ann.confidence, 0.3), "obsolete"
             ann.label, ann.ontology = term.label, term.ontology
+            ann.text_support = text_support(
+                text, term.label, [*term.synonyms, *(chosen.synonyms if chosen is not None else [])], ann.evidence, ann.implied
+            )
             ann.sources = chosen.source.split(",") if chosen is not None else []
             targets = crosswalk_targets.get(ontology_for_curie(ann.curie), [])
             xrefs: list[str] = []
@@ -353,6 +384,9 @@ class Engine:
         for a in annotations:
             if a.curie and a.confidence < threshold:
                 reasons.append(f"'{a.mention}' -> {a.curie} has low confidence ({a.confidence:.2f})")
+            if a.curie and a.text_support == "none":
+                reasons.append(f"'{a.mention}' -> {a.curie}: neither its label, its synonyms nor the quoted evidence "
+                               "appear in the text")
             if not a.curie and not a.implied:
                 reasons.append(f"'{a.mention}' could not be grounded")
         return AnalysisResult(
@@ -779,52 +813,144 @@ class Engine:
         )
         return self.store.save_example(ex)
 
+    # ================================================================ validation and evaluation
+    async def _hierarchy(self, curies: set[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+        """Ancestors and parents from OLS, for telling a near miss (parent, child, sibling) from a wrong answer."""
+        curies = {c for c in curies if not c.startswith("NCBIGene:") and ontology_for_curie(c)}
+
+        async def both(c: str) -> tuple[str, set[str], set[str]]:
+            try:
+                a, p = await asyncio.gather(self.ols.ancestors(c), self.ols.parents(c))
+            except Exception:
+                a, p = set(), set()
+            return c, a, p
+
+        rows = await asyncio.gather(*(both(c) for c in curies))
+        return {c: a for c, a, _ in rows}, {c: p for c, _, p in rows}
+
+    async def score(self, example: Example, annotations: list[Annotation]) -> dict:
+        """Score one answer to an example, with near misses worked out from the ontology hierarchy."""
+        first = score_example(example, annotations)
+        if not first["missed"] or not first["extra"]:
+            return first
+        ancestors, parents = await self._hierarchy({m["curie"] for m in first["missed"]} | {e["curie"] for e in first["extra"]})
+        return score_example(example, annotations, ancestors, parents)
+
     async def evaluate(self, example_ids: list[str] | None = None) -> dict:
-        """Re-analyze each example (hiding it from itself) and score the IDs against the expected ones."""
+        """Re-analyze each example (hiding it from itself) and score the answer: what must be found, what must
+        not, and how near the misses were. Needs a server-side model; in client mode use get_test_cases and
+        score_answer instead."""
         if self.brain is None:
-            raise BrainUnavailable("evaluate needs a server-side model. " + self._no_brain())
+            raise BrainUnavailable("evaluate needs a server-side model. " + self._no_brain()
+                                   + " In client mode, call get_test_cases and score_answer instead.")
         examples = [e for e in self.store.list_examples() if not example_ids or e.id in example_ids]
-        rows = []
-        tp_all = fp_all = fn_all = 0
-        for ex in examples:
-            expected = {a.curie for a in ex.annotations}
+
+        async def one(ex: Example) -> dict:
             try:
                 res = await self.analyze(ex.text, exclude_examples={ex.id}, save=False, light=True)
             except BrainError as exc:
-                rows.append({"example": ex.id, "error": str(exc)})
-                continue
-            predicted: set[str] = set()
-            equivalents: dict[str, str] = {}
-            for a in res.annotations:
-                if a.curie:
-                    predicted.add(a.curie)
-                    for x in a.xrefs:
-                        equivalents[x] = a.curie
-            hit = {c for c in expected if c in predicted or c in equivalents}
-            used = {c if c in predicted else equivalents[c] for c in hit}
-            missed = sorted(expected - hit)
-            extra = sorted(predicted - used)
-            tp, fp, fn = len(hit), len(extra), len(missed)
-            tp_all, fp_all, fn_all = tp_all + tp, fp_all + fp, fn_all + fn
-            rows.append(
-                {
-                    "example": ex.id,
-                    "recall": round(tp / (tp + fn), 3) if tp + fn else None,
-                    "precision": round(tp / (tp + fp), 3) if tp + fp else None,
-                    "missed": missed,
-                    "extra": extra,
-                }
-            )
-        p = tp_all / (tp_all + fp_all) if tp_all + fp_all else 0.0
-        r = tp_all / (tp_all + fn_all) if tp_all + fn_all else 0.0
-        return {
-            "examples": len(examples),
-            "precision": round(p, 3),
-            "recall": round(r, 3),
-            "f1": round(2 * p * r / (p + r), 3) if p + r else 0.0,
-            "note": "'extra' terms are not necessarily wrong: examples list the key terms, not every possible one.",
-            "per_example": rows,
-        }
+                return {"example": ex.id, "error": str(exc)}
+            return await self.score(ex, res.annotations)
+
+        rows = []
+        for ex in examples:  # one at a time: each analysis already makes many parallel lookups
+            rows.append(await one(ex))
+        return {**summarize(rows), "brain": self.brain.name, "note": SCORING_NOTE, "per_example": rows}
+
+    def test_cases(self, example_ids: list[str] | None = None) -> list[dict]:
+        """The worked examples as questions only (no answers), for an AI to answer in client mode."""
+        return [{"example_id": e.id, "title": e.title, "text": e.text}
+                for e in self.store.list_examples() if not example_ids or e.id in example_ids]
+
+    async def score_answer(self, example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> dict:
+        """Score an answer to one example: a saved run (from record_analysis), or a plain list of IDs."""
+        ex = self.store.get_example(example_id)
+        if ex is None:
+            raise KeyError(f"unknown example: {example_id}")
+        if run_id:
+            run = self.store.get_run(run_id)
+            if run is None:
+                raise KeyError(f"unknown run: {run_id}")
+            annotations = run.annotations
+        else:
+            ids = list(dict.fromkeys(curies or []))
+
+            async def term(c: str):
+                try:
+                    return await self.sources.resolve(c)
+                except Exception:
+                    return None
+
+            annotations = []
+            for c, t in zip(ids, await asyncio.gather(*(term(c) for c in ids))):
+                annotations.append(Annotation(mention=t.label if t else c, kind="other", curie=c,
+                                              label=t.label if t else None, xrefs=list(t.xrefs) if t else []))
+        row = await self.score(ex, annotations)
+        return {**row, "note": SCORING_NOTE}
+
+    async def check_support(self, run_id: str | None = None, text: str | None = None, curies: list[str] | None = None) -> dict:
+        """The backward check: read each chosen term back from its ontology (label, definition, synonyms,
+        parents) and ask whether the text really says that. A server-side model judges it; in client mode the
+        terms come back for the calling AI to judge."""
+        if run_id:
+            run = self.store.get_run(run_id)
+            if run is None:
+                raise KeyError(f"unknown run: {run_id}")
+            text = run.text
+            chosen = [a for a in run.annotations if a.curie]
+        else:
+            if not text or not curies:
+                raise ValueError("give a run_id, or a text and the IDs chosen for it")
+            chosen = [Annotation(mention="", kind="other", curie=c) for c in dict.fromkeys(curies)]
+
+        async def explain(a: Annotation) -> dict:
+            c = a.curie or ""
+            term = None
+            try:
+                term = await (self.genes.get(c) if c.startswith("NCBIGene:") else self.sources.resolve(c))
+            except Exception:
+                pass
+            parents: set[str] = set()
+            if term is not None and not c.startswith("NCBIGene:"):
+                try:
+                    parents = await self.ols.parents(c)
+                except Exception:
+                    pass
+            parent_labels = []
+            for p in sorted(parents)[:6]:
+                try:
+                    pt = await self.ols.get_term(p)
+                    parent_labels.append(f"{p} {pt.label}" if pt else p)
+                except Exception:
+                    parent_labels.append(p)
+            return {
+                "curie": c, "mention": a.mention, "implied": a.implied,
+                "label": term.label if term else a.label, "definition": term.definition if term else "",
+                "synonyms": term.synonyms[:8] if term else [], "parents": parent_labels,
+                "found": term is not None,
+            }
+
+        terms = list(await asyncio.gather(*(explain(a) for a in chosen)))
+        if self.brain is None:
+            return {
+                "text": text, "terms": terms, "checked_by": None,
+                "instructions": "Judge each term yourself: does the text say this, given the definition? Answer exact, "
+                                "broader, narrower, related or unsupported, quoting the words that support it. Send "
+                                "any wrong one back with refine_feedback (or propose_change).",
+            }
+        report = await self.brain.check(text or "", terms)
+        t = norm(text or "")
+        out = []
+        for v in report.verdicts:
+            row = v.model_dump()
+            if v.evidence_span and f" {norm(v.evidence_span)} " not in f" {t} ":
+                row["relation"], row["explanation"] = "unsupported", (
+                    f"[the quoted words are not in the text] {v.explanation}")
+            out.append(row)
+        flagged = [r for r in out if r["relation"] != "exact"]
+        return {"text": text, "terms": terms, "verdicts": out, "flagged": flagged, "checked_by": self.brain.name,
+                "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
+                        "is checked word for word against the text."}
 
 
 def _dedupe_mentions(mentions: list[Mention]) -> list[Mention]:

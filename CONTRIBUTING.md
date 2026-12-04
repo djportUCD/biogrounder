@@ -1,11 +1,41 @@
 # Contributing
 
+Every change is reviewed by a maintainer before it is merged. [TESTING.md](TESTING.md) explains how
+the project is tested and how answers are scored.
+
+## Check your change
+
+```bash
+description-to-ontology-plus-mcp validate     # file format, and every ID real, current and correctly labelled
+pytest -m "not live"
+```
+
+CI runs both on every pull request. To have your editor check the knowledge files as you type, point
+it at the JSON Schemas in `schemas/`. In VS Code with the YAML extension, add to your settings:
+
+```json
+"yaml.schemas": {
+  "./schemas/example.schema.json": "knowledge/examples/*.yaml",
+  "./schemas/dictionary.schema.json": "knowledge/dictionary.yaml",
+  "./schemas/guidelines.schema.json": "knowledge/guidelines.yaml"
+}
+```
+
+If you change the models in `models.py`, regenerate them with `description-to-ontology-plus-mcp schemas`.
+
+## Proposals drafted by an AI
+
+An AI connected to the MCP server can diagnose a problem and draft a fix with `propose_change`. It
+saves the proposal under `knowledge/proposals/` (not tracked by git) and gives you a link to a
+pre-filled GitHub issue. Read it before you submit it: you are vouching for it. The server never
+sends, pushes or merges anything itself.
+
 ## Add or improve a worked example (most useful)
 
 1. Copy a file in `knowledge/examples/` and give it a new `id` (the file name without `.yaml`).
 2. Paste a real description into `text` (an abstract, a strain description, a gene summary).
 3. Fill `summary`, `function`, `mechanism` and `why` the way you would want an answer written.
-4. List the key terms in `annotations`. Check each ID:
+4. List the key terms in `annotations`, and in `forbidden` the look-alikes that would be wrong (with a `reason`). Check each ID:
    ```bash
    description-to-ontology-plus-mcp lookup MONDO:0010679
    description-to-ontology-plus-mcp ground "the phrase from the text" --kind phenotype

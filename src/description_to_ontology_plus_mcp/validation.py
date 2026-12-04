@@ -1,0 +1,174 @@
+"""Checks that need no model: is a chosen term supported by the text, and how good is an answer
+against a worked example (what must be found, what must not, and how near the misses were).
+
+Scoring follows common practice for concept normalisation (document-level ID-set precision,
+recall and F1, as in BioCreative V CDR), plus the Jaccard index OntoGPT reports, a count of
+forbidden IDs found, and a "lenient" recall that gives half credit when the answer chose the parent
+or a child of the expected term instead of the term itself.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+
+from .models import Annotation, Example, TextSupport
+
+_NON_WORD = re.compile(r"[^0-9a-z]+")
+
+
+def norm(text: str) -> str:
+    """Lower case, punctuation and runs of spaces turned into single spaces."""
+    return _NON_WORD.sub(" ", text.lower()).strip()
+
+
+def _contains(haystack: str, needle: str) -> bool:
+    """Whole-word containment on normalised text ('ob' does not match inside 'obese')."""
+    n = norm(needle)
+    return bool(n) and f" {n} " in f" {haystack} "
+
+
+def text_support(text: str, label: str | None, synonyms: Iterable[str], evidence: str, implied: bool) -> TextSupport:
+    """Where the text supports a chosen term, word for word. No model is involved, so this can't be fooled
+    by a confident rationale: a quote the model gave that is not in the text counts for nothing."""
+    t = norm(text)
+    if label and _contains(t, label):
+        return "label"
+    if any(_contains(t, s) for s in synonyms if len(norm(s)) > 2):
+        return "synonym"
+    if evidence and _contains(t, evidence):
+        return "quote"
+    return "implied" if implied else "none"
+
+
+# ---------------------------------------------------------------- scoring one answer against an example
+def _same(curie: str, targets: set[str], equivalents: Mapping[str, str]) -> str | None:
+    """The predicted ID that matches one of the targets directly or through a cross-reference."""
+    for t in targets:
+        if t == curie:
+            return curie
+    for t in targets:
+        if t in equivalents and equivalents[t] == curie:
+            return curie
+    return None
+
+
+def nearness(a: str, b: str, ancestors: Mapping[str, set[str]], parents: Mapping[str, set[str]]) -> str | None:
+    """How predicted term a relates to expected term b in the ontology: broader, narrower, sibling, or None."""
+    if a in ancestors.get(b, set()):
+        return "broader"
+    if b in ancestors.get(a, set()):
+        return "narrower"
+    if parents.get(a, set()) & parents.get(b, set()):
+        return "sibling"
+    return None
+
+
+def score_example(
+    example: Example,
+    annotations: list[Annotation],
+    ancestors: Mapping[str, set[str]] | None = None,
+    parents: Mapping[str, set[str]] | None = None,
+) -> dict:
+    """Score one answer. 'annotations' is what the system (or an AI in client mode) chose for example.text."""
+    ancestors, parents = ancestors or {}, parents or {}
+    chosen = [a for a in annotations if a.curie]
+    predicted = {a.curie for a in chosen if a.curie}
+    equivalents: dict[str, str] = {}  # an equivalent ID -> the predicted ID it belongs to
+    for a in chosen:
+        for x in a.xrefs:
+            equivalents[x] = a.curie  # type: ignore[assignment]
+
+    used: set[str] = set()
+    found, missed = [], []
+    for exp in example.annotations:
+        targets = {exp.curie, *exp.acceptable}
+        hit = next((p for p in sorted(predicted) if _same(p, targets, equivalents)), None)
+        hit = hit or next((equivalents[t] for t in targets if t in equivalents), None)
+        if hit:
+            used.add(hit)
+            found.append({"expected": exp.curie, "label": exp.label, "found_as": hit, "kind": exp.kind})
+        else:
+            missed.append(exp)
+
+    forbidden_found = []
+    for f in example.forbidden:
+        if f.curie and (f.curie in predicted or f.curie in equivalents):
+            forbidden_found.append({"curie": f.curie, "reason": f.reason})
+        elif f.mention and not f.curie:
+            for a in chosen:
+                if norm(f.mention) and (norm(f.mention) == norm(a.mention) or _contains(norm(a.mention), f.mention)):
+                    forbidden_found.append({"mention": f.mention, "grounded_as": a.curie, "reason": f.reason})
+
+    extra = sorted(predicted - used)
+    near_misses, half_credit = [], 0.0
+    extra_detail = []
+    for p in extra:
+        rel = None
+        for exp in missed:
+            rel = nearness(p, exp.curie, ancestors, parents)
+            if rel:
+                near_misses.append({"expected": exp.curie, "label": exp.label, "chosen": p, "chosen_is": rel})
+                if rel in ("broader", "narrower"):
+                    half_credit += 0.5
+                break
+        extra_detail.append({"curie": p, "label": next((a.label for a in chosen if a.curie == p), None),
+                             "near": rel, "forbidden": any(x.get("curie") == p for x in forbidden_found)})
+    half_credit = min(half_credit, 0.5 * len(missed))
+
+    tp, fp, fn = len(found), len(extra), len(missed)
+    union = len(predicted | {e.curie for e in example.annotations}) or 1
+    return {
+        "example": example.id,
+        "expected": len(example.annotations),
+        "found": found,
+        "missed": [{"curie": m.curie, "label": m.label, "kind": m.kind, "mention": m.mention} for m in missed],
+        "extra": extra_detail,
+        "near_misses": near_misses,
+        "forbidden_found": forbidden_found,
+        "unsupported_by_text": [a.curie for a in chosen if a.text_support == "none"],
+        "tp": tp, "fp": fp, "fn": fn, "half_credit": half_credit,
+        "precision": round(tp / (tp + fp), 3) if tp + fp else None,
+        "recall": round(tp / (tp + fn), 3) if tp + fn else None,
+        "jaccard": round(tp / union, 3),
+        "passed": not missed and not forbidden_found,
+    }
+
+
+def summarize(rows: list[dict]) -> dict:
+    """Micro-averaged totals over scored examples (rows with an 'error' are counted separately)."""
+    scored = [r for r in rows if "error" not in r]
+    tp = sum(r["tp"] for r in scored)
+    fp = sum(r["fp"] for r in scored)
+    fn = sum(r["fn"] for r in scored)
+    half = sum(r["half_credit"] for r in scored)
+    p = tp / (tp + fp) if tp + fp else 0.0
+    r_ = tp / (tp + fn) if tp + fn else 0.0
+    by_kind: dict[str, dict[str, int]] = {}
+    for r in scored:
+        for f in r["found"]:
+            by_kind.setdefault(f["kind"] or "other", {"found": 0, "missed": 0})["found"] += 1
+        for m in r["missed"]:
+            by_kind.setdefault(m["kind"] or "other", {"found": 0, "missed": 0})["missed"] += 1
+    return {
+        "examples": len(rows),
+        "errors": len(rows) - len(scored),
+        "passed": sum(1 for r in scored if r["passed"]),
+        "precision": round(p, 3),
+        "recall": round(r_, 3),
+        "f1": round(2 * p * r_ / (p + r_), 3) if p + r_ else 0.0,
+        "lenient_recall": round((tp + half) / (tp + fn), 3) if tp + fn else 0.0,
+        "forbidden_found": sum(len(r["forbidden_found"]) for r in scored),
+        "unsupported_by_text": sum(len(r["unsupported_by_text"]) for r in scored),
+        "recall_by_kind": {k: round(v["found"] / (v["found"] + v["missed"]), 3) for k, v in sorted(by_kind.items())},
+    }
+
+
+SCORING_NOTE = (
+    "precision/recall/f1: exact IDs (or an accepted equivalent) against each example's expected terms. "
+    "lenient_recall: half credit when the parent or a child of an expected term was chosen instead. "
+    "forbidden_found: IDs or phrases the example says must not be in the answer; these are real errors. "
+    "'extra' terms are not necessarily wrong: examples list the key terms, not every possible one; "
+    "'near' says how an extra term relates to a missed one (broader, narrower, sibling). "
+    "unsupported_by_text: chosen terms whose label, synonyms and quoted evidence are all absent from the text."
+)

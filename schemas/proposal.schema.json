@@ -1,0 +1,67 @@
+{
+  "description": "A suggested change, written for a person to review. Never applied automatically.",
+  "properties": {
+    "kind": {
+      "enum": [
+        "example",
+        "dictionary",
+        "guideline",
+        "source",
+        "test",
+        "code",
+        "other"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "title": {
+      "description": "One line, e.g. 'Ground mouse obesity to MP:0001261, not HP:0001513'.",
+      "title": "Title",
+      "type": "string"
+    },
+    "problem": {
+      "description": "What went wrong or is missing, with the text or run that shows it.",
+      "title": "Problem",
+      "type": "string"
+    },
+    "diagnosis": {
+      "default": "",
+      "description": "Why it happened, as far as you can tell (which step, which rule, which test).",
+      "title": "Diagnosis",
+      "type": "string"
+    },
+    "change": {
+      "default": "",
+      "description": "The proposed change: YAML for knowledge files, a unified diff or plain description for code. Keep it short and exact.",
+      "title": "Change",
+      "type": "string"
+    },
+    "evidence": {
+      "description": "Run IDs, test names, IDs, PMIDs or links that support it.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "created": {
+      "default": "",
+      "title": "Created",
+      "type": "string"
+    },
+    "by": {
+      "default": "",
+      "description": "Who or what drafted it (e.g. the AI app and model). Optional.",
+      "title": "By",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "title",
+    "problem"
+  ],
+  "title": "Change proposal (knowledge/proposals/*.yaml)",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "DictionaryEntry": {
+      "description": "One line of the learning dictionary: 'this phrase means (or does not mean) this ID'.\n\nstatus   confirmed - a person said so; strong prior\n         learned   - picked up automatically while the MCP was being used; weak prior that\n                     grows each time it recurs, until a person confirms or rejects it\n         rejected  - a person said this phrase does NOT mean this ID; penalty\nsource   curator (a person), usage (a confident analysis), ai (an AI added it with learn_term)\n\nEntries steer ranking and are shown to the brain as precedent; they never bypass the text.",
+      "properties": {
+        "phrase": {
+          "title": "Phrase",
+          "type": "string"
+        },
+        "curie": {
+          "title": "Curie",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "confirmed",
+            "learned",
+            "rejected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "source": {
+          "default": "curator",
+          "enum": [
+            "curator",
+            "usage",
+            "ai"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "count": {
+          "default": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "updated": {
+          "default": "",
+          "title": "Updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phrase",
+        "curie",
+        "status"
+      ],
+      "title": "DictionaryEntry",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/DictionaryEntry"
+      },
+      "title": "Entries",
+      "type": "array"
+    }
+  },
+  "title": "Learning dictionary (knowledge/dictionary.yaml)",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

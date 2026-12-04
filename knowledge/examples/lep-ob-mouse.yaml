@@ -23,6 +23,9 @@ annotations:
 - {mention: hyperglycemia, curie: MP:0001559, label: hyperglycemia, kind: phenotype}
 - {mention: insulin resistance, curie: MP:0005331, label: insulin resistance, kind: phenotype}
 - {mention: congenital leptin deficiency, curie: MONDO:0013991, label: obesity due to congenital leptin deficiency, kind: disease}
+forbidden:
+- {curie: HP:0001513, reason: the human phenotype term; phenotypes of mice go to MP}
+- {curie: NCBIGene:3952, reason: 'the human LEP gene; these are mice, so the mouse ortholog'}
 notes: >-
   Mouse model: phenotypes go to MP, not HP, and the gene is the mouse ortholog. The human disease the
   model represents is still grounded in MONDO.

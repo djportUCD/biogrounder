@@ -21,6 +21,8 @@ annotations:
 - {mention: apical membrane, curie: GO:0016324, label: apical plasma membrane, kind: cellular_component}
 - {mention: ER-associated degradation, curie: GO:0036503, label: ERAD pathway, kind: biological_process}
 - {mention: recurrent bacterial lung infections, curie: HP:0002205, label: Recurrent respiratory infections, kind: phenotype}
+forbidden:
+- {curie: NCBIGene:12638, reason: the mouse Cftr gene; the text is about the human gene}
 notes: >-
   Prefer the most specific GO function the text supports: it says ATP-gated, so the ATP-gated chloride
   channel term beats the generic 'chloride channel activity'.

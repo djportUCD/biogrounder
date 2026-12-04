@@ -25,6 +25,19 @@ EntityKind = Literal[
 ]
 
 MatchType = Literal["exact", "broader", "narrower", "related", "none"]
+# What the ID check found (the same statuses OntoGPT's term validation uses, in lower case):
+#   valid       the ID exists and is current
+#   replaced    the chosen ID was obsolete; its official replacement was used instead
+#   obsolete    the ID is obsolete and has no single replacement (kept, flagged for review)
+#   unverified  the ontology service did not answer; the search hit was trusted
+IdCheck = Literal["valid", "replaced", "obsolete", "unverified"]
+# Where the text supports the chosen term (checked word for word, no model involved):
+#   label    the term's own label appears in the text
+#   synonym  one of its synonyms appears
+#   quote    neither does, but the evidence quote the model gave is really in the text
+#   implied  an implied concept: not named in the text, by design
+#   none     nothing found in the text: the model's quote is not in it
+TextSupport = Literal["label", "synonym", "quote", "implied", "none"]
 
 
 # ---------------------------------------------------------------- LLM step 1: reading
@@ -131,6 +144,12 @@ class Annotation(BaseModel):
     )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
+    id_check: IdCheck | None = Field(default=None, description="Whether the ID exists and is current: valid, replaced, obsolete or unverified.")
+    text_support: TextSupport | None = Field(
+        default=None,
+        description="Where the text supports the term, checked word for word: its label, a synonym, the quoted "
+                    "evidence, implied (not named, by design) or none.",
+    )
 
 
 class AnalysisResult(BaseModel):
@@ -188,12 +207,43 @@ class AnalysisResult(BaseModel):
         return out
 
 
+# ---------------------------------------------------------------- checking an answer backward
+class SupportVerdict(BaseModel):
+    """Read one chosen term back (its label, definition, synonyms, parents) and say whether the text supports it."""
+
+    curie: str = Field(description="The term being checked, copied exactly.")
+    relation: Literal["exact", "broader", "narrower", "related", "unsupported"] = Field(
+        description="How the term relates to what the text says: exact; broader or narrower than what the text "
+                    "means; related but a different concept; or unsupported (the text does not say this)."
+    )
+    evidence_span: str = Field(default="", description="The words in the text that support it, copied exactly; empty if none.")
+    explanation: str = Field(description="One sentence: why.")
+
+
+class SupportReport(BaseModel):
+    verdicts: list[SupportVerdict]
+
+
 # ---------------------------------------------------------------- learning store
 class ExpectedAnnotation(BaseModel):
+    """A term a good answer must contain."""
+
     mention: str
     curie: str
     label: str = ""
     kind: EntityKind | None = None
+    acceptable: list[str] = Field(
+        default_factory=list,
+        description="Other IDs that count as finding this term just as well (a near-equivalent in another ontology, say).",
+    )
+
+
+class ForbiddenAnnotation(BaseModel):
+    """Something a good answer must NOT contain: a wrong ID, or a phrase that must stay ungrounded."""
+
+    curie: str | None = Field(default=None, description="An ID that would be wrong here (a look-alike, a sibling, the human term for a mouse text...).")
+    mention: str = Field(default="", description="A phrase that must not be grounded at all, e.g. a negated finding ('no seizures').")
+    reason: str = Field(default="", description="Why it is wrong. The model reads this.")
 
 
 class Example(BaseModel):
@@ -207,6 +257,9 @@ class Example(BaseModel):
     mechanism: str = ""
     why: str = ""
     annotations: list[ExpectedAnnotation] = Field(default_factory=list)
+    forbidden: list[ForbiddenAnnotation] = Field(
+        default_factory=list, description="What must not be in the answer. An example with no annotations means nothing should be grounded."
+    )
     notes: str = ""
     tags: list[str] = Field(default_factory=list)
 

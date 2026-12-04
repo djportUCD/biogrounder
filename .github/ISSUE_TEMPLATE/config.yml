@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How the project is tested
+    url: https://github.com/djportUCD/description-to-ontology-plus-mcp/blob/main/TESTING.md
+    about: The test suite, the worked-example format and how answers are scored.

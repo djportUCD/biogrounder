@@ -1,0 +1,165 @@
+{
+  "$defs": {
+    "ExpectedAnnotation": {
+      "description": "A term a good answer must contain.",
+      "properties": {
+        "mention": {
+          "title": "Mention",
+          "type": "string"
+        },
+        "curie": {
+          "title": "Curie",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "disease",
+                "phenotype",
+                "biological_process",
+                "molecular_function",
+                "cellular_component",
+                "pathway",
+                "anatomy",
+                "cell_type",
+                "chemical",
+                "gene",
+                "organism",
+                "assay",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "acceptable": {
+          "description": "Other IDs that count as finding this term just as well (a near-equivalent in another ontology, say).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Acceptable",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mention",
+        "curie"
+      ],
+      "title": "ExpectedAnnotation",
+      "type": "object"
+    },
+    "ForbiddenAnnotation": {
+      "description": "Something a good answer must NOT contain: a wrong ID, or a phrase that must stay ungrounded.",
+      "properties": {
+        "curie": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An ID that would be wrong here (a look-alike, a sibling, the human term for a mouse text...).",
+          "title": "Curie"
+        },
+        "mention": {
+          "default": "",
+          "description": "A phrase that must not be grounded at all, e.g. a negated finding ('no seizures').",
+          "title": "Mention",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why it is wrong. The model reads this.",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "title": "ForbiddenAnnotation",
+      "type": "object"
+    }
+  },
+  "description": "A worked example: an input and what a good answer looks like. Stored as editable YAML.",
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "title": "Summary",
+      "type": "string"
+    },
+    "function": {
+      "default": "",
+      "title": "Function",
+      "type": "string"
+    },
+    "mechanism": {
+      "default": "",
+      "title": "Mechanism",
+      "type": "string"
+    },
+    "why": {
+      "default": "",
+      "title": "Why",
+      "type": "string"
+    },
+    "annotations": {
+      "items": {
+        "$ref": "#/$defs/ExpectedAnnotation"
+      },
+      "title": "Annotations",
+      "type": "array"
+    },
+    "forbidden": {
+      "description": "What must not be in the answer. An example with no annotations means nothing should be grounded.",
+      "items": {
+        "$ref": "#/$defs/ForbiddenAnnotation"
+      },
+      "title": "Forbidden",
+      "type": "array"
+    },
+    "notes": {
+      "default": "",
+      "title": "Notes",
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "text"
+  ],
+  "title": "Worked example (knowledge/examples/*.yaml)",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

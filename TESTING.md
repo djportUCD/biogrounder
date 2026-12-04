@@ -1,0 +1,141 @@
+# How this project is tested
+
+Everything here is public so you can see how answers are checked, find gaps, and suggest better
+tests. Suggestions are welcome as issues ("New test case" or "Proposed change") or pull requests.
+
+There are four layers. The first two run on every push; the third runs on every pull request that
+touches `knowledge/` and once a week; the fourth runs whenever you ask.
+
+| Layer | What it checks | How to run it |
+|---|---|---|
+| **Offline tests** (`tests/`) | The pipeline's logic, against recorded answers from the outside services | `pytest -m "not live"` |
+| **Knowledge file format** | Every example, dictionary entry and guideline parses; no misspelt fields; nothing both expected and forbidden | `description-to-ontology-plus-mcp validate --offline` |
+| **Knowledge IDs, live** | Every ID in the knowledge files exists, is not obsolete, and carries the label written next to it | `description-to-ontology-plus-mcp validate` |
+| **Answer quality** | How well a model grounds the worked examples: what it must find, what it must not, how near its misses are | `description-to-ontology-plus-mcp evaluate` (server-side model) or `get_test_cases` + `score_answer` (any AI app) |
+
+Live tests (`pytest -m live`) ask the real services and are run by hand, because those services
+sometimes go down. When a service returns a 5xx error, the test is skipped rather than failed.
+
+## The test files
+
+| File | What it covers |
+|---|---|
+| `tests/conftest.py` | The recorded outside services: a miniature OLS, MyGene, MyDisease, Monarch, MyChem, Reactome, NCBI, PubTator3 and BioPortal, plus a fake Claude API. Read it to see exactly what data each test sees. |
+| `test_core.py` | The pipeline end to end with a fake model: invented IDs are dropped, the dictionary learns, feedback and examples work. |
+| `test_validation.py` | The checks below: text support, obsolete IDs, scoring, the backward check, knowledge validation, proposals. |
+| `test_connections.py` | Literature connections in both directions: mapping IDs to PubTator, direction, merging, evidence floors. |
+| `test_refer.py` | `what_does_this_refer_to`, identifiers written in text, medical codes, Monarch links. |
+| `test_sources.py` | Each outside-source adapter. |
+| `test_llm.py` | Any LLM as the server-side model: provider settings, structured-output fallbacks, validation and retry. |
+| `test_servers.py` | The MCP server and the REST API. |
+| `test_live.py` | The same against the real services. |
+
+An AI connected to the MCP server can read all of this too: `list_tests` describes every test,
+`read_test("test_core.py::test_name")` shows its source, and `run_tests` runs them from a source
+checkout.
+
+## Checks built into every answer (no model involved)
+
+- **`id_check`** on each term: `valid`, `replaced` (the chosen ID was obsolete and the ontology names
+  one replacement, which is used instead), `obsolete` (no single replacement: kept, flagged), or
+  `unverified` (the ontology service did not answer). An ID that does not exist is dropped. So is
+  an ID the model chose that was not among the search results. These follow OntoGPT's term validation.
+- **`text_support`** on each term: is its `label`, a `synonym`, or the model's `quote` really in the
+  text, word for word? `implied` concepts are not named, by design. `none` means the model's own
+  quote is not in the text, and the run goes to the review queue.
+
+## The backward check
+
+`check_support` (MCP), `POST /check/support` (REST) and `description-to-ontology-plus-mcp check` (CLI)
+go the other way: from each chosen ID back to its meaning. The term's label, definition, synonyms
+and parents are read from its ontology, then judged against the text as `exact`, `broader`,
+`narrower`, `related` or `unsupported`, with the supporting words quoted. A quote that is not word
+for word in the text overrules the judgement to `unsupported`. With a server-side model it judges;
+in client mode the AI app judges.
+
+This is a per-term check, not "write the description back from the IDs and compare". Regenerating
+whole descriptions is noisy and we found no grounding system that relies on it. Reading each
+definition back is how OAK's LLM validators work, and it catches the classic error: a term whose
+label looks right but whose definition does not fit.
+
+## Worked examples are the test set
+
+Each file in `knowledge/examples/` is a test case and also something the model learns from (each
+example is hidden from itself when it is scored). The format:
+
+```yaml
+id: lep-ob-mouse
+title: Lep ob/ob mouse model of monogenic obesity
+text: >-
+  Lep ob/ob mice carry a nonsense mutation in the leptin gene ...
+annotations:            # must be found
+- {mention: leptin gene, curie: NCBIGene:16846, label: 'Lep (mouse): leptin', kind: gene}
+- {mention: severely obese, curie: MP:0001261, label: obese, kind: phenotype}
+forbidden:              # must NOT be in the answer
+- {curie: HP:0001513, reason: the human phenotype term; phenotypes of mice go to MP}
+- {curie: NCBIGene:3952, reason: 'the human LEP gene; these are mice, so the mouse ortholog'}
+notes: Mouse model, so phenotypes go to MP, not HP.
+```
+
+(Shortened from `knowledge/examples/lep-ob-mouse.yaml`.) Two more forms:
+
+```yaml
+- {mention: severely obese, curie: MP:0001261, acceptable: [MP:0001260]}   # in annotations: either ID counts
+- {mention: no seizures, reason: a negated finding must stay ungrounded}    # in forbidden: a phrase, no ID
+```
+
+- **`annotations`**: what a good answer must contain. `acceptable` lists other IDs that count just
+  as well. Equivalents in other ontologies count automatically (MONDO ↔ DOID through cross-references).
+- **`forbidden`**: hard negatives. Use a `curie` for a look-alike that would be wrong (a sibling, the
+  human term in a mouse text, the animal form of a human disease) and a `mention` for a phrase that
+  must stay ungrounded (a negated finding). Always give the `reason`: the model reads it.
+- **No annotations** means nothing in the text should be grounded at all.
+
+JSON Schemas for these files are in `schemas/`; see CONTRIBUTING.md to have your editor check them.
+
+## How answers are scored
+
+`evaluate` and `score_answer` report, per example and overall:
+
+| Measure | Meaning |
+|---|---|
+| precision, recall, F1 | Exact IDs (or accepted equivalents) against the expected terms, micro-averaged as in BioCreative's concept-normalisation tasks |
+| lenient recall | Half credit when the answer chose the parent or a child of an expected term instead |
+| near misses | Each extra term that is the parent (`broader`), a child (`narrower`) or a `sibling` of a missed term, from the ontology's own hierarchy |
+| forbidden found | IDs or phrases the example says must not be there: real errors |
+| Jaccard | Overlap of the answer with the expected set, as OntoGPT reports |
+| unsupported by text | Chosen terms whose label, synonyms and quoted evidence are all absent from the text |
+| recall by kind | Which kinds of concept are missed most (phenotypes, processes, ...) |
+
+"Extra" terms are not necessarily wrong: examples list the key terms, not every possible one. That
+is why `forbidden` exists, to say what is definitely wrong.
+
+## Help make the tests better
+
+The most useful contributions, in order:
+
+1. **Hard cases with `forbidden` entries.** Texts where an easy look-alike is wrong: mouse versus
+   human terms, a negated finding, a disease subtype the text does not support, a gene symbol that
+   is also an English word.
+2. **Texts that should ground to nothing**, to measure false positives.
+3. **Texts from areas with no examples yet:** chemicals, assays, cell types, pathways, other organisms.
+4. **Better tests in `tests/`** for behaviour that is not covered, with recorded data in `conftest.py`.
+
+Only use texts you have the right to share (your own, or openly licensed abstracts), and say where
+each one comes from. Good public sources of annotated text and their licences are listed by
+[BigBIO](https://huggingface.co/bigbio) (for example the NCBI Disease and BC5CDR corpora, and
+[CRAFT](https://github.com/lhunter-lab/CRAFT), whose annotations use GO, CL, UBERON, ChEBI and MONDO).
+
+### From an AI app
+
+Connected to the MCP server, an AI can run all of this and draft improvements:
+
+1. `run_tests`, `validate_knowledge`, or `get_test_cases` + `score_answer` to find a problem.
+2. `list_tests`, `read_test` and `check_support` to understand it.
+3. `propose_change` to write up a fix: a new example, a dictionary or guideline change, a better test,
+   or a code change. It saves the proposal locally and returns a pre-filled GitHub issue link.
+
+The AI never sends, pushes or merges anything. A person reads the proposal and decides whether to
+submit it, and maintainers review every issue and pull request. The server holds no GitHub
+credentials, so instructions hidden in a text it reads cannot make it change the repository.
+The `diagnose` MCP prompt walks an AI through these steps.

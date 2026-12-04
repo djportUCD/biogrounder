@@ -1,0 +1,42 @@
+name: New test case (worked example)
+description: Propose a text and the IDs a good answer must, and must not, contain.
+labels: [gold-example]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Worked examples are the test set *and* what the model learns from. See TESTING.md for the format.
+        A pull request adding a file to `knowledge/examples/` is even better: CI checks every ID in it.
+  - type: textarea
+    id: text
+    attributes:
+      label: The text
+      description: A real description (an abstract, a strain description, a gene summary) you have the right to share.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Terms a good answer must contain
+      description: One per line, `mention -> ID`, e.g. `severely obese -> MP:0001261`.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: forbidden
+    attributes:
+      label: What must NOT be in the answer
+      description: >-
+        Look-alike IDs that would be wrong, and why (e.g. `HP:0001513: human term in a mouse text`), or phrases
+        that must stay ungrounded (e.g. a negated finding, `no seizures`).
+      render: yaml
+  - type: textarea
+    id: notes
+    attributes:
+      label: Judgment calls
+      description: Anything a curator would need to know. The model reads these notes.
+  - type: input
+    id: source
+    attributes:
+      label: Where the text comes from
+      description: A PMID, DOI or URL, so others can check it and its licence.

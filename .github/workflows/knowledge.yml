@@ -1,0 +1,36 @@
+name: Knowledge check
+# Every ID in the knowledge files must exist, be current and carry the label written next to it.
+# Runs on pull requests that touch knowledge/, and weekly, because ontologies retire terms over time.
+on:
+  pull_request:
+    paths: ["knowledge/**", "schemas/**", "src/description_to_ontology_plus_mcp/models.py"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# Read-only, no secrets: safe to run on pull requests from forks (never use pull_request_target here).
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: pip install -e .
+      - name: Check the files and every ID in them (public services, no keys)
+        run: |
+          set -o pipefail
+          description-to-ontology-plus-mcp validate | tee validate.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Knowledge check"
+            echo '```'
+            tail -n 60 validate.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

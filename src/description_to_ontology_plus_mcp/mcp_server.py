@@ -13,9 +13,19 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
+from . import checks
 from .brain import BrainError
 from .config import Settings
-from .models import Correction, EntityKind, Example, ExpectedAnnotation, MatchType, Mention, Relation
+from .models import (
+    Correction,
+    EntityKind,
+    Example,
+    ExpectedAnnotation,
+    ForbiddenAnnotation,
+    MatchType,
+    Mention,
+    Relation,
+)
 from .pipeline import BrainUnavailable, Engine
 
 INSTRUCTIONS = """THE QUESTION THIS SERVER ANSWERS: "What disease, function, gene, tissue, cell type, chemical, \
@@ -63,6 +73,15 @@ REFINE route (a person teaches it; nothing is hard-coded, everything is an edita
 - refine_confirm_run: mark a run correct. refine_promote_to_example: make it a worked example.
 - refine_add_example / refine_add_guideline: add worked examples and plain-language rules.
 - refine_evaluate: score the brain against the examples.
+
+CHECK (is an answer right? both directions)
+- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / implied / none) per term, checked without any model.
+- get_test_cases + score_answer: the worked examples as questions; answer one (record_analysis), then score your run: what must be found, what must NOT be found, and how near the misses were.
+- validate_knowledge: are the knowledge files well formed and is every ID in them real, current and correctly labelled.
+- list_tests / read_test: how the project tests itself. run_tests runs them (refine route, source checkout).
+
+IMPROVE IT (people review everything)
+- When a check fails and you can see why, call propose_change: it saves a proposal and returns a GitHub link the person can open to submit it for review. You never change code or push anything yourself.
 Never invent ontology IDs; only use IDs returned by these tools."""
 
 
@@ -90,6 +109,7 @@ class ExampleAnnotationIn(BaseModel):
     curie: str
     label: str = ""
     kind: EntityKind | None = None
+    acceptable: list[str] = Field(default_factory=list, description="Other IDs that would count as finding this term.")
 
 
 def _err(exc: Exception) -> dict[str, Any]:
@@ -266,6 +286,54 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             )
             return {"references": res.references(), **res.model_dump()}
 
+        # ------------------------------------------------------------ checking answers, both ways
+        @mcp.tool()
+        async def check_support(run_id: str | None = None, text: str | None = None, curies: list[str] | None = None) -> dict:
+            """The backward check: read each chosen ID back from its ontology (label, definition, synonyms,
+            parents) and judge whether the text really says that: exact, broader, narrower, related or
+            unsupported, with the supporting words quoted (and checked word for word). Give a run_id, or a text
+            and its IDs. With a server-side model it judges; in client mode you get the terms to judge yourself."""
+            try:
+                return await engine().check_support(run_id, text, curies)
+            except (KeyError, ValueError, BrainError) as exc:
+                return _err(exc)
+
+        @mcp.tool()
+        def get_test_cases(example_ids: list[str] | None = None) -> dict:
+            """The worked examples as questions, without their answers. Answer one the usual way (ending with
+            record_analysis), then call score_answer(example_id, run_id) to see how you did."""
+            return {"cases": engine().test_cases(example_ids)}
+
+        @mcp.tool()
+        async def score_answer(example_id: str, run_id: str | None = None, curies: list[str] | None = None) -> dict:
+            """Score an answer to a worked example: a saved run (run_id) or a list of IDs. Reports what was
+            found, missed, extra, and forbidden (IDs or phrases the example says must not be in the answer),
+            near misses (the parent, a child or a sibling of the expected term), precision, recall, Jaccard."""
+            try:
+                return await engine().score_answer(example_id, run_id, curies)
+            except KeyError as exc:
+                return _err(exc)
+
+        @mcp.tool()
+        async def validate_knowledge(live: bool = True) -> dict:
+            """Check the knowledge files (examples, dictionary, guidelines, config): every file well formed, no
+            unknown fields, and (live) every ID exists, is current and carries the label written next to it."""
+            return await checks.validate_knowledge(engine(), live)
+
+        @mcp.tool()
+        def list_tests() -> dict:
+            """How the project tests itself: every test file, what it checks, and its tests. Read one with read_test."""
+            return checks.list_tests(engine().store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY))
+
+        @mcp.tool()
+        def read_test(name: str) -> dict:
+            """The source of a test file ('test_core.py') or one test ('test_core.py::test_name'), to see exactly
+            what is checked and with what recorded data (conftest.py holds the recorded outside services)."""
+            try:
+                return checks.read_test(name)
+            except KeyError as exc:
+                return _err(exc)
+
         @mcp.tool()
         def get_run(run_id: str) -> dict:
             """A saved analysis by run_id."""
@@ -334,8 +402,11 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             why: str = "",
             notes: str = "",
             tags: list[str] | None = None,
+            forbidden: list[ForbiddenAnnotation] | None = None,
         ) -> dict:
-            """Add a worked example by hand: an input text and the terms a good answer should contain."""
+            """Add a worked example by hand: an input text, the terms a good answer must contain, and
+            (forbidden) what it must NOT contain: look-alike IDs, or phrases that must stay ungrounded such as
+            a negated finding. An example with no annotations says nothing in the text should be grounded."""
             store = engine().store
             ex = Example(
                 id=store.new_example_id(title),
@@ -346,6 +417,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 mechanism=mechanism,
                 why=why,
                 annotations=[ExpectedAnnotation(**a.model_dump()) for a in annotations],
+                forbidden=forbidden or [],
                 notes=notes,
                 tags=tags or [],
             )
@@ -353,7 +425,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
 
         @mcp.tool()
         def refine_update_example(example_id: str, changes: dict) -> dict:
-            """Edit fields of an example (title, text, summary, function, mechanism, why, annotations, notes, tags)."""
+            """Edit fields of an example (title, text, summary, function, mechanism, why, annotations, forbidden, notes, tags)."""
             store = engine().store
             ex = store.get_example(example_id)
             if ex is None:
@@ -433,12 +505,40 @@ def build_server(settings: Settings | None = None) -> MCPServer:
 
         @mcp.tool()
         async def refine_evaluate(example_ids: list[str] | None = None) -> dict:
-            """Re-run every worked example (each hidden from itself) and report precision/recall of the IDs.
-            Use it after changing guidelines or examples to see whether the change helped. Needs a server-side model."""
+            """Re-run every worked example (each hidden from itself) and score it: precision, recall, F1, lenient
+            recall (half credit for a parent or child of the expected term), forbidden IDs found, and per-example
+            misses with how near they were. Use it before and after a change. Needs a server-side model; in client
+            mode use get_test_cases and score_answer."""
             try:
                 return await engine().evaluate(example_ids)
             except BrainUnavailable as exc:
                 return _err(exc)
+
+        # ------------------------------------------------------------ improving it, with people reviewing
+        @mcp.tool()
+        def run_tests(selection: list[str] | None = None, live: bool = False) -> dict:
+            """Run the project's own test suite (offline by default; live=True also asks the real services).
+            selection: test files or tests from list_tests, e.g. ['test_core.py'] or ['test_llm.py::test_name'].
+            Needs a source checkout. Returns pass/fail and the failure output to diagnose."""
+            try:
+                return checks.run_tests(selection, live)
+            except KeyError as exc:
+                return _err(exc)
+
+        @mcp.tool()
+        def propose_change(proposal: checks.Proposal) -> dict:
+            """Propose a fix or improvement for people to review: a new or corrected worked example, a dictionary
+            or guideline change, a source note, a better test, or a code change (as a diff or description). It is
+            saved under knowledge/proposals/ and you get a pre-filled GitHub issue link. Nothing is sent or
+            changed: show the person the proposal and the link, and they decide whether to submit it."""
+            store = engine().store
+            repo = store.config.get("contribute", {}).get("repository", checks.DEFAULT_REPOSITORY)
+            return checks.propose_change(store.root, proposal, repo)
+
+        @mcp.tool()
+        def list_proposals() -> dict:
+            """Proposals saved on this machine and not yet removed."""
+            return {"proposals": checks.list_proposals(engine().store.root)}
 
     @mcp.prompt()
     def curate(text: str) -> str:
@@ -460,6 +560,24 @@ def build_server(settings: Settings | None = None) -> MCPServer:
             "that search did not surface directly, call learn_term so it is found next time.\n"
             "7. Show me the result, what was learned, and anything flagged for review.\n\n"
             f"Text:\n{text}"
+        )
+
+    @mcp.prompt()
+    def diagnose(problem: str = "") -> str:
+        """Walk the calling AI through finding why an answer or a test is wrong, and proposing a fix for review."""
+        return (
+            "Help improve the Description to Ontology service. Work through this, telling me what you find.\n"
+            "1. Reproduce it: run_tests (if a test fails), get_test_cases + score_answer (if an example scores "
+            "badly), or check_support(run_id) (if an answer looks wrong).\n"
+            "2. Read what is checked: list_tests and read_test for tests; refine_get_example for an example.\n"
+            "3. Find the step that went wrong: the reading (a concept missed or misread), the search (the right ID "
+            "was not among the candidates: ground_terms, list_sources, ask_source), the choice (the right ID was a "
+            "candidate but another was chosen: guidelines, dictionary), or the test or example itself.\n"
+            "4. Propose the smallest fix that addresses the cause: a worked example (with forbidden look-alikes), "
+            "a dictionary entry, a guideline, a source note, a test, or a code change. Call propose_change with "
+            "the problem, your diagnosis, the exact change and the evidence.\n"
+            "5. Show me the proposal and its link. Do not submit or change anything yourself.\n\n"
+            + (f"The problem: {problem}" if problem else "Start with run_tests and validate_knowledge.")
         )
 
     return mcp

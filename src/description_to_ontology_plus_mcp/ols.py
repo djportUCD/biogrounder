@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -145,6 +146,28 @@ class OLSClient:
             replaced_by=replaced if isinstance(replaced, str) else None,
             iri=term.get("iri") or "",
         )
+
+    async def _related(self, curie: str, relation: str) -> set[str]:
+        """IDs of a term's hierarchicalParents or hierarchicalAncestors (is_a and part_of), page by page."""
+        term = await self.get_term(curie)
+        if term is None or not term.iri:
+            return set()
+        iri = quote(quote(term.iri, safe=""), safe="")  # OLS wants the IRI encoded twice in the path
+        out: set[str] = set()
+        for page in range(6):
+            data = await self._get(f"/api/ontologies/{term.ontology}/terms/{iri}/{relation}", {"size": 200, "page": page})
+            for t in (data or {}).get("_embedded", {}).get("terms", []):
+                if t.get("obo_id"):
+                    out.add(t["obo_id"])
+            if page + 1 >= ((data or {}).get("page") or {}).get("totalPages", 0):
+                break
+        return out
+
+    async def ancestors(self, curie: str) -> set[str]:
+        return await self._related(curie, "hierarchicalAncestors")
+
+    async def parents(self, curie: str) -> set[str]:
+        return await self._related(curie, "hierarchicalParents")
 
     async def crosswalk(self, curie: str, target_prefix: str) -> list[str]:
         """Equivalent IDs in another ontology, e.g. MONDO:0010679 -> ['DOID:11723'].

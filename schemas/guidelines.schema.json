@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "Guideline": {
+      "description": "A plain-language curation rule, e.g. 'prefer the most specific MONDO subtype the text supports'.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Entity kinds it applies to; empty = all.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Kinds",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "title": "Guideline",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "guidelines": {
+      "items": {
+        "$ref": "#/$defs/Guideline"
+      },
+      "title": "Guidelines",
+      "type": "array"
+    }
+  },
+  "title": "Curation guidelines (knowledge/guidelines.yaml)",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -15,6 +15,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: pytest -m "not live" -q
+      - run: description-to-ontology-plus-mcp validate --offline
 
   container:
     # Build the Linux image with Podman and check it serves the API as a non-root user.

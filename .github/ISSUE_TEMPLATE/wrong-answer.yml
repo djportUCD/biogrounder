@@ -1,0 +1,37 @@
+name: Wrong or missing term
+description: A description was grounded to the wrong ID, or a concept was missed.
+labels: [wrong-answer]
+body:
+  - type: textarea
+    id: text
+    attributes:
+      label: The text
+      description: The description you gave it (shorten it if it is long; don't paste anything confidential).
+    validations:
+      required: true
+  - type: textarea
+    id: got
+    attributes:
+      label: What it returned
+      description: The mention and the ID it chose (or that it found nothing). A run_id helps if you have one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What it should have returned
+      description: The right ID and why. Check it with `description-to-ontology-plus-mcp lookup <ID>`.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnosis
+    attributes:
+      label: Why it went wrong (if you know)
+      description: >-
+        Was the right ID among the candidates (`ground`), was it chosen badly, or was the concept never read
+        from the text? The `check_support` and `score_answer` tools can help.
+  - type: input
+    id: model
+    attributes:
+      label: Model and setup
+      description: e.g. client mode in Claude Desktop, anthropic claude-opus-5-5, ollama qwen3.

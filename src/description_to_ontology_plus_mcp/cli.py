@@ -59,6 +59,18 @@ def main(argv: list[str] | None = None) -> None:
     lk.add_argument("curie")
 
     sub.add_parser("evaluate", help="score the brain against knowledge/examples (needs a server-side model)")
+    va = sub.add_parser("validate", help="check the knowledge files; exits 1 on errors (CI runs this on pull requests)")
+    va.add_argument("--offline", action="store_true", help="only check the files' format, not the IDs")
+    ch = sub.add_parser("check", help="the backward check: does the text support each chosen ID? (a run, or text + IDs)")
+    ch.add_argument("ids", nargs="*", help="IDs chosen for --text")
+    ch.add_argument("--run", help="a saved run_id")
+    ch.add_argument("--text", help="the text, or - to read stdin")
+    sm = sub.add_parser("schemas", help="write JSON Schemas for the knowledge files (for editors and CI)")
+    sm.add_argument("--out", default="schemas")
+    sc = sub.add_parser("score", help="score an answer to a worked example: a saved run or a list of IDs")
+    sc.add_argument("example")
+    sc.add_argument("ids", nargs="*")
+    sc.add_argument("--run")
     sub.add_parser("status", help="show configuration")
 
     sub.add_parser("sources", help="list the outside sources and whether each is active")
@@ -103,6 +115,15 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "keys":
         _keys(args, settings)
+        return
+
+    if args.cmd == "schemas":
+        from pathlib import Path
+
+        from .checks import write_schemas
+
+        for path in write_schemas(Path(args.out)):
+            print(path)
         return
 
     if args.cmd == "llm":
@@ -165,6 +186,23 @@ async def _run_command(args, settings: Settings) -> None:
             _print(await engine.ask_source(args.source, args.query, args.kind, args.limit))
         elif args.cmd == "evaluate":
             _print(await engine.evaluate())
+        elif args.cmd == "validate":
+            from .checks import validate_knowledge
+
+            res = await validate_knowledge(engine, live=not args.offline)
+            for e in res["errors"]:
+                print(f"ERROR   {e}")
+            for w in res["warnings"]:
+                print(f"warning {w}")
+            print(f"{res['ids']} IDs, {res['ids_checked_live']} checked live: "
+                  f"{len(res['errors'])} errors, {len(res['warnings'])} warnings")
+            if res["errors"]:
+                sys.exit(1)
+        elif args.cmd == "check":
+            text = sys.stdin.read() if args.text == "-" else args.text
+            _print(await engine.check_support(args.run, text, args.ids))
+        elif args.cmd == "score":
+            _print(await engine.score_answer(args.example, args.run, args.ids))
     finally:
         await engine.aclose()
 

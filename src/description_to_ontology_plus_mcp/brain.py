@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 import httpx
 from pydantic import ValidationError
 
-from .models import Adjudication, DictionaryEntry, Example, Grounding, Guideline, Reading
+from .models import Adjudication, DictionaryEntry, Example, Grounding, Guideline, Reading, SupportReport
 
 if TYPE_CHECKING:  # imported only when Claude is used: the SDK takes ~1.5 s to import
     import anthropic
@@ -77,17 +77,45 @@ broader/narrower; below 0.4 a weak guess.
 - Give a one-sentence rationale. Return one decision for every concept, in order."""
 
 
+CHECK_SYSTEM = """You check biomedical annotations backward. Each term below was chosen for a concept in the text. You are shown the term as its ontology defines it: label, definition, synonyms and parent terms. For each term, decide whether the text really says that, judging by the definition, not by the label alone.
+
+- exact: the text describes this very concept.
+- broader / narrower: the term is more general / more specific than what the text supports.
+- related: a neighbouring but different concept (a sibling, the process instead of the phenotype, the human term for a mouse finding...).
+- unsupported: the text does not say this, or says the opposite (a negated finding).
+
+Copy evidence_span word for word from the text; leave it empty if nothing supports the term. Return one verdict per term, in order. Be strict: an implied concept is supported only if the text clearly entails it."""
+
+
+def check_prompt(text: str, terms: list[dict]) -> tuple[str, str]:
+    lines = []
+    for t in terms:
+        lines.append(
+            f"- {t['curie']} \"{t.get('label') or ''}\" (chosen for: \"{t.get('mention', '')}\""
+            + (", implied" if t.get("implied") else "") + ")\n"
+            + (f"    definition: {t['definition']}\n" if t.get("definition") else "")
+            + (f"    synonyms: {'; '.join(t['synonyms'][:8])}\n" if t.get("synonyms") else "")
+            + (f"    is a / part of: {'; '.join(t['parents'][:6])}\n" if t.get("parents") else "")
+        )
+    return "", f"<text>\n{text}\n</text>\n\n<terms>\n{''.join(lines)}</terms>"
+
+
 def _fmt_examples(examples: list[Example]) -> str:
     if not examples:
         return "(none yet)"
     blocks = []
     for e in examples:
-        anns = "\n".join(f"    - {a.mention} -> {a.curie} {a.label}".rstrip() for a in e.annotations)
+        anns = "\n".join(f"    - {a.mention} -> {a.curie} {a.label}".rstrip()
+                         + (f" (also fine: {', '.join(a.acceptable)})" if a.acceptable else "") for a in e.annotations)
+        wrong = "\n".join(
+            "    - " + " -> ".join(x for x in (f.mention, f.curie or "(leave ungrounded)") if x)
+            + (f": {f.reason}" if f.reason else "") for f in e.forbidden)
         blocks.append(
             f"<example id=\"{e.id}\" title=\"{e.title}\">\n"
             f"  text: {e.text.strip()}\n"
             f"  summary: {e.summary}\n  function: {e.function}\n  mechanism: {e.mechanism}\n  why: {e.why}\n"
             f"  expected terms:\n{anns or '    (none)'}\n"
+            + (f"  must NOT be in the answer:\n{wrong}\n" if wrong else "")
             + (f"  curator notes: {e.notes}\n" if e.notes else "")
             + "</example>"
         )
@@ -209,6 +237,9 @@ class Brain:
         return await self._parse(CHOOSE_SYSTEM, *choose_prompt(text, reading, groundings, ontologies, examples, guidelines),
                                  Adjudication)
 
+    async def check(self, text: str, terms: list[dict]) -> SupportReport:
+        return await self._parse(CHECK_SYSTEM, *check_prompt(text, terms), SupportReport)
+
 
 # ====================================================================== Claude
 class AnthropicBrain(Brain):
@@ -244,7 +275,7 @@ class AnthropicBrain(Brain):
             max_tokens=16000,
             system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user", "content": [
-                {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
+                *([{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}] if stable else []),
                 {"type": "text", "text": variable},
             ]}],
             thinking={"type": "adaptive"},

@@ -23,6 +23,9 @@ annotations:
 - {mention: dystrophin-associated glycoprotein complex, curie: GO:0016010, label: dystrophin-associated glycoprotein complex, kind: cellular_component}
 - {mention: links the actin cytoskeleton, curie: GO:0003779, label: actin binding, kind: molecular_function}
 - {mention: progressive muscle weakness, curie: HP:0001324, label: Muscle weakness, kind: phenotype}
+forbidden:
+- {curie: MONDO:1010199, reason: the non-human animal form of the disease; this text is about people}
+- {curie: NCBIGene:13405, reason: the mouse Dmd gene; the text is about the human gene}
 notes: >-
   'links the actin cytoskeleton' is grounded as an implied molecular function (actin binding).
   The disease is a human disease, so MONDO is preferred; DOID:11723 is added automatically as an equivalent.

@@ -34,7 +34,30 @@ TERMS = {
     "HP:0001324": {"label": "Muscle weakness", "onto": "hp", "syn": ["Muscular weakness"], "desc": "Reduced strength.", "xrefs": []},
     "MP:0001261": {"label": "obese", "onto": "mp", "syn": ["obesity"], "desc": "Excess body fat.", "xrefs": []},
     "HP:0001513": {"label": "Obesity", "onto": "hp", "syn": [], "desc": "Excess body fat.", "xrefs": []},
+    "HP:0003701": {"label": "Proximal muscle weakness", "onto": "hp", "syn": [], "desc": "Weakness of proximal muscles.", "xrefs": []},
+    "HP:0003202": {"label": "Skeletal muscle atrophy", "onto": "hp", "syn": [], "desc": "Muscle wasting.", "xrefs": []},
+    "HP:0003011": {"label": "Abnormality of the musculature", "onto": "hp", "syn": [], "desc": "", "xrefs": []},
+    # An obsolete term with an official replacement, as OLS reports it.
+    "GO:0005636": {"label": "obsolete sarcolemma membrane", "onto": "go", "syn": [], "desc": "", "xrefs": [],
+                   "obsolete": True, "replaced_by": "http://purl.obolibrary.org/obo/GO_0042383"},
 }
+
+# is_a parents, for near-miss scoring (OLS hierarchicalParents / hierarchicalAncestors).
+PARENTS = {
+    "HP:0003701": ["HP:0001324"],
+    "HP:0001324": ["HP:0003011"],
+    "HP:0003202": ["HP:0003011"],
+}
+
+
+def _ancestors(curie: str) -> list[str]:
+    out, todo = [], list(PARENTS.get(curie, []))
+    while todo:
+        c = todo.pop()
+        if c not in out:
+            out.append(c)
+            todo += PARENTS.get(c, [])
+    return out
 
 SEARCH = {
     "duchenne muscular dystrophy": ["MONDO:0010679", "DOID:11723", "MONDO:1010199"],
@@ -70,7 +93,8 @@ def _term_payload(curie: str) -> dict:
                     "description": [t["desc"]],
                     "annotation": {"database_cross_reference": t["xrefs"]},
                     "obo_xref": [],
-                    "is_obsolete": False,
+                    "is_obsolete": t.get("obsolete", False),
+                    "term_replaced_by": t.get("replaced_by"),
                     "is_defining_ontology": True,
                     "iri": f"http://purl.obolibrary.org/obo/{curie.replace(':', '_')}",
                 }
@@ -84,6 +108,17 @@ def ols_search(request):
     allowed = set(request.url.params.get("ontology", "").split(","))
     ids = [c for c in SEARCH.get(q, []) if TERMS[c]["onto"] in allowed]
     return Response(200, json={"response": {"docs": [_doc(c) for c in ids], "numFound": len(ids)}})
+
+
+def ols_hierarchy(request):
+    from urllib.parse import unquote
+
+    path = request.url.raw_path.decode()
+    iri = unquote(unquote(path.split("/terms/")[1].split("/")[0]))
+    curie = iri.rsplit("/", 1)[-1].replace("_", ":", 1)
+    ids = PARENTS.get(curie, []) if path.split("?")[0].endswith("hierarchicalParents") else _ancestors(curie)
+    return Response(200, json={"_embedded": {"terms": [{"obo_id": c, "label": TERMS.get(c, {}).get("label", "")} for c in ids]},
+                               "page": {"size": 200, "totalElements": len(ids), "totalPages": 1, "number": 0}})
 
 
 def ols_term(request):
@@ -324,6 +359,8 @@ def knowledge_dir(tmp_path, monkeypatch) -> Path:
 def fake_services():
     with respx.mock(assert_all_called=False) as router:
         router.get(url__regex=r"https://www\.ebi\.ac\.uk/ols4/api/search.*").mock(side_effect=ols_search)
+        router.get(url__regex=r"https://www\.ebi\.ac\.uk/ols4/api/ontologies/[a-z]+/terms/[^?]+/hierarchical(Ancestors|Parents).*").mock(
+            side_effect=ols_hierarchy)
         router.get(url__regex=r"https://www\.ebi\.ac\.uk/ols4/api/(ontologies/[a-z]+/)?terms.*").mock(side_effect=ols_term)
         router.get(url__regex=r"https://mygene\.info/v3/query.*").mock(side_effect=mygene)
         router.get(url__regex=r"https://mygene\.info/v3/gene/.*").mock(side_effect=mygene_by_id)

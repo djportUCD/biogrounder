@@ -75,6 +75,18 @@ class GuidelineIn(BaseModel):
     kinds: list[EntityKind] = Field(default_factory=list)
 
 
+class CheckIn(BaseModel):
+    run_id: str | None = None
+    text: str | None = None
+    curies: list[str] | None = None
+
+
+class ScoreIn(BaseModel):
+    example_id: str
+    run_id: str | None = None
+    curies: list[str] | None = None
+
+
 class EvaluateIn(BaseModel):
     example_ids: list[str] | None = None
 
@@ -284,6 +296,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @r.get("/sources/{source_id}/key-help")
         def key_help(source_id: str) -> dict:
             return engine().key_help(source_id)
+
+        # ------------------------------------------------------------ checking answers
+        @r.post("/check/support", tags=["check"])
+        async def check_support(body: CheckIn) -> dict:
+            """The backward check: does the text support each chosen ID, read back from its ontology?"""
+            try:
+                return await engine().check_support(body.run_id, body.text, body.curies)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
+            except BrainError as exc:
+                raise HTTPException(502, str(exc))
+
+        @r.get("/check/cases", tags=["check"])
+        def test_cases() -> dict:
+            """The worked examples as questions, without their answers."""
+            return {"cases": engine().test_cases()}
+
+        @r.post("/check/score", tags=["check"])
+        async def score(body: ScoreIn) -> dict:
+            """Score an answer (a saved run or a list of IDs) against a worked example."""
+            try:
+                return await engine().score_answer(body.example_id, body.run_id, body.curies)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc))
+
+        @r.get("/check/knowledge", tags=["check"])
+        async def check_knowledge(live: bool = True) -> dict:
+            """Are the knowledge files well formed, and is every ID in them real, current and correctly labelled?"""
+            from .checks import validate_knowledge
+
+            return await validate_knowledge(engine(), live)
 
         app.include_router(r)
 

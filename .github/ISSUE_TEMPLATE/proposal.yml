@@ -1,0 +1,39 @@
+name: Proposed change (dictionary, guideline, source, test or code)
+description: A fix or improvement, for example one drafted with the MCP server's propose_change tool.
+labels: [proposal]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        If an AI drafted this, read it before you submit: you are vouching that it describes a real problem.
+        Maintainers review every proposal; nothing is applied automatically.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options: [example, dictionary, guideline, source, test, code, other]
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What went wrong or is missing, with the text, run or test that shows it.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnosis
+    attributes:
+      label: Diagnosis
+      description: Why it happened, as far as you can tell.
+  - type: textarea
+    id: change
+    attributes:
+      label: Proposed change
+      description: YAML for knowledge files, a diff or a plain description for code.
+      render: text
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Run IDs, test names, ontology IDs, PMIDs or links.

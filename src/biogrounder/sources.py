@@ -23,6 +23,7 @@ from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
+import yaml
 from pydantic import BaseModel, Field
 
 from . import credentials
@@ -1029,7 +1030,18 @@ class CuratedTableAdapter(Adapter):
     async def search(self, query, kind, limit=5):
         return []
 
+    def _build_index(self, text: str) -> dict[str, list[dict]]:
+        index: dict[str, list[dict]] = {}
+        for row in csv.DictReader(io.StringIO(text), delimiter="\t"):
+            if row.get(self.key_column):
+                index.setdefault(row[self.key_column], []).append(row)
+        return index
+
     async def rows_for(self, curie: str) -> list[dict]:
+        return (await self._ensure_index()).get(curie, [])
+
+    async def _ensure_index(self) -> dict[str, list[dict]]:
+        """The parsed file: downloaded once a day; after a failure, yesterday's copy (or an error) for a while."""
         async with self._load_lock:
             now = time.monotonic()
             if self._index is None or now - self._loaded > 86400:
@@ -1048,13 +1060,9 @@ class CuratedTableAdapter(Adapter):
                             raise
                         text = None  # keep yesterday's copy rather than nothing
                     if text:
-                        index: dict[str, list[dict]] = {}
-                        for row in csv.DictReader(io.StringIO(text), delimiter="\t"):
-                            if row.get(self.key_column):
-                                index.setdefault(row[self.key_column], []).append(row)
-                        self._index, self._loaded = index, time.monotonic()
+                        self._index, self._loaded = self._build_index(text), time.monotonic()
                         self._cache.clear()  # the parsed index is kept; the raw file is not
-        return (self._index or {}).get(curie, [])
+        return self._index or {}
 
 
 class MaxoAnnotationsAdapter(CuratedTableAdapter):
@@ -1101,7 +1109,104 @@ class DisMechAdapter(CuratedTableAdapter):
         }
 
 
+def _words(name: str) -> str:
+    """'OrganOnChip' -> 'organ on chip', 'QSARModel' -> 'qsar model', 'ThreeDCellCulture' -> '3d cell culture'."""
+    parts = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)
+    text = " ".join(parts).lower()
+    text = text.replace("three d ", "3d ").replace("two d ", "2d ").replace("co culture", "co-culture")
+    return text.replace(" on chip", "-on-chip")
+
+
+def _tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", text.lower().replace("-", " "))
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in {"a", "an", "the", "of"}}
+
+
+class NamoAdapter(CuratedTableAdapter):
+    """NAMO, the New Approach Methodology Ontology and Schema (Monarch): kinds of model system used in place
+    of animal testing - organoids, organ-on-chip and tissue-on-chip systems, cell-free assays, in-silico models
+    (QSAR, PBPK, digital twins, machine learning). Published as a LinkML schema, not in OLS, so the schema is
+    downloaded once a day and its model-system classes are searched here. IDs are written namo:ClassName."""
+
+    ROOTS: ClassVar[frozenset[str]] = frozenset({"ModelSystem", "FunctionalAssay"})
+
+    def _build_index(self, text: str) -> dict[str, list[dict]]:
+        schema = yaml.safe_load(text) or {}
+        classes = schema.get("classes") or {}
+        base = (schema.get("prefixes") or {}).get("namo", "https://w3id.org/monarch-initiative/namo/")
+
+        def under_root(name: str) -> bool:
+            seen = set()
+            while name and name not in seen:
+                if name in self.ROOTS:
+                    return True
+                seen.add(name)
+                name = (classes.get(name) or {}).get("is_a") or ""
+            return False
+
+        index: dict[str, list[dict]] = {}
+        for name, c in classes.items():
+            c = c or {}
+            if not under_root(name) or c.get("abstract"):
+                continue
+            label = _words(name)
+            synonyms = list(c.get("aliases") or [])
+            if "-on-chip" in label:
+                synonyms += [label.replace("-on-chip", " on chip"), label.replace("-on-chip", "-on-a-chip")]
+            mappings = [m for k in ("exact_mappings", "close_mappings") for m in (c.get(k) or [])]
+            index[f"namo:{name}"] = [
+                {
+                    "curie": f"namo:{name}",
+                    "label": label,
+                    "definition": (c.get("description") or "").strip(),
+                    "synonyms": synonyms,
+                    "xrefs": mappings,
+                    "parent": c.get("is_a") or "",
+                    "iri": base + name,
+                }
+            ]
+        return index
+
+    @staticmethod
+    def _detail(r: dict, score: float = 1.0) -> TermDetail:
+        return TermDetail(
+            curie=r["curie"],
+            label=r["label"],
+            ontology="namo",
+            definition=r["definition"],
+            synonyms=r["synonyms"],
+            xrefs=r["xrefs"],
+            score=round(score, 3),
+            source="namo",
+            iri=r["iri"],
+        )
+
+    async def search(self, query, kind, limit=5):
+        q = _tokens(query)
+        if not q:
+            return []
+        scored = []
+        for (r,) in (await self._ensure_index()).values():
+            names = [r["label"], *r["synonyms"]]
+            if any(_tokens(n) == q for n in names):
+                score = 1.0
+            else:
+                label = _tokens(r["label"])
+                overlap = len(q & label) / len(q | label)
+                in_definition = len(q & _tokens(r["definition"])) / len(q)
+                score = max(0.9 * overlap, 0.5 * in_definition if in_definition >= 0.75 else 0.0)
+            if score >= 0.3:
+                scored.append((score, r))
+        scored.sort(key=lambda x: (-x[0], x[1]["label"]))
+        return [self._detail(r, score) for score, r in scored[:limit]]
+
+    async def get(self, curie):
+        rows = (await self._ensure_index()).get(curie)
+        return self._detail(rows[0]) if rows else None
+
+
 ADAPTERS = {
+    "namo": NamoAdapter,
     "quickgo": QuickGOAdapter,
     "maxo_annotations": MaxoAnnotationsAdapter,
     "dismech": DisMechAdapter,

@@ -350,6 +350,40 @@ DISMECH_TSV = (
     "\tLoss of dystrophin destabilises the sarcolemma.\tDMD\tPMID:3319190|PMID:2482925\n"
 )
 
+NAMO_YAML = """id: https://w3id.org/monarch-initiative/namo
+prefixes:
+  namo: https://w3id.org/monarch-initiative/namo/
+classes:
+  NamedThing:
+    description: A generic grouping for any identifiable entity
+  ModelSystem:
+    is_a: NamedThing
+  NAMModel:
+    is_a: ModelSystem
+    abstract: true
+    description: A New Approach Methodology (NAM) model.
+  CellularSystem:
+    is_a: NAMModel
+    abstract: true
+  ThreeDCellCulture:
+    is_a: CellularSystem
+    description: Three-dimensional cell culture systems including spheroids and organoids.
+  Organoid:
+    is_a: ThreeDCellCulture
+    description: A 3D cell culture system that self-organizes to recapitulate key structures of an organ.
+    exact_mappings: [MISpheroID:organoid]
+  MicrophysiologicalSystem:
+    is_a: NAMModel
+    abstract: true
+  OrganOnChip:
+    is_a: MicrophysiologicalSystem
+    description: A model system that simulates the physiological functions of an organ using a microfluidic device.
+    exact_mappings: [ISO10991:organ_on_chip]
+  Gene:
+    is_a: NamedThing
+    description: A gene entity with identifiers and expression information.
+"""
+
 
 def monarch_entity(request):
     rec = MONARCH_ENTITIES.get(request.url.path.rsplit("/", 1)[-1])
@@ -659,6 +693,9 @@ def fake_services():
         )
         router.get(url__regex=r"https://github\.com/monarch-initiative/dismech/.*").mock(
             return_value=Response(200, text=DISMECH_TSV)
+        )
+        router.get(url__regex=r"https://raw\.githubusercontent\.com/monarch-initiative/namo/.*").mock(
+            return_value=Response(200, text=NAMO_YAML)
         )
         router.get(url__regex=r"https://mychem\.info/v1/query.*").mock(side_effect=mychem)
         router.get(url__regex=r"https://reactome\.org/ContentService/search/query.*").mock(side_effect=reactome_search)

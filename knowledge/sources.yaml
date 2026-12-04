@@ -130,6 +130,26 @@ sources:
     rate_limit: 1
     terms: CC BY 4.0. Downloaded once a day from the latest GitHub release.
 
+  - id: namo
+    name: NAMO (Monarch New Approach Methodology Ontology)
+    adapter: namo
+    enabled: true
+    url: https://raw.githubusercontent.com/monarch-initiative/namo/main/src/namo/schema/namo.yaml
+    docs: https://github.com/monarch-initiative/namo
+    helps_with: Model systems that replace animal testing - organoids, organ-on-chip, cell-free assays, in-silico models.
+    good_for:
+      - organoid, spheroid and 3D culture models
+      - organ-on-chip, tissue-on-chip and other microphysiological systems
+      - in-silico models (QSAR, PBPK, digital twins, machine learning) and cell-free assays
+    not_for:
+      - specific assays or protocols (use OBI/BAO through OLS)
+      - the cells, tissues or chemicals a model uses (CL, UBERON, ChEBI)
+    kinds: [assay, other]
+    returns: [namo]
+    own_ids: [namo]
+    rate_limit: 1
+    terms: BSD-3-Clause
+    notes: A LinkML schema, not in OLS; the file is downloaded once a day and searched locally. IDs are namo:ClassName.
   - id: dismech
     name: DisMech disease mechanisms (Monarch Initiative)
     adapter: dismech

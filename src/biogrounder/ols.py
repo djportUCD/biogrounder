@@ -14,6 +14,7 @@ import httpx
 
 from .httpcache import RequestCache, client_limits
 from .models import Candidate
+from .textsim import normalize
 
 _SEARCH_FIELDS = "iri,label,obo_id,ontology_name,ontology_prefix,description,synonym,type,is_obsolete"
 
@@ -87,9 +88,12 @@ class OLSClient:
         )
 
     async def search(self, query: str, ontologies: list[str], rows: int = 10) -> list[Candidate]:
-        """Search labels and synonyms first; fall back to all fields if that finds nothing."""
+        """Exact label or synonym matches first, then the relevance search over labels and synonyms (all fields
+        if that finds nothing). The relevance ranking alone can miss the plain term behind a short, common word:
+        'neurons' brings back a hundred kinds of neuron before 'neuron', 'DNA' a page of DNA-enzyme inhibitors."""
         if not query.strip() or not ontologies:
             return []
+        exact = await self._exact(query, ontologies)
         base = {
             "q": query,
             "ontology": ",".join(ontologies),
@@ -106,13 +110,37 @@ class OLSClient:
             docs = (data or {}).get("response", {}).get("docs", [])
         out: list[Candidate] = []
         seen: set[str] = set()
-        for rank, doc in enumerate(docs):
+        for rank, doc in enumerate([*exact, *docs]):
             cand = self._doc_to_candidate(doc)
             if cand and cand.curie not in seen:
                 seen.add(cand.curie)
                 cand.score = 1.0 / (1 + rank)
                 out.append(cand)
         return out
+
+    async def _exact(self, query: str, ontologies: list[str]) -> list[dict]:
+        """Terms whose label or a synonym is exactly the phrase (or its singular), for phrases of up to 4 words."""
+        if len(query.split()) > 4:
+            return []
+        phrases = list(dict.fromkeys([query.strip(), normalize(query)]))
+        params = {
+            "ontology": ",".join(ontologies),
+            "rows": 5,
+            "type": "class",
+            "local": "true",
+            "obsoletes": "false",
+            "exact": "true",
+            "queryFields": "label,synonym",
+            "fieldList": _SEARCH_FIELDS,
+        }
+        found = await asyncio.gather(
+            *(self._get("/api/search", {**params, "q": p}) for p in phrases if p), return_exceptions=True
+        )
+        docs: list[dict] = []
+        for data in found:
+            if not isinstance(data, BaseException):  # the relevance search still runs; its errors are reported
+                docs += (data or {}).get("response", {}).get("docs", [])
+        return docs
 
     async def get_term(self, curie: str) -> TermDetail | None:
         """Look up one term by CURIE in its defining ontology, with cross-references."""

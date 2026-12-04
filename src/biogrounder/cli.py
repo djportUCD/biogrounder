@@ -61,6 +61,23 @@ def main(argv: list[str] | None = None) -> None:
     lk.add_argument("curie")
 
     sub.add_parser("evaluate", help="score the brain against knowledge/examples (needs a server-side model)")
+    bm = sub.add_parser(
+        "benchmark",
+        help="score grounding against a public expert-annotated corpus (BC5CDR or CRAFT; downloaded on first use)",
+    )
+    bm.add_argument("corpus", choices=["bc5cdr", "craft"])
+    bm.add_argument(
+        "--mode",
+        choices=["normalize", "full"],
+        default="normalize",
+        help="normalize: ground each annotated phrase (no model needed); full: analyse whole documents (needs a model)",
+    )
+    bm.add_argument("--split", choices=["train", "dev", "test"], default="test")
+    bm.add_argument("--mentions", type=int, default=200, help="normalize: distinct phrases to ground")
+    bm.add_argument("--docs", type=int, default=5, help="CRAFT articles to read; full: documents to analyse")
+    bm.add_argument("--ontologies", nargs="*", help="CRAFT: CHEBI CL GO_BP GO_CC GO_MF MONDO NCBITaxon UBERON")
+    bm.add_argument("--max-chars", type=int, default=20000, help="full: characters of each document to analyse")
+    bm.add_argument("--out", help="also write the report to this JSON file")
     va = sub.add_parser("validate", help="check the knowledge files; exits 1 on errors (CI runs this on pull requests)")
     va.add_argument("--offline", action="store_true", help="only check the files' format, not the IDs")
     ch = sub.add_parser(
@@ -225,6 +242,24 @@ async def _run_command(args, settings: Settings) -> None:
             _print(await engine.ask_source(args.source, args.query, args.kind, args.limit))
         elif args.cmd == "evaluate":
             _print(await engine.evaluate())
+        elif args.cmd == "benchmark":
+            from pathlib import Path
+
+            from .benchmarks import run_benchmark
+
+            report = await run_benchmark(
+                engine,
+                args.corpus,
+                args.mode,
+                args.split,
+                args.docs,
+                args.mentions,
+                args.ontologies,
+                args.max_chars,
+            )
+            if args.out:
+                Path(args.out).write_bytes(json.dumps(report, indent=2).encode("utf-8"))  # noqa: ASYNC240
+            _print(report)
         elif args.cmd == "validate":
             from .checks import validate_knowledge
 

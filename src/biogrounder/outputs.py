@@ -323,6 +323,30 @@ class EvaluateOut(Out, total=False):
 
 
 @_open
+class BenchmarkOut(Out, total=False):
+    """normalize: accuracy_at_1 / accuracy_at_5 overall and by_kind, with example misses. full: precision,
+    recall and F1 of document-level ID sets, per_document."""
+
+    corpus: str
+    split: str
+    source: str
+    documents_read: int
+    mode: str
+    phrases: int
+    accuracy_at_1: float
+    accuracy_at_5: float
+    lookup_errors: int
+    by_kind: dict[str, dict[str, Any]]
+    misses: list[dict[str, Any]]
+    documents: int
+    precision: float
+    recall: float
+    f1: float
+    per_document: list[dict[str, Any]]
+    note: str
+
+
+@_open
 class ValidateOut(Out, total=False):
     ok: bool
     errors: list[str]

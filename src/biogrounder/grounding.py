@@ -22,6 +22,25 @@ LEARNED_EXACT_BOOST = 1.2  # identical wording (after normalising case, punctuat
 REJECT_PENALTY = 2.5
 
 
+# International / British and US spellings of the same word (indometacin / indomethacin, aciclovir / acyclovir,
+# sulphate / sulfate, haemoglobin / hemoglobin, oestrogen / estrogen, tumour / tumor). Only these rules: a
+# general fuzzy match would call different substances the same (insulin / inulin, cortisol / cortisone).
+_SPELLING = [("ph", "f"), ("th", "t"), ("ae", "e"), ("oe", "e"), ("our", "or"), ("y", "i")]
+
+
+def _spelling_key(text: str) -> str:
+    for a, b in _SPELLING:
+        text = text.replace(a, b)
+    return text
+
+
+def _same_spelling(a: str, b: str) -> bool:
+    return a != b and min(len(a), len(b)) >= 5 and _spelling_key(a) == _spelling_key(b)
+
+
+RANK_WEIGHT = 0.5  # weight of a source's own ranking against the name match (_fit)
+
+
 class Grounder:
     def __init__(self, store: KnowledgeStore, ols: OLSClient, genes: GeneClient, sources: SourceRegistry):
         self.store = store
@@ -85,7 +104,11 @@ class Grounder:
 
         norm_queries = {normalize(q) for q in queries}
         for curie, c in merged.items():
-            c.score = round(c.score + self._fit(c, norm_queries, ontos) + 0.1 * min(hits[curie] - 1, 4), 4)
+            # The source's own rank counts half: how well the name matches decides between close candidates
+            # (an exact synonym beats a partial label match ranked above it; BC5CDR showed salts winning).
+            c.score = round(
+                RANK_WEIGHT * c.score + self._fit(c, norm_queries, ontos) + 0.1 * min(hits[curie] - 1, 4), 4
+            )
 
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
@@ -120,6 +143,8 @@ class Grounder:
             lexical = 1.0
         elif any(normalize(s) in norm_queries for s in c.synonyms):
             lexical = 0.7
+        elif any(_same_spelling(n, q) for n in (label_n, *map(normalize, c.synonyms)) for q in norm_queries):
+            lexical = 0.65  # a spelling variant: indometacin / indomethacin, aciclovir / acyclovir
         else:
             lexical = 0.5 * max((jaccard(label_n, q) for q in norm_queries), default=0.0)
         onto_bonus = 0.0

@@ -121,6 +121,7 @@ def test_every_tool_answer_passes_through_its_schema_unchanged(knowledge_dir, fa
         await call("refine_remove_entry", phrase="DMD dystrophy", curie="MONDO:0010679")
         await call("refine_update_source", source="uniprot", notes="x")
         await call("refine_evaluate")
+        await call("run_benchmark", corpus="nope")
         await call("run_tests", selection=["test_nope.py"])
         await call("propose_change", proposal=checks.Proposal(kind="other", title="t", problem="p"))
         await call("list_proposals")

@@ -146,7 +146,14 @@ def _term_payload(curie: str) -> dict:
 def ols_search(request):
     q = request.url.params.get("q", "").lower()
     allowed = set(request.url.params.get("ontology", "").split(","))
-    ids = [c for c in SEARCH.get(q, []) if TERMS[c]["onto"] in allowed]
+    if request.url.params.get("exact") == "true":  # like OLS: the label or a synonym is exactly the phrase
+        ids = [
+            c
+            for c, t in TERMS.items()
+            if t["onto"] in allowed and q in {t["label"].lower(), *(x.lower() for x in t["syn"])}
+        ]
+    else:
+        ids = [c for c in SEARCH.get(q, []) if TERMS[c]["onto"] in allowed]
     return Response(200, json={"response": {"docs": [_doc(c) for c in ids], "numFound": len(ids)}})
 
 

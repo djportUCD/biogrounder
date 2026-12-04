@@ -32,6 +32,7 @@ from .models import (
 )
 from .outputs import (
     AskSourceOut,
+    BenchmarkOut,
     CasesOut,
     ConfirmOut,
     ConnectionsOut,
@@ -228,6 +229,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "learn_term",
             "refine_feedback",
             "refine_evaluate",
+            "run_benchmark",
         ],
         _RECORDS,
     ),
@@ -738,6 +740,28 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             try:
                 return await engine().evaluate(example_ids)
             except BrainUnavailable as exc:
+                return _err(exc)
+
+        @tool()
+        async def run_benchmark(
+            corpus: str,
+            mode: str = "normalize",
+            mentions: int = 100,
+            docs: int = 3,
+            ontologies: list[str] | None = None,
+        ) -> BenchmarkOut:
+            """Score grounding against a public corpus that experts annotated: 'bc5cdr' (PubMed abstracts,
+            chemicals and diseases, MeSH IDs) or 'craft' (full-text articles; CHEBI, CL, GO_BP, GO_CC, GO_MF,
+            MONDO, NCBITaxon, UBERON). mode 'normalize' grounds each annotated phrase (no model needed) and reports
+            accuracy at 1 and 5 by kind, with misses; 'full' analyses whole documents (needs a server-side model).
+            Downloads the corpus on first use. Capped here at 300 phrases and 10 documents; use the CLI for more."""
+            from .benchmarks import run_benchmark as bench
+
+            try:
+                return await bench(
+                    engine(), corpus, mode, "test", max(1, min(docs, 10)), max(1, min(mentions, 300)), ontologies
+                )
+            except (ValueError, httpx.HTTPError) as exc:
                 return _err(exc)
 
         # ------------------------------------------------------------ improving it, with people reviewing

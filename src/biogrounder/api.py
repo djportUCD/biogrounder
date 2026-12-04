@@ -166,7 +166,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await state["engine"].aclose()
 
     app = FastAPI(
-        title="Description to Ontology",
+        title="BioGrounder",
         version=__version__,
         description="Describe biology in; function, mechanism, connection points and ontology IDs "
         "(MONDO, DO, GO, HPO, MP, ...) out. Learns from editable examples and curator feedback.",
@@ -180,9 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.admin_token is None:
             return
         if not bearer_ok(authorization, settings.admin_token):
-            raise HTTPException(
-                401, "refine endpoints need 'Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>'"
-            )
+            raise HTTPException(401, "refine endpoints need 'Authorization: Bearer <BIOGROUNDER_ADMIN_TOKEN>'")
 
     @app.get("/status", tags=["shared"])
     def status() -> dict:

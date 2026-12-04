@@ -9,14 +9,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from description_to_ontology_plus_mcp import checks, cli
-from description_to_ontology_plus_mcp.api import create_app
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.mcp_server import TOOL_ANNOTATIONS
-from description_to_ontology_plus_mcp.models import Example, ExpectedAnnotation
-from description_to_ontology_plus_mcp.pipeline import Engine
-from description_to_ontology_plus_mcp.sources import SourceError
-from description_to_ontology_plus_mcp.validation import score_example
+from biogrounder import checks, cli
+from biogrounder.api import create_app
+from biogrounder.config import Settings
+from biogrounder.mcp_server import TOOL_ANNOTATIONS
+from biogrounder.models import Example, ExpectedAnnotation
+from biogrounder.pipeline import Engine
+from biogrounder.sources import SourceError
+from biogrounder.validation import score_example
 
 from .test_validation import ann
 
@@ -189,7 +189,7 @@ def test_an_acceptable_id_does_not_steal_another_terms_exact_id():
 
 
 def test_host_names_match_in_any_case_and_ports_must_be_numbers():
-    from description_to_ontology_plus_mcp.security import host_allowed
+    from biogrounder.security import host_allowed
 
     allowed = ["localhost", "localhost:*"]
     assert host_allowed("LOCALHOST:8000", allowed)
@@ -199,7 +199,7 @@ def test_host_names_match_in_any_case_and_ports_must_be_numbers():
 
 
 def test_any_host_also_means_any_origin(knowledge_dir, fake_services, monkeypatch):
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS", "*")
+    monkeypatch.setenv("BIOGROUNDER_ALLOWED_HOSTS", "*")
     with TestClient(create_app(Settings())) as client:
         assert client.get("/status", headers={"Origin": "http://testserver"}).status_code == 200
 

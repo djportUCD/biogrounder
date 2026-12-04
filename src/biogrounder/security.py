@@ -56,9 +56,7 @@ class HostGuard:
             headers = dict(scope.get("headers") or [])
             host = headers.get(b"host", b"").decode("latin-1")
             if not host_allowed(host, self.hosts):
-                await _reject(
-                    send, 421, f"host {host!r} is not allowed; add it to DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS"
-                )
+                await _reject(send, 421, f"host {host!r} is not allowed; add it to BIOGROUNDER_ALLOWED_HOSTS")
                 return
             origin = headers.get(b"origin")
             if origin is not None and not self.any_host and not host_allowed(origin.decode("latin-1"), self.origins):
@@ -85,8 +83,6 @@ class TokenGuard:
             if path == self.prefix or path.startswith(self.prefix + "/"):
                 got = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
                 if not bearer_ok(got, self.token):
-                    await _reject(
-                        send, 401, f"{self.prefix} needs Authorization: Bearer <DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN>"
-                    )
+                    await _reject(send, 401, f"{self.prefix} needs Authorization: Bearer <BIOGROUNDER_ADMIN_TOKEN>")
                     return
         await self.app(scope, receive, send)

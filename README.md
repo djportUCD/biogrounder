@@ -1,9 +1,13 @@
-# description-to-ontology-plus-mcp
+# BioGrounder
+
+*Formerly `description-to-ontology-plus-mcp`. The command, package, settings prefix (`BIOGROUNDER_`) and
+key store (`~/.biogrounder`) all changed with the name, so re-run `biogrounder keys set <source>` for any key
+you had stored, and rename `DESCRIPTION_TO_ONTOLOGY_*` settings to `BIOGROUNDER_*`.*
 
 **Ever get tired of reading a description and wondering which disease, function, gene, tissue,
 ontology term, medical code or ID it refers to?**
 
-Here's some help. Give `description-to-ontology-plus-mcp` the text (an abstract, an assay
+Here's some help. Give `biogrounder` the text (an abstract, an assay
 protocol, a mouse model, a gene summary, a clinical note), or give it to your AI, and ask:
 
 > *"What does this refer to?"*
@@ -70,7 +74,7 @@ file, so the same phrase is answered better next time. People stay in charge: a 
 Summarised here; the CLI prints the same results as JSON.
 
 ```text
-$ description-to-ontology-plus-mcp identify "Cystic fibrosis (OMIM 219700; ICD-10 E84.0; ORPHA:586) from
+$ biogrounder identify "Cystic fibrosis (OMIM 219700; ICD-10 E84.0; ORPHA:586) from
   CFTR rs113993960; HGNC:1884; ENSG00000001626; tyrosine CAS 60-18-4; MeSH D003550; PMID 31740819."
 
 OMIM 219700     -> MONDO:0009061  cystic fibrosis
@@ -83,7 +87,7 @@ ENSG00000001626 -> NCBIGene:1080  CFTR (human)
 MeSH D003550    -> MONDO:0009061  cystic fibrosis
 PMID 31740819   -> recognised; not something this service resolves
 
-$ description-to-ontology-plus-mcp connect NCBIGene:4780 MONDO:0006525 CHEBI:16731
+$ biogrounder connect NCBIGene:4780 MONDO:0006525 CHEBI:16731
 
 (E)-cinnamaldehyde | positive_correlate | NFE2L2            34 papers
 (E)-cinnamaldehyde | cause              | allergic contact dermatitis   12 papers
@@ -124,7 +128,7 @@ the job:
 | [CurateGPT](https://github.com/monarch-initiative/curategpt) | AI-assisted curation workbench | Isn't a "what does this refer to?" service |
 | [PubTator3](https://www.ncbi.nlm.nih.gov/research/pubtator3/), [BioPortal Annotator](https://bioportal.bioontology.org/annotator) | Tag entities in text | Don't reason about meaning, implied concepts or medical codes |
 
-description-to-ontology-plus-mcp joins these together. It reasons about the text, grounds
+biogrounder joins these together. It reasons about the text, grounds
 against live ontologies and biomedical APIs, never invents IDs, adds the medical codes, looks up
 the literature, and has a second route for teaching it.
 
@@ -308,14 +312,14 @@ Some services need a key. **Keys are never typed into the AI chat.** When a sour
 MCP's `request_api_key` tool tells the AI to ask you to run a command in your own terminal:
 
 ```bash
-description-to-ontology-plus-mcp keys set bioportal     # asks for the key with hidden input
-description-to-ontology-plus-mcp keys list              # which sources have a key, and where (never the key)
-description-to-ontology-plus-mcp keys remove bioportal
+biogrounder keys set bioportal     # asks for the key with hidden input
+biogrounder keys list              # which sources have a key, and where (never the key)
+biogrounder keys remove bioportal
 ```
 
 Keys are kept in your desktop's credential store (Secret Service / GNOME Keyring or KWallet on
 Linux; also the macOS Keychain or Windows Credential Manager). On a headless Linux server there is
-usually none, so they go in a private file, `~/.description-to-ontology-plus-mcp/keys.json`, mode
+usually none, so they go in a private file, `~/.biogrounder/keys.json`, mode
 0600 (readable only by you). On a server, set the
 environment variable named in `sources.yaml` instead (for example `BIOPORTAL_API_KEY`), which takes
 precedence. Keys never go in the repository. Each key is sent only to its own service. No key is
@@ -422,24 +426,24 @@ learning) is the same whichever you pick, and **the model can never invent an ID
 choose from candidates the ontology services returned, and the pipeline rejects anything else. In client mode the calling AI chooses, and `record_analysis`
 accepts any ID that really exists (checked at its source); one that does not is dropped.
 
-| How you pay | Set `DESCRIPTION_TO_ONTOLOGY_BRAIN` to | What happens |
+| How you pay | Set `BIOGROUNDER_BRAIN` to | What happens |
 |---|---|---|
 | **A chat subscription** (Claude, ChatGPT, …) | `client` (the default) | The AI app you already use reasons. Connect this MCP server to it: Claude Desktop, Claude Code, ChatGPT or any other app that supports MCP. `what_does_this_refer_to` gives it the IDs found in the text, the context, a background scan and the steps; it reads the text, then calls `ground_terms` and `record_analysis`. The `curate` MCP prompt walks it through. No key, no cost beyond the subscription. |
 | **An API key (pay per token)** | `anthropic`, `openai`, `gemini`, `mistral`, `groq`, `deepseek`, `xai`, `openrouter` (one key, many models), `together` | The server calls the model itself, so `what_does_this_refer_to` and `analyze_text` do everything in one call, and the REST API and CLI can too. |
 | **A model on your own computer** | `ollama`, `lmstudio`, `llamacpp`, `vllm` | Same, with nothing leaving your machine but the ontology lookups. No key. |
-| **Any other OpenAI-compatible server** | `openai-compatible` | Give its URL in `DESCRIPTION_TO_ONTOLOGY_LLM_URL` (and a key with `keys set openai-compatible`, if it needs one). |
+| **Any other OpenAI-compatible server** | `openai-compatible` | Give its URL in `BIOGROUNDER_LLM_URL` (and a key with `keys set openai-compatible`, if it needs one). |
 
 ```bash
 # A key: stored in your system's credential store, typed with hidden input (never paste it into an AI chat)
-description-to-ontology-plus-mcp keys set openai
-export DESCRIPTION_TO_ONTOLOGY_BRAIN=openai DESCRIPTION_TO_ONTOLOGY_MODEL=<a model your account offers>
+biogrounder keys set openai
+export BIOGROUNDER_BRAIN=openai BIOGROUNDER_MODEL=<a model your account offers>
 
 # A local model: start Ollama and pull a model, then
-export DESCRIPTION_TO_ONTOLOGY_BRAIN=ollama           # uses the model Ollama has loaded, or set DESCRIPTION_TO_ONTOLOGY_MODEL
+export BIOGROUNDER_BRAIN=ollama           # uses the model Ollama has loaded, or set BIOGROUNDER_MODEL
 
-description-to-ontology-plus-mcp llm list             # providers, keys stored, which is in use
-description-to-ontology-plus-mcp llm models           # what the chosen provider offers (spends no tokens)
-description-to-ontology-plus-mcp status               # shows the brain, the model, or what is missing
+biogrounder llm list             # providers, keys stored, which is in use
+biogrounder llm models           # what the chosen provider offers (spends no tokens)
+biogrounder status               # shows the brain, the model, or what is missing
 ```
 
 **How it talks to each kind:**
@@ -452,12 +456,12 @@ description-to-ontology-plus-mcp status               # shows the brain, the mod
 - Every answer is validated. A wrong one is sent back once with the errors to fix, and
   `<think>` blocks or code fences around the JSON are ignored.
 - Small local models make more mistakes in both steps. That is why `confidence`, the review queue
-  and `evaluate` exist: run `description-to-ontology-plus-mcp evaluate` to see how a model scores
+  and `evaluate` exist: run `biogrounder evaluate` to see how a model scores
   on your worked examples before relying on it.
 
 For other providers, pick the model by its name at that provider (`llm models` lists them). vLLM's
 own default port, 8000, is also this project's REST API port, so start vLLM with `--port 8001` (the
-`vllm` preset expects that) or set `DESCRIPTION_TO_ONTOLOGY_LLM_URL`. If the server can't use the
+`vllm` preset expects that) or set `BIOGROUNDER_LLM_URL`. If the server can't use the
 model you chose (no key, server not running), it still starts: `status` says what is missing, and the
 tools that need the model say so.
 
@@ -469,21 +473,21 @@ newer (the current stable release). It also runs on macOS and Windows.
 With [uv](https://docs.astral.sh/uv/), nothing to install first:
 
 ```bash
-uvx --from git+https://github.com/djportUCD/description-to-ontology-plus-mcp description-to-ontology-plus-mcp status
+uvx --from git+https://github.com/djportUCD/biogrounder biogrounder status
 ```
 
 Or from a checkout (`uv sync` installs the exact versions in `uv.lock`; `pip install -e .` also works):
 
 ```bash
-git clone https://github.com/djportUCD/description-to-ontology-plus-mcp.git
-cd description-to-ontology-plus-mcp
+git clone https://github.com/djportUCD/biogrounder.git
+cd biogrounder
 uv sync
 . .venv/bin/activate
-description-to-ontology-plus-mcp status
-description-to-ontology-plus-mcp identify "OMIM 310200, ICD-10 G71.0, rs113993960"
-description-to-ontology-plus-mcp ground "Duchenne muscular dystrophy" --kind disease
-description-to-ontology-plus-mcp connect NCBIGene:1756 MONDO:0010679
-description-to-ontology-plus-mcp refer "CFTR is an ATP-gated chloride channel ..."   # full answer needs a server-side model (see above)
+biogrounder status
+biogrounder identify "OMIM 310200, ICD-10 G71.0, rs113993960"
+biogrounder ground "Duchenne muscular dystrophy" --kind disease
+biogrounder connect NCBIGene:1756 MONDO:0010679
+biogrounder refer "CFTR is an ATP-gated chloride channel ..."   # full answer needs a server-side model (see above)
 ```
 
 ### Use it from Claude Code
@@ -492,14 +496,14 @@ As a plugin, which brings the MCP server plus the `ontology-grounding` skill (wh
 tool, and how to check an answer before giving it). It needs uv:
 
 ```text
-/plugin marketplace add djportUCD/description-to-ontology-plus-mcp
-/plugin install description-to-ontology@description-to-ontology
+/plugin marketplace add djportUCD/biogrounder
+/plugin install biogrounder@biogrounder
 ```
 
 Or just the MCP server:
 
 ```bash
-claude mcp add description-to-ontology -- uvx --from git+https://github.com/djportUCD/description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp
+claude mcp add biogrounder -- uvx --from git+https://github.com/djportUCD/biogrounder biogrounder mcp
 ```
 
 ### Use it from Claude Desktop
@@ -509,17 +513,17 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
 ```json
 {
   "mcpServers": {
-    "description-to-ontology-plus-mcp": {
-      "command": "/full/path/to/description-to-ontology-plus-mcp/.venv/bin/description-to-ontology-plus-mcp",
+    "biogrounder": {
+      "command": "/full/path/to/biogrounder/.venv/bin/biogrounder",
       "args": ["mcp"],
-      "env": { "DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR": "/full/path/to/description-to-ontology-plus-mcp/knowledge" }
+      "env": { "BIOGROUNDER_KNOWLEDGE_DIR": "/full/path/to/biogrounder/knowledge" }
     }
   }
 }
 ```
 
 That uses Claude Desktop itself (your subscription) to reason. To have the server use its own model
-instead, add for example `"DESCRIPTION_TO_ONTOLOGY_BRAIN": "ollama"` to `env`, or a provider whose key
+instead, add for example `"BIOGROUNDER_BRAIN": "ollama"` to `env`, or a provider whose key
 you stored with `keys set`.
 
 Then ask it things like:
@@ -537,7 +541,7 @@ Then ask it things like:
 ### REST API
 
 ```bash
-description-to-ontology-plus-mcp api --port 8000         # docs at http://localhost:8000/docs
+biogrounder api --port 8000         # docs at http://localhost:8000/docs
 curl -s localhost:8000/identify -H 'content-type: application/json' -d '{"text":"OMIM 219700 and CAS 60-18-4"}'
 curl -s localhost:8000/refer    -H 'content-type: application/json' -d '{"text":"CFTR is an ATP-gated chloride channel ..."}'
 curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"curies":["NCBIGene:1080","MONDO:0009061"]}'
@@ -545,7 +549,7 @@ curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"cur
 
 ### Command line
 
-Every command prints JSON. Run `description-to-ontology-plus-mcp <command> --help` for its options.
+Every command prints JSON. Run `biogrounder <command> --help` for its options.
 
 | Command | What it does |
 |---|---|
@@ -564,17 +568,17 @@ Every command prints JSON. Run `description-to-ontology-plus-mcp <command> --hel
 ### MCP over HTTP (for a shared server)
 
 The REST API also serves MCP (streamable HTTP) at `/mcp`, so one process does both:
-`description-to-ontology-plus-mcp api` → MCP clients connect to `http://localhost:8000/mcp`. To
+`biogrounder api` → MCP clients connect to `http://localhost:8000/mcp`. To
 serve MCP on its own:
 
 ```bash
-DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
+BIOGROUNDER_ROUTES=analyze biogrounder mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
 Either way, the server only answers requests addressed to an allowed host name, and refuses requests
 that web pages on other sites send (protection against DNS rebinding). The default is localhost. Add
-your server's name with `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS`. With the refine route on and
-`DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` set, `/mcp` needs the token. The stand-alone server warns at
+your server's name with `BIOGROUNDER_ALLOWED_HOSTS`. With the refine route on and
+`BIOGROUNDER_ADMIN_TOKEN` set, `/mcp` needs the token. The stand-alone server warns at
 start-up when it would expose the refine tools beyond this computer without one.
 
 ### Linux container (Podman)
@@ -583,48 +587,48 @@ The repository ships a `Containerfile` for a Debian-based Linux image that runs 
 user. Build and run it with [Podman](https://podman.io/), which is rootless and has no daemon:
 
 ```bash
-podman build -t description-to-ontology-plus-mcp .
-podman run --rm -p 8000:8000 -e DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
-podman run --rm -p 8765:8765 description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
+podman build -t biogrounder .
+podman run --rm -p 8000:8000 -e BIOGROUNDER_BRAIN=anthropic -e ANTHROPIC_API_KEY=... -e BIOGROUNDER_ADMIN_TOKEN=change-me biogrounder
+podman run --rm -p 8765:8765 biogrounder biogrounder mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
 To keep learned dictionary entries and saved runs between containers, mount the knowledge folder.
 With rootless Podman, add `--userns=keep-id` so the container can write to it:
 
 ```bash
-podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z -e DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN=change-me description-to-ontology-plus-mcp
+podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z -e BIOGROUNDER_ADMIN_TOKEN=change-me biogrounder
 ```
 
 Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. To
 use a model running on the host (Ollama, say), point the container at the host:
-`-e DESCRIPTION_TO_ONTOLOGY_BRAIN=ollama -e DESCRIPTION_TO_ONTOLOGY_LLM_URL=http://host.containers.internal:11434/v1`.
+`-e BIOGROUNDER_BRAIN=ollama -e BIOGROUNDER_LLM_URL=http://host.containers.internal:11434/v1`.
 CI builds this image with Podman on Linux and checks that the API answers inside it.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DESCRIPTION_TO_ONTOLOGY_BRAIN` | `client` (`anthropic` if `ANTHROPIC_API_KEY` is set) | Who reasons: `client`, or a provider (see [Any LLM](#any-llm-a-subscription-an-api-key-or-a-local-model)) |
-| `DESCRIPTION_TO_ONTOLOGY_MODEL` | `claude-opus-5-5` for Claude; the loaded model for a local server | The model at that provider |
-| `DESCRIPTION_TO_ONTOLOGY_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server (another host or port) |
-| `DESCRIPTION_TO_ONTOLOGY_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one (or `keys set openai-compatible`) |
-| `DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS` | – | Output token limit sent to OpenAI-compatible servers |
+| `BIOGROUNDER_BRAIN` | `client` (`anthropic` if `ANTHROPIC_API_KEY` is set) | Who reasons: `client`, or a provider (see [Any LLM](#any-llm-a-subscription-an-api-key-or-a-local-model)) |
+| `BIOGROUNDER_MODEL` | `claude-opus-5-5` for Claude; the loaded model for a local server | The model at that provider |
+| `BIOGROUNDER_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server (another host or port) |
+| `BIOGROUNDER_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one (or `keys set openai-compatible`) |
+| `BIOGROUNDER_MAX_TOKENS` | – | Output token limit sent to OpenAI-compatible servers |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
-| `DESCRIPTION_TO_ONTOLOGY_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
-| `DESCRIPTION_TO_ONTOLOGY_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
-| `DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR` | `./knowledge` if it exists, then the checkout's `knowledge/`, then `~/.description-to-ontology-plus-mcp/knowledge` (seeded on first use; what `uvx` and plugin users get) | Where examples, guidelines, the dictionary and runs live |
-| `DESCRIPTION_TO_ONTOLOGY_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
-| `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN` | – | If set, REST `/refine/*` and `/mcp` (when the refine route is on) need `Authorization: Bearer <token>` |
-| `DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` (any port) | Host names the HTTP server answers, comma-separated (`name`, or `name:*` for any port; `*` for any host, only behind a proxy that checks it) |
-| `DESCRIPTION_TO_ONTOLOGY_OLS_URL` | EBI OLS4 | Point at a local OLS instance if you run one |
-| `DESCRIPTION_TO_ONTOLOGY_MYGENE_URL` | `https://mygene.info/v3` | Another MyGene.info instance |
-| `DESCRIPTION_TO_ONTOLOGY_HTTP_TIMEOUT` | `30` | Seconds before an outside service is given up on (each is retried with backoff) |
+| `BIOGROUNDER_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
+| `BIOGROUNDER_FALLBACKS` | `default` | If Claude declines a request, re-run it on a fallback model; `off` disables this |
+| `BIOGROUNDER_KNOWLEDGE_DIR` | `./knowledge` if it exists, then the checkout's `knowledge/`, then `~/.biogrounder/knowledge` (seeded on first use; what `uvx` and plugin users get) | Where examples, guidelines, the dictionary and runs live |
+| `BIOGROUNDER_ROUTES` | `analyze,refine` | Which routes to expose; use `analyze` on a public server |
+| `BIOGROUNDER_ADMIN_TOKEN` | – | If set, REST `/refine/*` and `/mcp` (when the refine route is on) need `Authorization: Bearer <token>` |
+| `BIOGROUNDER_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` (any port) | Host names the HTTP server answers, comma-separated (`name`, or `name:*` for any port; `*` for any host, only behind a proxy that checks it) |
+| `BIOGROUNDER_OLS_URL` | EBI OLS4 | Point at a local OLS instance if you run one |
+| `BIOGROUNDER_MYGENE_URL` | `https://mygene.info/v3` | Another MyGene.info instance |
+| `BIOGROUNDER_HTTP_TIMEOUT` | `30` | Seconds before an outside service is given up on (each is retried with backoff) |
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
 `knowledge/config.yaml` also holds `learning`, `literature`, `code_systems` and `identifier_patterns`.
 
 **Running it publicly:** the refine route writes files, and so does learning. On a shared server,
-either expose only `analyze` or set `DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN`, and consider
+either expose only `analyze` or set `BIOGROUNDER_ADMIN_TOKEN`, and consider
 `auto_learn: false`. `/mcp` uses the same admin token, in the API and in the stand-alone
 `mcp --transport streamable-http`. For anything beyond a token, put it behind a reverse proxy. The outside sources are free public services, so don't hammer them. Each
 source has its own rate limit in `sources.yaml`. The client caches results, limits concurrency and
@@ -669,7 +673,7 @@ uv run ruff check && uv run ruff format --check
 
 ## Sources and citations
 
-This project stands on the work below. If you use description-to-ontology-plus-mcp in published
+This project stands on the work below. If you use biogrounder in published
 work, **please cite the sources you relied on** as well as this repository. Licences and terms are
 summarised here; the source's own page is authoritative.
 

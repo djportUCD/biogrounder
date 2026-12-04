@@ -1285,7 +1285,7 @@ class SourceRegistry:
         if not used and not (fast_only or slow_only):
             out["note"] = "No text annotator is active." + (
                 f" {', '.join(inactive)} needs an API key: ask a person to run "
-                f"`description-to-ontology-plus-mcp keys set {inactive[0]}` in a terminal."
+                f"`biogrounder keys set {inactive[0]}` in a terminal."
                 if inactive
                 else ""
             )
@@ -1336,7 +1336,7 @@ def key_help(spec: SourceSpec) -> dict:
     return {
         "source": spec.id,
         "how_to_get_a_key": k.how_to_get or spec.docs,
-        "store_it": f"description-to-ontology-plus-mcp keys set {spec.id}",
+        "store_it": f"biogrounder keys set {spec.id}",
         "or_set_env": k.env,
         "important": "Run the command in a terminal; it asks for the key with hidden input and keeps it in the "
         "system credential store. Do not paste API keys into the chat.",

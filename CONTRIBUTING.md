@@ -6,7 +6,7 @@ the project is tested and how answers are scored.
 ## Check your change
 
 ```bash
-description-to-ontology-plus-mcp validate     # file format, and every ID real, current and correctly labelled
+biogrounder validate     # file format, and every ID real, current and correctly labelled
 pytest -m "not live"
 ```
 
@@ -21,7 +21,7 @@ it at the JSON Schemas in `schemas/`. In VS Code with the YAML extension, add to
 }
 ```
 
-If you change the models in `models.py`, regenerate them with `description-to-ontology-plus-mcp schemas`.
+If you change the models in `models.py`, regenerate them with `biogrounder schemas`.
 
 ## Proposals drafted by an AI
 
@@ -37,11 +37,11 @@ sends, pushes or merges anything itself.
 3. Fill `summary`, `function`, `mechanism` and `why` the way you would want an answer written.
 4. List the key terms in `annotations`, and in `forbidden` the look-alikes that would be wrong (with a `reason`). Check each ID:
    ```bash
-   description-to-ontology-plus-mcp lookup MONDO:0010679
-   description-to-ontology-plus-mcp ground "the phrase from the text" --kind phenotype
+   biogrounder lookup MONDO:0010679
+   biogrounder ground "the phrase from the text" --kind phenotype
    ```
 5. Explain any judgment calls in `notes`. The brain reads them.
-6. If you have an API key, run `description-to-ontology-plus-mcp evaluate` before and after and put both numbers in the PR.
+6. If you have an API key, run `biogrounder evaluate` before and after and put both numbers in the PR.
 
 ## Add a guideline
 
@@ -55,7 +55,7 @@ belongs in the learning dictionary or an example.
 automatically, or by an AI calling `learn_term`, and nobody has checked them yet. To review them:
 
 1. List them with `refine_list_dictionary` (status `learned`), or open the file.
-2. For each one, check the ID with `description-to-ontology-plus-mcp lookup <CURIE>`.
+2. For each one, check the ID with `biogrounder lookup <CURIE>`.
 3. Confirm or reject it with `refine_review_entry`. You can also edit the file by hand: change
    `status` to `confirmed` or `rejected` and add a `note` saying why.
 4. Send the file in a pull request. Confirmed and rejected entries are the most valuable to share.
@@ -72,7 +72,7 @@ about weaknesses.
   and describe the search URL, its parameters (`{query}`, `{limit}`) and where the ID, label and
   synonyms are in the answer. No code is needed.
 - **Something that needs custom parsing:** add an adapter class in
-  `src/description_to_ontology_plus_mcp/sources.py`, register it in `ADAPTERS`, and add a mocked test
+  `src/biogrounder/sources.py`, register it in `ADAPTERS`, and add a mocked test
   in `tests/test_sources.py` plus a check in `tests/test_live.py`.
 - **A source that needs a key:** give it a `key:` block (`env`, `required`, `how_to_get`). Never put
   a key in the YAML, a test or a commit.

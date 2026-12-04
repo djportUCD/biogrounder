@@ -13,7 +13,7 @@
 #   kinds       which concept kinds it is asked about (see kind_ontologies in config.yaml)
 #   own_ids     ID prefixes this source is the authority for (verified against it, not OLS)
 #   key         if the service needs a key: the env var, whether it is required, how to get one.
-#               People store keys with:  description-to-ontology-plus-mcp keys set <id>
+#               People store keys with:  biogrounder keys set <id>
 #               (never paste a key into an AI chat)
 #   rate_limit  requests per second this client allows itself
 #   terms       licence / terms of use, in short; check the link before heavy use

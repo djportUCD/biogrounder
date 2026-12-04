@@ -11,11 +11,11 @@ from urllib.parse import parse_qs, urlparse
 
 from httpx import Response
 
-from description_to_ontology_plus_mcp import checks
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.models import Annotation, Example, ExpectedAnnotation, ForbiddenAnnotation
-from description_to_ontology_plus_mcp.pipeline import Engine
-from description_to_ontology_plus_mcp.validation import score_example, summarize, text_support
+from biogrounder import checks
+from biogrounder.config import Settings
+from biogrounder.models import Annotation, Example, ExpectedAnnotation, ForbiddenAnnotation
+from biogrounder.pipeline import Engine
+from biogrounder.validation import score_example, summarize, text_support
 
 
 def run(coro):
@@ -183,7 +183,7 @@ def test_check_support_backward_with_a_model(knowledge_dir, fake_services, monke
         return_value=Response(200, json={"data": [{"id": "llama-test"}]})
     )
     fake_services.post("http://localhost:11434/v1/chat/completions").mock(side_effect=chat)
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", "ollama")
+    monkeypatch.setenv("BIOGROUNDER_BRAIN", "ollama")
 
     async def go():
         engine = Engine(Settings())
@@ -292,12 +292,10 @@ def test_a_proposal_is_saved_and_linked_never_sent(knowledge_dir):
 
 
 def test_the_committed_json_schemas_are_current():
-    """schemas/*.json are generated from the models (`description-to-ontology-plus-mcp schemas`); keep them in step."""
+    """schemas/*.json are generated from the models (`biogrounder schemas`); keep them in step."""
     for name, schema in checks.json_schemas().items():
         committed = json.loads((checks.REPO_ROOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
-        assert committed == schema, (
-            f"schemas/{name}.schema.json is stale: run `description-to-ontology-plus-mcp schemas`"
-        )
+        assert committed == schema, f"schemas/{name}.schema.json is stale: run `biogrounder schemas`"
 
 
 # ------------------------------------------------------------------ Monarch: similarity and consistency
@@ -360,7 +358,7 @@ def test_consistency_between_grounded_terms(knowledge_dir, fake_services):
 
 
 def test_new_kinds_search_their_ontologies(knowledge_dir):
-    from description_to_ontology_plus_mcp.knowledge import KnowledgeStore
+    from biogrounder.knowledge import KnowledgeStore
 
     store = KnowledgeStore(knowledge_dir)
     assert store.ontologies_for("medical_action") == ["maxo"]
@@ -369,8 +367,8 @@ def test_new_kinds_search_their_ontologies(knowledge_dir):
 
 
 def test_a_run_exports_as_a_kgx_graph_with_provenance(knowledge_dir, fake_services):
-    from description_to_ontology_plus_mcp.export import as_jsonl, run_to_kgx
-    from description_to_ontology_plus_mcp.models import Relation
+    from biogrounder.export import as_jsonl, run_to_kgx
+    from biogrounder.models import Relation
 
     async def go():
         engine = Engine(Settings())

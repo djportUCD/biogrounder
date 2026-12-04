@@ -315,7 +315,7 @@ class AnthropicBrain(Brain):
         except sdk.AuthenticationError as exc:
             raise BrainError(
                 "Anthropic credentials were rejected. Store a key with: "
-                "description-to-ontology-plus-mcp keys set anthropic (or set ANTHROPIC_API_KEY)."
+                "biogrounder keys set anthropic (or set ANTHROPIC_API_KEY)."
             ) from exc
         except sdk.RateLimitError as exc:
             raise BrainError("Anthropic rate limit reached; try again shortly.") from exc
@@ -340,7 +340,7 @@ class Provider:
 
     id: str
     name: str
-    base_url: str | None  # None: give DESCRIPTION_TO_ONTOLOGY_LLM_URL
+    base_url: str | None  # None: give BIOGROUNDER_LLM_URL
     key_env: str | None = None  # None: no key (local servers)
     local: bool = False
     how_to_get: str = ""
@@ -403,7 +403,7 @@ PROVIDERS: dict[str, Provider] = {
         Provider("llamacpp", "llama.cpp server (local)", "http://localhost:8080/v1", local=True),
         # vLLM's own default port is 8000, which this project's REST API also uses: start vLLM with --port 8001.
         Provider("vllm", "vLLM (local)", "http://localhost:8001/v1", local=True),
-        Provider("openai-compatible", "Any other OpenAI-compatible server", None, "DESCRIPTION_TO_ONTOLOGY_LLM_KEY"),
+        Provider("openai-compatible", "Any other OpenAI-compatible server", None, "BIOGROUNDER_LLM_KEY"),
     ]
 }
 
@@ -459,7 +459,7 @@ class OpenAICompatibleBrain(Brain):
         if r.status_code in (401, 403):
             raise BrainError(
                 f"{self.provider.name} rejected the credentials. Store a key with: "
-                f"description-to-ontology-plus-mcp keys set {self.provider.id}"
+                f"biogrounder keys set {self.provider.id}"
             )
         if r.status_code == 429:
             raise BrainError(f"{self.provider.name} rate limit or quota reached; try again shortly.")
@@ -481,14 +481,11 @@ class OpenAICompatibleBrain(Brain):
             return
         if not self.provider.local:
             raise BrainError(
-                f"Choose a {self.provider.name} model: set DESCRIPTION_TO_ONTOLOGY_MODEL "
-                "(`description-to-ontology-plus-mcp llm models` lists them)."
+                f"Choose a {self.provider.name} model: set BIOGROUNDER_MODEL (`biogrounder llm models` lists them)."
             )
         available = await self.models()
         if not available:
-            raise BrainError(
-                f"{self.provider.name} has no model loaded; load one or set DESCRIPTION_TO_ONTOLOGY_MODEL."
-            )
+            raise BrainError(f"{self.provider.name} has no model loaded; load one or set BIOGROUNDER_MODEL.")
         self.model = available[0]  # a local server usually has the one model you loaded
 
     async def _chat(self, system: str, messages: list[dict], schema) -> str:
@@ -523,8 +520,7 @@ class OpenAICompatibleBrain(Brain):
                 raise BrainError("The model declined this request.")
             if choice.get("finish_reason") == "length":
                 raise BrainError(
-                    "The model ran out of output tokens; try a shorter text or raise "
-                    "DESCRIPTION_TO_ONTOLOGY_MAX_TOKENS."
+                    "The model ran out of output tokens; try a shorter text or raise BIOGROUNDER_MAX_TOKENS."
                 )
             return message.get("content") or ""
 
@@ -573,12 +569,11 @@ def make_brain(settings) -> Brain | None:
     base = settings.llm_url or provider.base_url
     if not base:
         raise BrainError(
-            "Set DESCRIPTION_TO_ONTOLOGY_LLM_URL to the server's OpenAI-compatible base URL "
-            "(for example http://localhost:8001/v1)."
+            "Set BIOGROUNDER_LLM_URL to the server's OpenAI-compatible base URL (for example http://localhost:8001/v1)."
         )
     if provider.key_env and not key and not provider.local and provider.id != "openai-compatible":
         raise BrainError(
             f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
-            f"`description-to-ontology-plus-mcp keys set {provider.id}` (or set {provider.key_env})."
+            f"`biogrounder keys set {provider.id}` (or set {provider.key_env})."
         )
     return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens)

@@ -6,9 +6,9 @@ import json
 
 from fastapi.testclient import TestClient
 
-from description_to_ontology_plus_mcp.api import create_app
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.mcp_server import build_server
+from biogrounder.api import create_app
+from biogrounder.config import Settings
+from biogrounder.mcp_server import build_server
 
 
 def _tool_names(server) -> set[str]:
@@ -123,7 +123,7 @@ def test_mcp_is_served_inside_the_rest_api(knowledge_dir, fake_services):
         init = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
         r = _rpc(client, "initialize", init)
         assert r.status_code == 200, r.text
-        assert _payload(r)["result"]["serverInfo"]["name"] == "description-to-ontology-plus-mcp"
+        assert _payload(r)["result"]["serverInfo"]["name"] == "biogrounder"
         r = _rpc(client, "tools/list", rid=2)
         names = {t["name"] for t in _payload(r)["result"]["tools"]}
         assert {"ground_terms", "check_consistency", "refine_add_example"} <= names

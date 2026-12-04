@@ -4,12 +4,12 @@ import asyncio
 
 import pytest
 
-from description_to_ontology_plus_mcp.brain import AnthropicBrain
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.knowledge import KnowledgeStore
-from description_to_ontology_plus_mcp.models import Correction, Mention
-from description_to_ontology_plus_mcp.pipeline import BrainUnavailable, Engine
-from description_to_ontology_plus_mcp.textsim import TfidfIndex, jaccard, normalize
+from biogrounder.brain import AnthropicBrain
+from biogrounder.config import Settings
+from biogrounder.knowledge import KnowledgeStore
+from biogrounder.models import Correction, Mention
+from biogrounder.pipeline import BrainUnavailable, Engine
+from biogrounder.textsim import TfidfIndex, jaccard, normalize
 
 from .conftest import FakeAnthropic
 

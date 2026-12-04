@@ -152,7 +152,7 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
                     agent_type="automated_agent",
                     ai_generated=True,
                     supporting_text=rel.evidence or None,
-                    primary_knowledge_source="infores:description-to-ontology",
+                    primary_knowledge_source="infores:biogrounder",
                 )
             )
     unique = {e["id"]: e for e in reversed(edges)}  # KGX edge ids must be unique; the first one wins

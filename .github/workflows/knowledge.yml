@@ -3,7 +3,7 @@ name: Knowledge check
 # Runs on pull requests that touch knowledge/, and weekly, because ontologies retire terms over time.
 on:
   pull_request:
-    paths: ["knowledge/**", "schemas/**", "src/description_to_ontology_plus_mcp/models.py"]
+    paths: ["knowledge/**", "schemas/**", "src/biogrounder/models.py"]
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
       - name: Check the files and every ID in them (public services, no keys)
         run: |
           set -o pipefail
-          uv run --no-dev description-to-ontology-plus-mcp validate | tee validate.txt
+          uv run --no-dev biogrounder validate | tee validate.txt
       - name: Summary
         if: always()
         run: |

@@ -2,14 +2,14 @@
 
 Keys are never typed into an AI chat and never stored in the repository. A person enters them with
 
-    description-to-ontology-plus-mcp keys set <source>
+    biogrounder keys set <source>
 
 which asks for the key without echoing it. Where a key is looked up, in order:
 
   1. the environment variable named in knowledge/sources.yaml (for servers, CI and containers)
   2. the desktop credential store (Secret Service / KWallet on Linux, macOS Keychain, Windows
      Credential Manager), through the `keyring` package
-  3. a private file, ~/.description-to-ontology-plus-mcp/keys.json, mode 0600 (the usual place on
+  3. a private file, ~/.biogrounder/keys.json, mode 0600 (the usual place on
      a headless Linux server, which has no credential store)
 """
 
@@ -21,8 +21,8 @@ import os
 import stat
 from pathlib import Path
 
-SERVICE = "description-to-ontology-plus-mcp"
-KEY_FILE = Path.home() / ".description-to-ontology-plus-mcp" / "keys.json"
+SERVICE = "biogrounder"
+KEY_FILE = Path.home() / ".biogrounder" / "keys.json"
 
 
 def _keyring():

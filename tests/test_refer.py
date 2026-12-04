@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import asyncio
 
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.identifiers import cas_ok, codes_from_xrefs
-from description_to_ontology_plus_mcp.pipeline import Engine
+from biogrounder.config import Settings
+from biogrounder.identifiers import cas_ok, codes_from_xrefs
+from biogrounder.pipeline import Engine
 
 
 def run(coro):

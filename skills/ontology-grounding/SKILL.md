@@ -1,11 +1,11 @@
 ---
 name: ontology-grounding
-description: Ground biomedical text to verified ontology IDs and medical codes (MONDO, DOID, HP, MP, GO, UBERON, CL, ChEBI, MAxO, GENO, NCBI Gene, NCBITaxon, Reactome; OMIM, ICD-10/11, MeSH, UMLS, SNOMED CT, Orphanet), explain IDs back, check answers in both directions, find literature connections, and propose improvements for review. Use when a user asks what a description, abstract, strain, gene, phenotype or disease refers to, wants ontology IDs or codes for text, wants to check or explain existing annotations, or wants to improve the grounding service. Needs the description-to-ontology-plus-mcp MCP server.
+description: Ground biomedical text to verified ontology IDs and medical codes (MONDO, DOID, HP, MP, GO, UBERON, CL, ChEBI, MAxO, GENO, NCBI Gene, NCBITaxon, Reactome; OMIM, ICD-10/11, MeSH, UMLS, SNOMED CT, Orphanet), explain IDs back, check answers in both directions, find literature connections, and propose improvements for review. Use when a user asks what a description, abstract, strain, gene, phenotype or disease refers to, wants ontology IDs or codes for text, wants to check or explain existing annotations, or wants to improve the grounding service. Needs the biogrounder MCP server.
 ---
 
 # Grounding text to ontology IDs
 
-The `description-to-ontology-plus-mcp` MCP server does the lookups, verification and bookkeeping.
+The `biogrounder` MCP server does the lookups, verification and bookkeeping.
 Your job is the reading and the judgement. **Never write an ontology ID from memory**: use only IDs
 that the server's tools returned, and say so if a concept has no good match.
 

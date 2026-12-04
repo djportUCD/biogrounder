@@ -10,17 +10,17 @@ import os
 import pytest
 from httpx import Response
 
-from description_to_ontology_plus_mcp import brain as brain_mod
-from description_to_ontology_plus_mcp import credentials
-from description_to_ontology_plus_mcp.brain import (
+from biogrounder import brain as brain_mod
+from biogrounder import credentials
+from biogrounder.brain import (
     AnthropicBrain,
     BrainError,
     OpenAICompatibleBrain,
     _json_from,
     make_brain,
 )
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.pipeline import BrainUnavailable, Engine
+from biogrounder.config import Settings
+from biogrounder.pipeline import BrainUnavailable, Engine
 
 from .test_core import CHOICE, READING
 
@@ -42,7 +42,7 @@ def env_keys_only(monkeypatch):
 
 
 def settings_for(monkeypatch, brain: str, **env) -> Settings:
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", brain)
+    monkeypatch.setenv("BIOGROUNDER_BRAIN", brain)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     return Settings()
@@ -56,13 +56,13 @@ def test_providers_are_chosen_by_setting(knowledge_dir, env_keys_only, monkeypat
     assert isinstance(b, OpenAICompatibleBrain) and b.base == "http://localhost:11434/v1" and not b.model
     assert "Authorization" not in b.client.headers  # local: no key
     with pytest.raises(BrainError, match="keys set openai"):
-        make_brain(settings_for(monkeypatch, "openai", DESCRIPTION_TO_ONTOLOGY_MODEL="some-model"))
+        make_brain(settings_for(monkeypatch, "openai", BIOGROUNDER_MODEL="some-model"))
     b = make_brain(settings_for(monkeypatch, "openai", OPENAI_API_KEY="sk-test"))
     assert b.client.headers["Authorization"] == "Bearer sk-test" and b.base == "https://api.openai.com/v1"
-    b = make_brain(settings_for(monkeypatch, "ollama", DESCRIPTION_TO_ONTOLOGY_LLM_URL="http://gpu-box:11434/v1/"))
+    b = make_brain(settings_for(monkeypatch, "ollama", BIOGROUNDER_LLM_URL="http://gpu-box:11434/v1/"))
     assert b.base == "http://gpu-box:11434/v1"
-    monkeypatch.delenv("DESCRIPTION_TO_ONTOLOGY_LLM_URL")
-    with pytest.raises(BrainError, match="DESCRIPTION_TO_ONTOLOGY_LLM_URL"):
+    monkeypatch.delenv("BIOGROUNDER_LLM_URL")
+    with pytest.raises(BrainError, match="BIOGROUNDER_LLM_URL"):
         make_brain(settings_for(monkeypatch, "openai-compatible"))
     with pytest.raises(BrainError, match="Unknown brain"):
         make_brain(settings_for(monkeypatch, "nonsense"))

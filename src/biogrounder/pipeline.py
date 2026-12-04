@@ -88,7 +88,7 @@ class Engine:
         if self.brain_error:
             return f"The server-side model is not ready: {self.brain_error}"
         return (
-            "No server-side model is set (DESCRIPTION_TO_ONTOLOGY_BRAIN=anthropic, openai, gemini, ollama, ...). "
+            "No server-side model is set (BIOGROUNDER_BRAIN=anthropic, openai, gemini, ollama, ...). "
             "In 'client' mode the calling AI does the reading: call get_learning_context, then ground_terms, "
             "then record_analysis."
         )

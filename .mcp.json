@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "description-to-ontology": {
+    "biogrounder": {
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/djportUCD/description-to-ontology-plus-mcp",
-        "description-to-ontology-plus-mcp",
+        "git+https://github.com/djportUCD/biogrounder",
+        "biogrounder",
         "mcp"
       ]
     }

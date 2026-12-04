@@ -20,7 +20,7 @@ body:
     id: expected
     attributes:
       label: What it should have returned
-      description: The right ID and why. Check it with `description-to-ontology-plus-mcp lookup <ID>`.
+      description: The right ID and why. Check it with `biogrounder lookup <ID>`.
     validations:
       required: true
   - type: textarea

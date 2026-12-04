@@ -15,7 +15,7 @@ def _print(obj) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="description-to-ontology-plus-mcp", description=__doc__)
+    p = argparse.ArgumentParser(prog="biogrounder", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("mcp", help="run the MCP server")
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> None:
             if token is None and "refine" in settings.routes and args.host not in ("127.0.0.1", "localhost", "::1"):
                 print(
                     "warning: the refine tools (which change the knowledge files) are open to anyone who can reach "
-                    f"{args.host}:{args.port}. Set DESCRIPTION_TO_ONTOLOGY_ADMIN_TOKEN, or DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze.",
+                    f"{args.host}:{args.port}. Set BIOGROUNDER_ADMIN_TOKEN, or BIOGROUNDER_ROUTES=analyze.",
                     file=sys.stderr,
                 )
             uvicorn.run(HostGuard(TokenGuard(app, token), settings.allowed_hosts), host=args.host, port=args.port)
@@ -290,7 +290,7 @@ def _keys(args, settings: Settings) -> None:
             sys.exit("No key entered; nothing stored.")
         where = credentials.set_key(p.id, value)
         print(
-            f"Stored the {p.id} key in the {where}. Use it with DESCRIPTION_TO_ONTOLOGY_BRAIN={p.id}, "
+            f"Stored the {p.id} key in the {where}. Use it with BIOGROUNDER_BRAIN={p.id}, "
             "then restart the MCP server or API."
         )
         return
@@ -332,9 +332,7 @@ async def _llm(args, settings: Settings) -> None:
     except BrainError as exc:
         sys.exit(str(exc))
     if brain is None:
-        sys.exit(
-            "The brain is 'client': the calling AI reasons. Set DESCRIPTION_TO_ONTOLOGY_BRAIN to a provider first."
-        )
+        sys.exit("The brain is 'client': the calling AI reasons. Set BIOGROUNDER_BRAIN to a provider first.")
     try:
         if isinstance(brain, OpenAICompatibleBrain):
             for m in await brain.models():

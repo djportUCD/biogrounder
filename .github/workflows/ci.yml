@@ -26,22 +26,22 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run pytest -m "not live" -q
-      - run: uv run description-to-ontology-plus-mcp validate --offline
+      - run: uv run biogrounder validate --offline
 
   container:
     # Build the Linux image with Podman and check it serves the API as a non-root user.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: podman build -t description-to-ontology-plus-mcp .
+      - run: podman build -t biogrounder .
       - name: Smoke test
         run: |
           set -euo pipefail
-          test "$(podman run --rm description-to-ontology-plus-mcp id -u)" != "0"
-          podman run --rm description-to-ontology-plus-mcp python --version | grep -q "Python 3.15"
-          podman run -d --name d2o description-to-ontology-plus-mcp
+          test "$(podman run --rm biogrounder id -u)" != "0"
+          podman run --rm biogrounder python --version | grep -q "Python 3.15"
+          podman run -d --name biogrounder biogrounder
           # Ask the API from inside the container (no dependence on the runner's port forwarding).
-          podman exec d2o python -c "
+          podman exec biogrounder python -c "
           import json, time, urllib.request
           for _ in range(30):
               try:
@@ -55,4 +55,4 @@ jobs:
           print(s)
           "
       - if: always()
-        run: podman logs d2o || true
+        run: podman logs biogrounder || true

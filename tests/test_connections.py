@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import asyncio
 
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.pipeline import Engine
+from biogrounder.config import Settings
+from biogrounder.pipeline import Engine
 
 TERMS = [
     {"curie": "MONDO:0011122", "label": "obesity", "kind": "disease", "codes": {"MeSH": ["D009765"]}},
@@ -89,7 +89,7 @@ def test_neighbours_one_hop_both_directions_mapped_back(knowledge_dir, fake_serv
 
 
 def test_a_failed_query_is_reported_not_silent(knowledge_dir, fake_services, monkeypatch):
-    from description_to_ontology_plus_mcp.sources import PubTatorLiterature, SourceError
+    from biogrounder.sources import PubTatorLiterature, SourceError
 
     real = PubTatorLiterature.relations
 

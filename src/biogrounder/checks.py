@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 REPO_ROOT = PACKAGE_DIR.parent.parent
 TESTS_DIR = REPO_ROOT / "tests"
-DEFAULT_REPOSITORY = "djportUCD/description-to-ontology-plus-mcp"
+DEFAULT_REPOSITORY = "djportUCD/biogrounder"
 
 
 # ================================================================ knowledge files

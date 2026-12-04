@@ -166,4 +166,4 @@ literature:
 
 # Where proposals made with propose_change are sent for review (GitHub owner/name). Change it in a fork.
 contribute:
-  repository: djportUCD/description-to-ontology-plus-mcp
+  repository: djportUCD/biogrounder

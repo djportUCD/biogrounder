@@ -1,11 +1,11 @@
 {
-  "name": "description-to-ontology",
+  "name": "biogrounder",
   "owner": { "name": "djportUCD" },
   "plugins": [
     {
-      "name": "description-to-ontology",
+      "name": "biogrounder",
       "source": "./",
-      "description": "The description-to-ontology MCP server plus the ontology-grounding skill."
+      "description": "The biogrounder MCP server plus the ontology-grounding skill."
     }
   ]
 }

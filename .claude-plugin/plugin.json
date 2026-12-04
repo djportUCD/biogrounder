@@ -1,9 +1,9 @@
 {
-  "name": "description-to-ontology",
+  "name": "biogrounder",
   "version": "0.2.0",
   "description": "Ground biomedical text to verified ontology IDs and medical codes, check answers in both directions, find literature connections, and propose improvements for review. Bundles the MCP server and the ontology-grounding skill.",
   "author": { "name": "djportUCD" },
-  "homepage": "https://github.com/djportUCD/description-to-ontology-plus-mcp",
-  "repository": "https://github.com/djportUCD/description-to-ontology-plus-mcp",
+  "homepage": "https://github.com/djportUCD/biogrounder",
+  "repository": "https://github.com/djportUCD/biogrounder",
   "keywords": ["ontology", "mondo", "monarch", "biocuration", "grounding", "mcp"]
 }

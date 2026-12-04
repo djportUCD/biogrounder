@@ -7,12 +7,12 @@ import json
 
 import yaml
 
-from description_to_ontology_plus_mcp import credentials
-from description_to_ontology_plus_mcp.cli import main as cli_main
-from description_to_ontology_plus_mcp.config import Settings
-from description_to_ontology_plus_mcp.models import Mention
-from description_to_ontology_plus_mcp.pipeline import Engine
-from description_to_ontology_plus_mcp.sources import iri_to_curie
+from biogrounder import credentials
+from biogrounder.cli import main as cli_main
+from biogrounder.config import Settings
+from biogrounder.models import Mention
+from biogrounder.pipeline import Engine
+from biogrounder.sources import iri_to_curie
 
 
 def run(coro):
@@ -40,7 +40,7 @@ def test_catalogue_describes_every_source_and_explains_missing_keys(knowledge_di
     assert cat["uniprot"]["active"] is False and "disabled" in cat["uniprot"]["reason"]
     bp = cat["bioportal"]
     assert bp["active"] is False and bp["reason"] == "needs an API key"
-    assert bp["how_to_enable"]["store_it"] == "description-to-ontology-plus-mcp keys set bioportal"
+    assert bp["how_to_enable"]["store_it"] == "biogrounder keys set bioportal"
     assert "chat" in bp["how_to_enable"]["important"]
     assert engine.status()["sources"]["bioportal"] == "needs an API key"
 

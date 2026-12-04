@@ -602,7 +602,7 @@ class BioPortal:
 @pytest.fixture(autouse=True)
 def isolated_keys(tmp_path, monkeypatch):
     """Never read or write the real credential store or key env vars during tests."""
-    from description_to_ontology_plus_mcp import credentials
+    from biogrounder import credentials
 
     monkeypatch.setattr(credentials, "KEY_FILE", tmp_path / "keys.json")
     monkeypatch.setattr(credentials, "_keyring", lambda: None)
@@ -617,11 +617,11 @@ def knowledge_dir(tmp_path, monkeypatch) -> Path:
     shutil.copytree(REPO / "knowledge", dest, ignore=shutil.ignore_patterns("runs"))
     src = (dest / "sources.yaml").read_text(encoding="utf-8")  # don't wait seconds between fake polls
     (dest / "sources.yaml").write_text(src.replace("poll_seconds: 5", "poll_seconds: 0.01"), encoding="utf-8")
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_KNOWLEDGE_DIR", str(dest))
+    monkeypatch.setenv("BIOGROUNDER_KNOWLEDGE_DIR", str(dest))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_BRAIN", "client")
-    monkeypatch.setenv("DESCRIPTION_TO_ONTOLOGY_ALLOWED_HOSTS", "testserver,localhost,localhost:*")  # TestClient's host
+    monkeypatch.setenv("BIOGROUNDER_BRAIN", "client")
+    monkeypatch.setenv("BIOGROUNDER_ALLOWED_HOSTS", "testserver,localhost,localhost:*")  # TestClient's host
     return dest
 
 

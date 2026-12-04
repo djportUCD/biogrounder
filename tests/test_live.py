@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from description_to_ontology_plus_mcp.genes import GeneClient
-from description_to_ontology_plus_mcp.ols import OLSClient
+from biogrounder.genes import GeneClient
+from biogrounder.ols import OLSClient
 
 pytestmark = pytest.mark.live
 
@@ -25,7 +25,7 @@ def test_live_seed_example_ids_exist():
     """Every ID in the bundled examples must still exist and not be obsolete."""
     from pathlib import Path
 
-    from description_to_ontology_plus_mcp.knowledge import KnowledgeStore
+    from biogrounder.knowledge import KnowledgeStore
 
     store = KnowledgeStore(Path(__file__).resolve().parents[1] / "knowledge")
 
@@ -50,8 +50,8 @@ def test_live_outside_sources_answer_as_expected():
     """Each outside helper still answers in the shape its adapter expects (catches API changes)."""
     from pathlib import Path
 
-    from description_to_ontology_plus_mcp.config import Settings
-    from description_to_ontology_plus_mcp.pipeline import Engine
+    from biogrounder.config import Settings
+    from biogrounder.pipeline import Engine
 
     s = Settings()
     s.knowledge_dir = Path(__file__).resolve().parents[1] / "knowledge"
@@ -88,8 +88,8 @@ def test_live_outside_sources_answer_as_expected():
 
 def test_live_identifiers_and_literature_connections():
     """Real IDs written in a text resolve; PubTator3 connects a skin sensitiser, NRF2 and the disease."""
-    from description_to_ontology_plus_mcp.config import Settings
-    from description_to_ontology_plus_mcp.pipeline import Engine
+    from biogrounder.config import Settings
+    from biogrounder.pipeline import Engine
 
     async def go():
         e = Engine(Settings())
@@ -117,8 +117,8 @@ def test_live_identifiers_and_literature_connections():
 
 def test_live_mondo_and_monarch_codes(knowledge_dir):
     """A disease lists its own MONDO ID; Monarch adds codes and the curated gene-disease links."""
-    from description_to_ontology_plus_mcp.config import Settings
-    from description_to_ontology_plus_mcp.pipeline import Engine
+    from biogrounder.config import Settings
+    from biogrounder.pipeline import Engine
 
     async def go():
         e = Engine(Settings())

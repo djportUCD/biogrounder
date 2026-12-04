@@ -3,7 +3,7 @@
   analyze  - read a description, ground it, look terms up (read-only except for saving runs)
   refine   - teach the service: feedback, examples, guidelines, evaluation (writes knowledge/)
 
-Set DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze to expose only the first route (e.g. on a shared public server).
+Set BIOGROUNDER_ROUTES=analyze to expose only the first route (e.g. on a shared public server).
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ medical codes (OMIM, ICD-10/11, MeSH, UMLS, SNOMED CT, Orphanet, ...), identifie
 and how the findings connect in the literature (PubTator3). Without a server-side brain it hands you the \
 context and the steps, and you do the reading.
 
-Description to Ontology reads a biological description (gene, protein, variant, mouse model, \
+BioGrounder reads a biological description (gene, protein, variant, mouse model, \
 pathway, abstract) and returns what it is, what it does, how and why, plus the concepts grounded \
 to live ontology IDs (MONDO, Disease Ontology, GO, HPO, MP, UBERON, CL, ChEBI, BAO/OBI assays, NCBI Gene, NCBI Taxonomy, Reactome).
 
@@ -229,11 +229,11 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     """The MCP server. Pass engine to share one Engine (and its caches) with the REST API."""
     settings = settings or Settings()
     mcp = MCPServer(
-        name="description-to-ontology-plus-mcp",
-        title="Description to Ontology",
+        name="biogrounder",
+        title="BioGrounder",
         instructions=INSTRUCTIONS,
         version=__version__,
-        website_url="https://github.com/djportUCD/description-to-ontology-plus-mcp",
+        website_url="https://github.com/djportUCD/biogrounder",
     )
     quiet_http_logs()  # after MCPServer, which sets logging up at INFO: request URLs can carry API keys
 
@@ -702,7 +702,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     def curate(text: str) -> str:
         """Walk the calling AI through a full client-brain curation of a text."""
         return (
-            "Curate this biological text with the Description to Ontology tools.\n"
+            "Curate this biological text with the BioGrounder tools.\n"
             "1. Call get_learning_context with the text; follow its guidelines and mirror its examples.\n"
             "2. Work out: summary (what it is), function (what it does), mechanism (how), why (purpose or "
             "consequence), and connection points as subject-predicate-object relations.\n"
@@ -727,7 +727,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     def review_queue() -> str:
         """Walk a curator through what is waiting for a person: flagged runs and dictionary entries learned on their own."""
         return (
-            "Help me review what the Description to Ontology service is unsure about.\n"
+            "Help me review what the BioGrounder service is unsure about.\n"
             "1. list_runs(status='needs_review'): for each run, read its review_reasons, then check_support(run_id). "
             "Propose a verdict per flagged term; after I agree, call refine_feedback or refine_confirm_run.\n"
             "2. refine_list_dictionary(status='learned'): for each entry, lookup_term the ID and say whether the "
@@ -740,7 +740,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
     def diagnose(problem: str = "") -> str:
         """Walk the calling AI through finding why an answer or a test is wrong, and proposing a fix for review."""
         return (
-            "Help improve the Description to Ontology service. Work through this, telling me what you find.\n"
+            "Help improve the BioGrounder service. Work through this, telling me what you find.\n"
             "1. Reproduce it: run_tests (if a test fails), get_test_cases + score_answer (if an example scores "
             "badly), or check_support(run_id) (if an answer looks wrong).\n"
             "2. Read what is checked: list_tests and read_test for tests; refine_get_example for an example.\n"

@@ -9,9 +9,9 @@ touches `knowledge/` and once a week; the fourth runs whenever you ask.
 | Layer | What it checks | How to run it |
 |---|---|---|
 | **Offline tests** (`tests/`) | The pipeline's logic, against recorded answers from the outside services | `pytest -m "not live"` |
-| **Knowledge file format** | Every example, dictionary entry and guideline parses; no misspelt fields; nothing both expected and forbidden | `description-to-ontology-plus-mcp validate --offline` |
-| **Knowledge IDs, live** | Every ID in the knowledge files exists, is not obsolete, and carries the label written next to it | `description-to-ontology-plus-mcp validate` |
-| **Answer quality** | How well a model grounds the worked examples: what it must find, what it must not, how near its misses are | `description-to-ontology-plus-mcp evaluate` (server-side model) or `get_test_cases` + `score_answer` (any AI app) |
+| **Knowledge file format** | Every example, dictionary entry and guideline parses; no misspelt fields; nothing both expected and forbidden | `biogrounder validate --offline` |
+| **Knowledge IDs, live** | Every ID in the knowledge files exists, is not obsolete, and carries the label written next to it | `biogrounder validate` |
+| **Answer quality** | How well a model grounds the worked examples: what it must find, what it must not, how near its misses are | `biogrounder evaluate` (server-side model) or `get_test_cases` + `score_answer` (any AI app) |
 
 Live tests (`pytest -m live`) ask the real services and are run by hand, because those services
 sometimes go down. When a service returns a 5xx error, the test is skipped rather than failed.
@@ -47,7 +47,7 @@ checkout.
 
 ## The backward check
 
-`check_support` (MCP), `POST /check/support` (REST) and `description-to-ontology-plus-mcp check` (CLI)
+`check_support` (MCP), `POST /check/support` (REST) and `biogrounder check` (CLI)
 go the other way: from each chosen ID back to its meaning. The term's label, definition, synonyms
 and parents are read from its ontology, then judged against the text as `exact`, `broader`,
 `narrower`, `related` or `unsupported`, with the supporting words quoted. A quote that is not word

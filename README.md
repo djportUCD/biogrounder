@@ -254,9 +254,10 @@ description-to-ontology-plus-mcp keys list              # which sources have a k
 description-to-ontology-plus-mcp keys remove bioportal
 ```
 
-Keys are kept in your operating system's credential store (Windows Credential Manager, macOS
-Keychain, or Secret Service on Linux). If none is available, they go in a private file,
-`~/.description-to-ontology-plus-mcp/keys.json`, readable only by you. On a server, set the
+Keys are kept in your desktop's credential store (Secret Service / GNOME Keyring or KWallet on
+Linux; also the macOS Keychain or Windows Credential Manager). On a headless Linux server there is
+usually none, so they go in a private file, `~/.description-to-ontology-plus-mcp/keys.json`, mode
+0600 (readable only by you). On a server, set the
 environment variable named in `sources.yaml` instead (for example `BIOPORTAL_API_KEY`), which takes
 precedence. Keys never go in the repository. Each key is sent only to its own service. No key is
 ever logged or returned from a tool.
@@ -315,13 +316,14 @@ beyond your own Claude subscription**.
 
 ## Quick start
 
-Requires Python 3.15 or newer (the current stable release).
+Built for **Linux**: CI runs on Ubuntu and the container image is Debian. It needs Python 3.15 or
+newer (the current stable release). It also runs on macOS and Windows.
 
 ```bash
 git clone https://github.com/djportUCD/description-to-ontology-plus-mcp.git
 cd description-to-ontology-plus-mcp
 python -m venv .venv
-. .venv/bin/activate            # Windows: .venv\Scripts\activate
+. .venv/bin/activate
 pip install -e .
 description-to-ontology-plus-mcp status
 description-to-ontology-plus-mcp identify "OMIM 310200, ICD-10 G71.0, rs113993960"
@@ -352,7 +354,6 @@ Add this to `claude_desktop_config.json` (Settings → Developer → Edit Config
 }
 ```
 
-On Windows the command is `C:\\path\\to\\description-to-ontology-plus-mcp\\.venv\\Scripts\\description-to-ontology-plus-mcp.exe`.
 Add `"ANTHROPIC_API_KEY": "..."` to `env` to switch on the server-side brain.
 
 Then ask it things like:
@@ -382,9 +383,10 @@ curl -s localhost:8000/connections -H 'content-type: application/json' -d '{"cur
 DESCRIPTION_TO_ONTOLOGY_ROUTES=analyze description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
-### Podman (container)
+### Linux container (Podman)
 
-The repository ships a `Containerfile`. It works with [Podman](https://podman.io/) (no daemon, rootless by default):
+The repository ships a `Containerfile` for a Debian-based Linux image that runs as an unprivileged
+user. Build and run it with [Podman](https://podman.io/), which is rootless and has no daemon:
 
 ```bash
 podman build -t description-to-ontology-plus-mcp .
@@ -392,9 +394,15 @@ podman run --rm -p 8000:8000 -e ANTHROPIC_API_KEY=... -e DESCRIPTION_TO_ONTOLOGY
 podman run --rm -p 8765:8765 description-to-ontology-plus-mcp description-to-ontology-plus-mcp mcp --transport streamable-http --host 0.0.0.0 --port 8765
 ```
 
-On Windows and macOS, run `podman machine init` and `podman machine start` once first. To keep
-learned dictionary entries and saved runs between containers, mount a folder over the knowledge
-directory: `-v ./knowledge:/app/knowledge:Z`.
+To keep learned dictionary entries and saved runs between containers, mount the knowledge folder.
+With rootless Podman, add `--userns=keep-id` so the container can write to it:
+
+```bash
+podman run --rm -p 8000:8000 --userns=keep-id -v ./knowledge:/app/knowledge:Z description-to-ontology-plus-mcp
+```
+
+Pass API keys as environment variables (`-e BIOPORTAL_API_KEY=...`), never inside the image. CI
+builds this image with Podman on Linux and checks that the API answers inside it.
 
 ## Configuration
 

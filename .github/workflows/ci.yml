@@ -15,3 +15,20 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: pytest -m "not live" -q
+
+  container:
+    # Build the Linux image with Podman and check it serves the API as a non-root user.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: podman build -t description-to-ontology-plus-mcp .
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          test "$(podman run --rm description-to-ontology-plus-mcp id -u)" != "0"
+          podman run --rm description-to-ontology-plus-mcp python --version | grep -q "Python 3.15"
+          podman run -d --name d2o -p 8000:8000 description-to-ontology-plus-mcp
+          for i in $(seq 1 30); do curl -sf localhost:8000/status > status.json && break; sleep 2; done
+          python3 -c "import json; s = json.load(open('status.json')); assert s['brain'] == 'client', s; print(s)"
+      - if: always()
+        run: podman logs d2o || true

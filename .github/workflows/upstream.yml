@@ -46,11 +46,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          uv run python scripts/check_upstream.py --fix --report links-report.md || true
+          set +e
+          uv run python scripts/check_upstream.py --fix --report links-report.md
+          code=$?
+          set -e
+          # Exit 0: all current. 1: something found (reported below). 2 or a missing report: the check itself failed.
+          if [ "$code" -ge 2 ] || [ ! -s links-report.md ]; then
+            echo "crashed=true" >> "$GITHUB_OUTPUT"
+            printf '## Upstream check\n\nThe link and pin check itself failed (exit %s); see the run log.\n' "$code" > links-report.md
+          fi
           cat links-report.md >> "$GITHUB_STEP_SUMMARY"
-          if grep -q "^### Broken links" links-report.md; then echo "broken=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE "^### Broken links|is no longer found" links-report.md; then echo "broken=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Offer the fixes as a pull request
+        id: pr
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -78,15 +88,30 @@ jobs:
           fi
 
       - name: Report what a person needs to fix
-        if: steps.live.outcome == 'failure' || steps.links.outputs.broken == 'true'
+        # always(): report even when an earlier step failed (a failed step would otherwise skip this one).
+        if: >-
+          always() && !cancelled() && (steps.live.outcome == 'failure' || steps.links.outputs.broken == 'true'
+          || steps.links.outputs.crashed == 'true' || steps.links.outcome == 'failure' || steps.pr.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           LIVE: ${{ steps.live.outcome }}
+          LINKS: ${{ steps.links.outcome }}
+          PR: ${{ steps.pr.outcome }}
         run: |
           set -euo pipefail
+          touch links-report.md live.txt
           {
             echo "The weekly upstream watch found something a person needs to look at ([run]($RUN))."
+            if [ "$LINKS" = failure ] || grep -q "check itself failed" links-report.md; then
+              echo
+              echo "- The link and pin check itself failed; see the run log."
+            fi
+            if [ "$PR" = failure ]; then
+              echo
+              echo "- The mechanical fixes could not be offered as a pull request (the offline tests or ruff failed on"
+              echo "  them, or the push was refused); see the run log. The fixes are listed in the run summary."
+            fi
             if [ "$LIVE" = failure ]; then
               echo
               echo "### Live tests"
@@ -99,10 +124,12 @@ jobs:
               grep -E "^(FAILED|ERROR)|^E  " live.txt | head -n 40 || true
               echo '```'
             fi
-            if grep -q "^### Broken links" links-report.md; then
-              echo
-              sed -n '/^### Broken links/,/^### /p' links-report.md | sed '$ { /^### /d }'
-            fi
+            for section in "Broken links" "Pinned versions that could not be checked"; do
+              if grep -q "^### $section" links-report.md; then
+                echo
+                sed -n "/^### $section/,/^### /p" links-report.md | sed '$ { /^### /d }'
+              fi
+            done
           } > issue.md
           gh label create upstream --color FBCA04 --description "An outside source or link changed" 2>/dev/null || true
           number="$(gh issue list --label upstream --state open --json number -q '.[0].number')"

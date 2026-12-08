@@ -13,6 +13,7 @@ as a pull request:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import re
@@ -69,8 +70,13 @@ def slugify(text: str) -> str:
 def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:  # a file that cannot be replaced: leave no half-written copy beside it
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 # libyaml's C loader and dumper when installed: about ten times faster than the pure-Python ones.

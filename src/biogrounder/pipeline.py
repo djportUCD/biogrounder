@@ -198,9 +198,15 @@ class Engine:
         guidelines = self.store.list_guidelines()
         dictionary = self.store.entries_in_text(text)
 
-        # Fast annotators (e.g. BioPortal) inform the reading; slow ones (PubTator) run alongside it.
-        fast = await self.sources.annotate(text, fast_only=True)
+        # Slow annotators (PubTator, a queue) are sent first and run alongside everything else; fast ones
+        # (e.g. BioPortal) inform the reading.
         slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True))
+        try:
+            fast = await self.sources.annotate(text, fast_only=True)
+        except BaseException:
+            if slow is not None:
+                slow.cancel()
+            raise
         clock = [time.perf_counter()]
         try:
             reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
@@ -277,7 +283,8 @@ class Engine:
                     "hints": [],
                     "warnings": [
                         f"had not answered {limit:.0f} s into the analysis (literature.scan_wait_seconds in "
-                        "config.yaml), so its terms are not in this answer"
+                        "config.yaml), so its terms are not in this answer. The job is remembered: analyzing "
+                        "the same text again within an hour asks for that job before queueing a new one"
                     ],
                 }
             except Exception as exc:
@@ -526,7 +533,7 @@ class Engine:
         annotations, identifiers = await asyncio.gather(
             asyncio.gather(*(build(i, p) for i, p in enumerate(picks))), self.identifiers.resolve(text)
         )
-        annotations = _merge_same_id(list(annotations), notes)
+        annotations = _merge_same_id(list(annotations), notes, threshold)
         notes += _species_notes(annotations, str(cfg.get("gene_species", "human,mouse")))
         # A phrase left without an ID is reported, but is not by itself a reason for a person to look:
         # a doubtful ID is. Set review_ungrounded: true in config.yaml to send those runs to review too.
@@ -943,30 +950,43 @@ class Engine:
         min_conf = float(learning.get("min_confidence", 0.85))
         flagged = " ".join(result.review_reasons)
         rows = []
+        seen: set[tuple[str, str]] = set()
         for a in result.annotations:
-            if not a.curie or a.implied or a.match_type != "exact" or a.confidence < min_conf:
-                continue
-            if f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
+            if not a.curie or f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
             # The phrase must be in the text to be learned from it. An outside annotator's agreement says the
             # term is in the text, not that these words are.
-            if a.text_support == "none" or (a.text_support == "annotator" and not in_text(result.text, a.mention)):
-                continue
-            if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(
-                a.mention
-            ):
-                continue
-            rows.append(
-                {
-                    "phrase": a.mention,
-                    "curie": a.curie,
-                    "status": "learned",
-                    "source": source,
-                    "kind": a.kind,
-                    "label": a.label or "",
-                    "note": f"from run {result.run_id}",
-                }
-            )
+            named = a.text_support != "none" and (a.text_support != "annotator" or in_text(result.text, a.mention))
+            label = normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) if a.label else ""
+            # Every phrase of the text that was given this ID is learned on its own merits: the one the
+            # annotation is named for, and each one listed under it (as it was itself chosen). The backward
+            # check judged the term for all of them: unless it let the term stand, none of the others is learned.
+            phrases = [(a.mention, a.match_type, a.implied, a.confidence, named)]
+            if a.backward_check in (None, "exact"):
+                phrases += [
+                    (m["mention"], m["match_type"], m["implied"], m["confidence"], in_text(result.text, m["mention"]))
+                    for m in a._merged
+                    if m["mention"] in a.other_mentions and f"'{m['mention']}'" not in flagged
+                ]
+            for phrase, match_type, implied, confidence, in_the_text in phrases:
+                if implied or match_type != "exact" or confidence < min_conf or not in_the_text:
+                    continue
+                if label and label == normalize(phrase):
+                    continue
+                if (normalize(phrase), a.curie) in seen:  # the same words twice in one text count once
+                    continue
+                seen.add((normalize(phrase), a.curie))
+                rows.append(
+                    {
+                        "phrase": phrase,
+                        "curie": a.curie,
+                        "status": "learned",
+                        "source": source,
+                        "kind": a.kind,
+                        "label": a.label or "",
+                        "note": f"from run {result.run_id}",
+                    }
+                )
         return [
             f"{e.phrase} -> {e.curie} ({e.status}, x{e.count})"
             for e, changed in self.store.upsert_entries(rows)
@@ -1039,6 +1059,8 @@ class Engine:
                 if ann is not None:
                     if ann.curie and ann.curie != c.correct_curie and not c.wrong_curie:
                         self.store.upsert_entry(c.mention, ann.curie, "rejected", "curator", kind, note=c.note)
+                    if ann.curie != c.correct_curie:
+                        _leave_the_others(run, ann)
                     ann.curie, ann.label, ann.match_type, ann.confidence = c.correct_curie, label, "exact", 1.0
                     ann.rationale = f"[curator] {c.note}".strip()
             elif c.wrong_curie and (ann is not None or host is not None):
@@ -1046,6 +1068,7 @@ class Engine:
                     ann = _own_annotation(run, host, c.mention)
                 if ann.curie != c.wrong_curie:
                     continue
+                _leave_the_others(run, ann)
                 ann.curie, ann.label, ann.match_type, ann.confidence = None, None, "none", 0.0
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
@@ -1055,13 +1078,14 @@ class Engine:
         return {"recorded": recorded, "problems": problems, "run_status": run.status if run else None}
 
     def confirm_run(self, run_id: str, note: str = "") -> dict:
-        """A person says the whole run is right: every grounded annotation becomes a confirmed entry."""
+        """A person says the whole run is right: every phrase that was given an ID becomes a confirmed entry,
+        the ones listed under another phrase's annotation (same ID) included."""
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run {run_id} not found")
         rows = [
             {
-                "phrase": a.mention,
+                "phrase": phrase,
                 "curie": a.curie,
                 "status": "confirmed",
                 "source": "curator",
@@ -1071,6 +1095,8 @@ class Engine:
             }
             for a in run.annotations
             if a.curie
+            for phrase in (a.mention, *a.other_mentions)
+            if phrase
         ]
         self.store.upsert_entries(rows)
         n = len(rows)
@@ -1442,6 +1468,7 @@ class Engine:
                 **({"lookup_error": lookup_error} if lookup_error else {}),
                 "curie": c,
                 "mention": a.mention,
+                "other_mentions": a.other_mentions,
                 "implied": a.implied,
                 "label": term.label if term else a.label,
                 "definition": term.definition if term else "",
@@ -1496,9 +1523,16 @@ class Engine:
             and a.curie not in found_outside
             and a.id_check != "unverified"
             and not confirmed(a)
-        ][:CHECK_LIMIT]
+        ]
         if not unnamed:
             return
+        if len(unnamed) > CHECK_LIMIT:
+            rest = unnamed[CHECK_LIMIT:]
+            unnamed = unnamed[:CHECK_LIMIT]
+            result.notes.append(
+                f"the backward check reads back at most {CHECK_LIMIT} terms a run; {len(rest)} more that the "
+                f"text does not name were not checked ({', '.join(a.curie or '' for a in rest)})"
+            )
         try:
             verdicts = await self._judge(result.text, await self._read_back(unnamed, parents=False))
         except Exception as exc:  # the answer stands without the second look, and says so
@@ -1571,6 +1605,16 @@ class Engine:
         }
 
 
+def _leave_the_others(run: AnalysisResult, ann: Annotation) -> None:
+    """Before a phrase's ID is changed or taken away: the phrases listed under it were given the ID it had,
+    not the one it gets. They keep it, in an annotation of their own."""
+    if not ann.curie or not ann.other_mentions:
+        return
+    first, *rest = ann.other_mentions
+    run.annotations.append(ann.model_copy(update={"mention": first, "other_mentions": rest}, deep=True))
+    ann.other_mentions = []
+
+
 def _own_annotation(run: AnalysisResult, host: Annotation, mention: str) -> Annotation:
     """Give a phrase that was listed under another phrase's annotation (same ID) one of its own, so a
     correction for it changes it alone."""
@@ -1580,14 +1624,16 @@ def _own_annotation(run: AnalysisResult, host: Annotation, mention: str) -> Anno
     return own
 
 
-def _merge_same_id(annotations: list[Annotation], notes: list[str]) -> list[Annotation]:
+def _merge_same_id(annotations: list[Annotation], notes: list[str], threshold: float = 0.0) -> list[Annotation]:
     """One annotation per ID. When two phrases of a text were given the same ID, the better supported one
-    stays (then the one named in the text, then the more confident) and lists the other's words."""
+    stays (then the one named in the text, then an exact match the model was sure enough of to pass review
+    before a broader one, then the more confident) and lists the other's words."""
     kept: dict[str, int] = {}
     out: list[Annotation] = []
 
     def strength(a: Annotation) -> tuple:
-        return (SUPPORT_ORDER.index(a.text_support or "none"), a.implied, -a.confidence)
+        sure_and_exact = a.match_type == "exact" and a.confidence >= threshold
+        return (SUPPORT_ORDER.index(a.text_support or "none"), a.implied, not sure_and_exact, -a.confidence)
 
     for a in annotations:
         if not a.curie or a.curie not in kept:
@@ -1599,6 +1645,8 @@ def _merge_same_id(annotations: list[Annotation], notes: list[str]) -> list[Anno
         winner, other = (a, out[i]) if strength(a) < strength(out[i]) else (out[i], a)
         words = [other.mention, *other.other_mentions, *winner.other_mentions]
         winner.other_mentions = [w for w in dict.fromkeys(words) if w and norm(w) != norm(winner.mention)]
+        chosen = {"mention": other.mention, "match_type": other.match_type, "implied": other.implied}
+        winner._merged = [*winner._merged, *other._merged, chosen | {"confidence": other.confidence}]
         out[i] = winner
         if norm(winner.mention) != norm(other.mention):
             notes.append(f"'{winner.mention}' and '{other.mention}' were both grounded to {a.curie}; it is listed once")

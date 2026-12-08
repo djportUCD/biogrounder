@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 # Entity kinds are a small, fixed vocabulary of *categories*; which ontologies each kind is
 # searched in lives in knowledge/config.yaml so it can be edited without touching code.
@@ -142,7 +142,8 @@ class Adjudication(BaseModel):
 class Annotation(BaseModel):
     mention: str
     other_mentions: list[str] = Field(
-        default_factory=list, description="Other words in the same text that were grounded to this same ID."
+        default_factory=list,
+        description="Other words in the same text that were grounded to this same ID. Each is learned and confirmed as a phrase of its own.",
     )
     kind: EntityKind
     implied: bool = False
@@ -176,6 +177,9 @@ class Annotation(BaseModel):
         "evidence, an outside annotator that found the same ID, the mention only (the words it was chosen for "
         "are in the text, the term's own names are not), implied (not named, by design) or none.",
     )
+    # How each phrase in other_mentions was itself chosen (match type, implied, confidence), kept while the
+    # run is being made so each phrase is learned, or not, on its own merits. Not saved with the run.
+    _merged: list[dict] = PrivateAttr(default_factory=list)
     model_confidence: float | None = Field(
         default=None,
         description="The model's own confidence, kept here when a failed backward check lowered `confidence`.",
@@ -271,6 +275,8 @@ class AnalysisResult(BaseModel):
                 "codes": a.codes,
                 "confidence": a.confidence,
             }
+            if a.other_mentions:  # other words of the text that mean this same term
+                entry["other_mentions"] = a.other_mentions
             if a.related:
                 entry["related"] = a.related
             out.setdefault(cat, []).append(entry)

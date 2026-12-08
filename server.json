@@ -3,7 +3,7 @@
   "name": "io.github.djportUCD/biogrounder",
   "title": "BioGrounder",
   "description": "Grounds biomedical text to verified ontology terms, IDs and medical codes, linked by the literature",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "repository": {
     "url": "https://github.com/djportUCD/biogrounder",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "biogrounder",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

@@ -37,6 +37,9 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_check_upstream.py` | The upstream watch's link check: which links count (not code, not API bases), that only a chain of permanent redirects counts as moved, and that `--fix` rewrites exactly the links it checked, keeping punctuation and leaving longer URLs and code alone. |
 | `test_share.py` | Giving back: local improvements (person-confirmed entries, learned ones seen twice, new examples and guidelines) become one proposal with no local paths in it; the repository folder itself points to a pull request; teaching tools add `share_hint`. |
 | `test_check_forks.py` | The weekly fork watch lists only forks ahead of `main`, and fork authors' text can neither mention anyone nor break out of its code span. |
+| `test_trial_fixes.py` | What a 20-text trial with a hosted open model turned up: describing words that hid a term, the text-support check, cell lines, the same ID twice, a gene shown for another species, model-specific request fields, and the limit on waiting for a slow source. |
+| `test_confidence.py` | The backward check of terms a text does not name, the confidence report, and a knowledge folder that follows a newer release without losing its owner's changes. |
+| `test_scan_and_merge.py` | Two phrases given one ID are each learned, shown, checked and confirmed; a text is sent to PubTator's queue once, a job an earlier run sent is collected, and a passing error does not end the scan; odd states of the record a release-following folder keeps. |
 | `test_live.py` | The same against the real services, plus the downloaded files (MAxO annotations, DisMech, NAMO) and the benchmark corpora still parsing. Run weekly by the upstream watch, which opens an `upstream` issue when one fails. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,

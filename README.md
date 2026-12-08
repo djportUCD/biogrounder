@@ -219,6 +219,14 @@ correlate, …), with the number of papers and example PMIDs.
   are listed as `skipped_over_limit`.
 - **Missed concepts.** The PubTator3 text annotator also reads your text in the background; concepts
   it finds that the reading missed come back as `possibly_missed`.
+- **The text annotator is a queue.** NCBI offers no quicker route for a text of your own: a short
+  text takes one to three minutes, however often it is asked. So an answer waits for it at most
+  `literature.scan_wait_seconds` (default 120, counted from the start) and then goes out without it,
+  saying so. The text is sent once. Its job is remembered for an hour, so analyzing the same text
+  again asks for that job before queueing a new one, and a finished result is kept for 7 days
+  (`keep_days` in `sources.yaml`; one that found nothing, for a day) in `runs/scans/`, beside the
+  saved runs. What is kept is the rows that came back (the tagged words and their IDs) under a hash
+  of the text, not the whole text. Remove `runs/scans/` to have a text read anew.
 
 **One hop out (`find_literature_neighbours`).** From one ID, its strongest gene, disease or chemical
 neighbours:
@@ -256,7 +264,9 @@ Each entry in `knowledge/dictionary.yaml` looks like this:
 
 It only learns exact, non-implied matches with confidence of at least `learning.min_confidence`
 (default 0.85) that weren't flagged for review, and only when the phrase differs from the label.
-Every ID is verified before it is stored. Curators review what was learned with
+When two phrases of a text were given the same ID, the answer lists the ID once (`other_mentions`
+holds the second phrase) and each phrase is learned by how it was itself chosen; confirming the run
+confirms both. Every ID is verified before it is stored. Curators review what was learned with
 `refine_list_dictionary status=learned` and `refine_review_entry`. Set `learning.auto_learn: false`
 to turn learning off.
 
@@ -396,7 +406,7 @@ client knows the shape of each answer in advance.
 | `list_sources` | `GET /sources` | The outside sources and which are on |
 | `ask_source` | `POST /sources/{id}/ask` | Ask one source directly |
 | `scan_text_with_sources` | `POST /sources/scan` | Run the text annotators over the whole text |
-| `get_scan_result` | `GET /sources/scan/{scan_id}` | Collect a background scan (PubTator3 often takes 1–2 minutes) |
+| `get_scan_result` | `GET /sources/scan/{scan_id}` | Collect a background scan (PubTator3 often takes 1–3 minutes) |
 | `request_api_key` | `GET /sources/{id}/key-help` | How a person turns on a source that needs a key |
 | `learn_term` | `POST /learn` | Teach it: "*this phrase* means *this ID*" |
 | `lookup_dictionary` | `GET /dictionary/lookup?phrase=…` | What the dictionary knows about a phrase |
@@ -742,8 +752,9 @@ Nothing is merged automatically. To run the watch by hand:
   Reactome fill some of the gap. Some general concepts ("cardiac arrhythmia" as a disease) have no
   single MONDO term.
 - Literature connections come from text mining: two things can appear together for many reasons.
-  The PubTator3 text annotator is slow (a minute or two) and sometimes picks an unexpected species
-  for a gene.
+  The PubTator3 text annotator is slow (one to three minutes: it is a queue) and sometimes picks an
+  unexpected species for a gene. Its disease and chemical taggers are not always running: on
+  2026-12-08 it returned genes and species only.
 - Outside sources are only as current as their services. If one fails, the failure is noted and the
   core search still runs.
 - The bundled examples are a starting point, not a gold standard.

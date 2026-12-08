@@ -99,12 +99,20 @@ def follows(root: Path) -> bool:
 
 
 def received(root: Path) -> dict:
+    """The record of what this folder has been brought: the release, and guideline and example ids. A record
+    that is missing, cannot be read or has another shape counts as empty, and is written anew."""
     path = Path(root) / config.SHIPPED / RECEIVED
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except ValueError:
+    except OSError, ValueError:
         data = {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict = {"release": data["release"]} if isinstance(data.get("release"), str) else {}
+    for name in ("guidelines", "examples"):
+        if isinstance(data.get(name), list):
+            out[name] = [i for i in data[name] if isinstance(i, str)]
+    return out
 
 
 def started_from(root: Path) -> dict:
@@ -233,10 +241,23 @@ def _bring(root: Path, dry_run: bool) -> dict:
         for example_id in new_examples:
             (root / "examples").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(release / "examples" / f"{example_id}.yaml", root / "examples" / f"{example_id}.yaml")
+        # Everything the release has beyond what the folder started from is recorded, also what was here
+        # already (an earlier bring that stopped halfway, or the owner's own copy): removed later, it stays
+        # removed.
         record = {
             "release": __version__,
-            "guidelines": sorted({*(got.get("guidelines") or []), *(g.id for g in new_rules)}),
-            "examples": sorted({*(got.get("examples") or []), *new_examples}),
+            "guidelines": sorted(
+                {
+                    *(got.get("guidelines") or []),
+                    *(g.id for g in theirs.list_guidelines() if g.id not in started["guidelines"]),
+                }
+            ),
+            "examples": sorted(
+                {
+                    *(got.get("examples") or []),
+                    *(e.id for e in theirs.list_examples() if e.id not in started["examples"]),
+                }
+            ),
         }
         path = root / config.SHIPPED / RECEIVED
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -272,7 +293,7 @@ def keep_current(root: Path) -> None:
     written, or whose files cannot be read as they are, is used as it is: starting must not fail on this."""
     from . import __version__
 
-    if received(root).get("release") == __version__ or release_folder(root) is None:
-        return
     with contextlib.suppress(Exception):
+        if received(root).get("release") == __version__ or release_folder(root) is None:
+            return
         bring_up_to_date(root)

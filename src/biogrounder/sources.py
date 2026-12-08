@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import re
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -29,7 +31,7 @@ from pydantic import BaseModel, Field
 from . import credentials
 from .genes import GeneClient
 from .httpcache import RequestCache, client_limits
-from .knowledge import KnowledgeStore
+from .knowledge import KnowledgeStore, _atomic_write
 from .models import Candidate, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
 from .textsim import fold, jaccard, normalize
@@ -782,8 +784,15 @@ class PubTatorLiterature:
 class PubTatorTextAdapter(Adapter):
     """PubTator's own taggers (GNorm2, tmVar3, NLM-Chem, ...) run over a free text.
 
-    The service queues the job; it often takes a minute or more. annotate() waits for it, so call it
-    through SourceRegistry.start_scan / scan_result, which run it in the background."""
+    The service is a queue and has no quicker door for a text of your own: a short text has taken 50 to
+    150 seconds, however often it is asked. So a text is sent once. Callers of the same text share the job,
+    a caller that stops waiting does not stop it, and what came back is kept (keep_days) so the text is not
+    queued again. A job an earlier run sent is asked for before a new one is sent: the service keeps a
+    finished result and gives it again. annotate() waits for the job, so call it through
+    SourceRegistry.start_scan / scan_result or an analysis, which run it in the background."""
+
+    RESUME = 3600.0  # a job sent this long ago or less is asked for again before a new one is sent
+    MOST = 500  # texts remembered
 
     can_annotate = True
     slow = True
@@ -798,9 +807,29 @@ class PubTatorTextAdapter(Adapter):
         "CellLine": "Cellosaurus",
     }
 
-    def __init__(self, spec, timeout, genes: GeneClient, bridge: Callable[[str], Adapter | None]):
+    def __init__(
+        self,
+        spec,
+        timeout,
+        genes: GeneClient,
+        bridge: Callable[[str], Adapter | None],
+        kept: Path | None = None,
+    ):
         super().__init__(spec, timeout)
         self.genes, self.bridge = genes, bridge
+        self.kept = kept  # a small file: the jobs sent and the rows that came back, by a hash of the text
+        self._memory: dict[str, dict] = {}  # the same, for this process (all there is when no file can be kept)
+        self._jobs: dict[str, asyncio.Task] = {}
+        self._written = True  # False after a write that failed: then the memory counts too
+        self._unread = False  # True when the file was there and could not be read
+
+    async def aclose(self) -> None:
+        for task in self._jobs.values():
+            if not task.done():
+                with contextlib.suppress(RuntimeError):  # its loop is gone already
+                    task.cancel()
+        self._jobs.clear()
+        await super().aclose()
 
     async def _raw_post(self, path: str, data: dict) -> httpx.Response:
         async with self._lock:
@@ -810,31 +839,180 @@ class PubTatorTextAdapter(Adapter):
             self._last = time.monotonic()
         return await self._client.post(f"{self.base}{path}", data=data)
 
-    async def annotate(self, text):
-        p = self.spec.params
-        r = await self._raw_post("/request.cgi", {"text": text[:20000], "bioconcept": p.get("bioconcept", "All")})
-        if r.status_code != 200:
-            raise SourceError(f"{self.spec.id}: submit failed ({r.status_code})")
+    # ---- what is remembered between calls and between runs
+    def _number(self, name: str, default: float) -> float:
         try:
-            session = r.json()["id"]
-        except (ValueError, KeyError) as exc:
-            raise SourceError(f"{self.spec.id}: unexpected submit answer") from exc
-        deadline = time.monotonic() + float(p.get("max_wait_seconds", 240))
-        body, last = None, None
+            return float(self.spec.params.get(name, default))
+        except TypeError, ValueError:
+            return default
+
+    def _lasts(self, entry: dict) -> float:
+        """Seconds an entry counts for: a result for keep_days (one that found nothing for a day at most, as
+        the taggers are not always all running), a job that was sent for RESUME."""
+        if "rows" not in entry:
+            return self.RESUME
+        keep = self._number("keep_days", 7) * 86400
+        return keep if entry["rows"] else min(keep, 86400.0)
+
+    def _usable(self, entry, now: float) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        at = entry.get("at")
+        if isinstance(at, bool) or not isinstance(at, int | float):
+            return False
+        whole = isinstance(entry["rows"], str) if "rows" in entry else bool(entry.get("session"))
+        whole = whole and isinstance(entry.get("session", ""), str)
+        # A time in the future (a clock that was wrong, an edited file) would never run out: not counted.
+        return whole and -60 <= now - at < self._lasts(entry)
+
+    def _remembered(self) -> dict[str, dict]:
+        """What still counts. The file is what is believed: remove it and every text is asked anew, in a
+        running server too. This process's own memory counts only when there is no file to write."""
+        now = time.time()
+        jobs: dict[str, dict] = {}
+        self._unread = False
+        if self.kept is not None:
+            try:
+                loaded = json.loads(self.kept.read_text(encoding="utf-8"))
+            except FileNotFoundError, ValueError:  # removed, or not what was written: nothing is remembered
+                loaded = {}
+            except OSError:  # there, and could not be read just now (another process has it): not lost
+                loaded, self._unread = {}, True
+            if isinstance(loaded, dict):
+                jobs = {k: v for k, v in loaded.items() if self._usable(v, now)}
+        if self.kept is None or not self._written or self._unread:
+            for key, entry in self._memory.items():
+                if self._usable(entry, now) and (key not in jobs or entry["at"] >= jobs[key]["at"]):
+                    jobs[key] = entry
+        return jobs
+
+    def _remember(self, key: str, entry: dict) -> None:
+        jobs = self._remembered() | {key: entry}
+        jobs = dict(sorted(jobs.items(), key=lambda kv: kv[1]["at"])[-self.MOST :])
+        self._memory = jobs
+        if self.kept is not None and not self._unread:  # never written from less than the file holds
+            try:
+                _atomic_write(self.kept, json.dumps(jobs, indent=1) + "\n")
+                self._written = True
+            except OSError:  # a folder that cannot be written: remembered in this process only
+                self._written = False
+
+    # ---- the job
+    async def annotate(self, text):
+        text = text[:20000]
+        concept = str(self.spec.params.get("bioconcept", "All"))
+        key = hashlib.sha256(f"{self.base}|{concept}|{text}".encode()).hexdigest()[:32]
+        task = self._jobs.get(key)
+        if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+            task = asyncio.get_running_loop().create_task(self._job(text, concept, key))
+            # Nobody may be waiting when it ends: read the outcome so a late failure is not logged as lost.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            self._jobs = {k: t for k, t in self._jobs.items() if not t.done()} | {key: task}
+        try:
+            rows = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            me = asyncio.current_task()
+            if task.cancelled() and not (me is not None and me.cancelling()):
+                # The job was stopped and this caller was not: the source's settings changed under it.
+                raise SourceError(
+                    f"{self.spec.id}: the scan was stopped (the source's settings changed, or the server is "
+                    "closing); scan the text again to ask for its job"
+                ) from None
+            raise
+        return await self._parse(rows)
+
+    async def _submit(self, text: str, concept: str, key: str) -> str:
+        """Send the text; the answer is the job's id. Sent a second time only after no connection, or a 502
+        or 503 (the service says those of itself for a moment, before it takes a text). After anything else
+        the text may have been taken, and sending it again could queue it twice."""
+        pause = min(self._number("poll_seconds", 5), 2.0)
+        problem = "no answer"
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(pause)
+            try:
+                r = await self._raw_post("/request.cgi", {"text": text, "bioconcept": concept})
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                problem = f"submit failed ({type(exc).__name__})"
+                continue
+            except httpx.HTTPError as exc:  # it may have arrived
+                raise SourceError(f"{self.spec.id}: submit failed ({type(exc).__name__})") from exc
+            if r.status_code in (502, 503):
+                problem = f"submit failed ({r.status_code})"
+                continue
+            if r.status_code != 200:
+                raise SourceError(f"{self.spec.id}: submit failed ({r.status_code})")
+            try:
+                session = str(r.json()["id"])
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SourceError(f"{self.spec.id}: unexpected submit answer") from exc
+            self._remember(key, {"session": session, "at": time.time()})
+            return session
+        raise SourceError(f"{self.spec.id}: {problem}")
+
+    @staticmethod
+    def _rows(body: str) -> list[str]:
+        """The annotation rows of an answer: document id, start, end, words, type, identifier. The line that
+        repeats the text is not one, whatever it holds."""
+        ids = {line.split("|t|", 1)[0] for line in body.splitlines() if "|t|" in line}
+        rows = []
+        for line in body.splitlines():
+            cols = line.split("\t")
+            a_row = len(cols) >= 6 and cols[1].isdigit() and cols[2].isdigit() and "|" not in cols[0]
+            if a_row and (not ids or cols[0] in ids):
+                rows.append(line)
+        return rows
+
+    async def _job(self, text: str, concept: str, key: str) -> str:
+        """The rows PubTator found in the text: from what is remembered, from a job already sent, or from a
+        new one."""
+        poll, limit = self._number("poll_seconds", 5), self._number("max_wait_seconds", 240)
+        known = self._remembered().get(key) or {}
+        if "rows" in known:
+            return known["rows"]
+        session = known.get("session")
+        resumed = session is not None
+        age = time.time() - known["at"] if resumed else 0.0
+        if session is None:
+            session = await self._submit(text, concept, key)
+        deadline = time.monotonic() + limit
+        last: int | str | None = None
+        empty = 0
         while time.monotonic() < deadline:
-            await asyncio.sleep(float(p.get("poll_seconds", 5)))
-            res = await self._raw_post("/retrieve.cgi", {"id": session})
+            if not resumed:  # a job sent earlier may be ready now: ask at once
+                await asyncio.sleep(poll)
+            try:
+                res = await self._raw_post("/retrieve.cgi", {"id": session})
+            except httpx.HTTPError as exc:  # one lost poll is not a lost job
+                last = type(exc).__name__
+                if resumed:  # still to be asked for the first time: not at once again
+                    await asyncio.sleep(poll)
+                continue
             last = res.status_code
-            if res.status_code == 200 and ("\t" in res.text or "|t|" in res.text):  # tagged, or done with nothing
-                body = res.text
-                break
+            if res.status_code == 200:
+                rows = self._rows(res.text)
+                if rows or "|t|" in res.text:  # tagged, or read and nothing found
+                    found = "\n".join(rows)
+                    self._remember(key, {"rows": found, "at": time.time()})  # the rows, not the text
+                    return found
             if res.status_code in (401, 403):
                 raise SourceError(f"{self.spec.id}: retrieve refused ({res.status_code})")
             # Anything else means "not ready yet": the service has answered that with 404, and with a
             # 400 HTML page, while the job is still queued. Keep waiting until the deadline.
-        if body is None:
-            raise SourceError(f"{self.spec.id}: no result after {p.get('max_wait_seconds', 240)}s (last answer {last})")
-        return await self._parse(body)
+            empty = empty + 1 if res.status_code == 200 and not res.text.strip() else 0
+            if empty >= 3:  # a job for one type of concept that found nothing answers 200 with no body, for good
+                self._remember(key, {"rows": "", "at": time.time()})
+                return ""
+            if resumed:
+                resumed = False
+                if age > limit:
+                    # It has had its time and is still "not ready": the service no longer knows it (it answers
+                    # an unknown id the same way). Send the text again.
+                    session = await self._submit(text, concept, key)
+        raise SourceError(
+            f"{self.spec.id}: no result after {limit:.0f}s (last answer {last}); the job is remembered, so "
+            "the same text asks for it once more before queueing a new one"
+        )
 
     async def _parse(self, body: str) -> list[Hint]:
         rows = []
@@ -1437,7 +1615,9 @@ class SourceRegistry:
         elif spec.adapter == "pubtator":
             a = PubTatorAdapter(spec, self.timeout, self.genes, self.store, self.adapter)
         elif spec.adapter == "pubtator_text":
-            a = PubTatorTextAdapter(spec, self.timeout, self.genes, self.adapter)
+            name = re.sub(r"[^A-Za-z0-9_-]", "_", spec.id)
+            kept = self.store.runs_dir / "scans" / f"{name}.json"  # beside the saved runs: local, not committed
+            a = PubTatorTextAdapter(spec, self.timeout, self.genes, self.adapter, kept)
         else:
             a = ADAPTERS[spec.adapter](spec, self.timeout, key)
         if cached:
@@ -1566,7 +1746,7 @@ class SourceRegistry:
                 "scan_id": scan_id,
                 "status": "running",
                 "elapsed_seconds": round(time.monotonic() - t0),
-                "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-2 minutes)",
+                "next": f"call get_scan_result('{scan_id}') again in a little while (PubTator often needs 1-3 minutes)",
             }
         try:
             return {"scan_id": scan_id, "status": "done", **task.result()}

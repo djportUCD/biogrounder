@@ -104,6 +104,7 @@ def check_prompt(text: str, terms: list[dict]) -> tuple[str, str]:
     for t in terms:
         lines.append(
             f'- {t["curie"]} "{t.get("label") or ""}" (chosen for: "{t.get("mention", "")}"'
+            + "".join(f', and for: "{m}"' for m in t.get("other_mentions") or [])
             + (", implied" if t.get("implied") else "")
             + ")\n"
             + (f"    definition: {t['definition']}\n" if t.get("definition") else "")

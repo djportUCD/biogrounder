@@ -102,7 +102,7 @@ OUTSIDE HELP (a catalogue of outside APIs, knowledge/sources.yaml)
 - list_sources: what each helper is good for, what it is not for, and whether it is active. Read it when a concept is hard to ground.
 - ask_source: ask one helper directly ("what does PubTator call this gene?", "which Reactome pathway?").
 - scan_text_with_sources: run the text annotators (PubTator, BioPortal) over the whole text as a cross-check. \
-PubTator can take 1-2 minutes: if the answer says status=running, call get_scan_result(scan_id) later.
+PubTator is a queue and can take 1-3 minutes: if the answer says status=running, call get_scan_result(scan_id) later. A text is queued once; scanning it again collects the same job.
 - identify_ids: identifiers already written in a text (OMIM 219700, ICD-10 E84.0, rs113993960, CAS 60-18-4, \
 ENSG..., HGNC:..., UniProt, MeSH, UMLS CUI, PMID) and what each refers to.
 - find_literature_neighbours(curie, target_kind, relation): one hop out from one term, both ways (what treats \
@@ -438,8 +438,9 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         async def scan_text_with_sources(text: str, wait_seconds: float = 45) -> ScanOut:
             """Run the active outside text annotators (PubTator3, BioPortal) over a whole text and return the
             terms they found, with character positions and IDs. A cross-check for concepts you may have missed;
-            judge them against the meaning of the text. PubTator can take 1-2 minutes: if status is 'running',
-            call get_scan_result(scan_id) later."""
+            judge them against the meaning of the text. PubTator is a queue and can take 1-3 minutes: if status
+            is 'running', call get_scan_result(scan_id) later. A text is queued once: scanning the same text
+            again collects that job, and a finished result is kept."""
             return await engine().scan_text(text, min(max(wait_seconds, 0), 120))
 
         @tool()

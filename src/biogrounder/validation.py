@@ -56,6 +56,11 @@ def text_support(
     return "mention" if mention and _contains(t, mention) else "none"
 
 
+def in_text(text: str, phrase: str) -> bool:
+    """Is this phrase in the text, word for word (after the same folding)?"""
+    return _contains(norm(text), phrase)
+
+
 # Strongest first. 'annotator' is set by the pipeline when an outside text annotator found the same ID.
 SUPPORT_ORDER = ("label", "synonym", "quote", "annotator", "mention", "implied", "none")
 

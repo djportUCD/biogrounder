@@ -26,6 +26,14 @@ import yaml
 from .models import AnalysisResult, DictionaryEntry, Example, Guideline
 from .textsim import TfidfIndex, jaccard, normalize
 
+# The outside sources release 0.2.0 shipped (see KnowledgeStore._with_newer_sources).
+SOURCES_IN_0_2_0 = frozenset(
+    {
+        "ols", "mygene", "mydisease", "monarch", "quickgo", "maxo_annotations", "namo", "dismech", "mychem",
+        "reactome", "ncbi_taxonomy", "pubtator", "bioportal", "uniprot", "pubtator_text", "myvariant",
+    }
+)  # fmt: skip
+
 DEFAULT_CONFIG: dict = {
     "kind_ontologies": {
         "disease": ["mondo", "doid"],
@@ -156,13 +164,20 @@ class KnowledgeStore:
         """A folder seeded by an earlier release keeps its own sources.yaml, so a source a later release adds
         (Cellosaurus, for cell lines) would never reach it. Such a source is taken from the installed package:
         one that is in the package's catalogue, not in this folder's, and not in the copy this folder was
-        seeded from, so a source the person removed stays removed."""
+        seeded from, so a source the person removed stays removed. Release 0.2.0 kept no such copy: the
+        folder it seeded (the one in the home directory) is compared with the sources 0.2.0 shipped."""
         from . import config
 
         seeded, packaged = self.root / config.SHIPPED / "sources.yaml", config.SEED_KNOWLEDGE / "sources.yaml"
-        if not seeded.exists() or not packaged.exists():
+        if not have or not packaged.exists():
             return have
-        known = {s["id"] for s in have} | {s["id"] for s in entries(seeded)}
+        if seeded.exists():
+            shipped = {s["id"] for s in entries(seeded)}
+        elif self.root.resolve() == config.USER_KNOWLEDGE.resolve():
+            shipped = SOURCES_IN_0_2_0  # seeded by 0.2.0, which kept no copy of what it seeded
+        else:
+            return have  # a checkout or a folder of the person's own making: left as it is
+        known = {s["id"] for s in have} | shipped
         return have + [s for s in entries(packaged) if s["id"] not in known]
 
     def update_source(self, source_id: str, changes: dict) -> dict | None:

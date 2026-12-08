@@ -420,6 +420,14 @@ PROVIDERS: dict[str, Provider] = {
 }
 
 
+def _strings(value) -> list[str]:
+    """Every string value in a JSON value, however deep."""
+    if isinstance(value, str):
+        return [value]
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [s for v in inner for s in _strings(v)]
+
+
 def _json_from(text: str) -> str:
     """The JSON object in a model's reply, without <think> blocks or ``` fences around it."""
     text = re.sub(r"(?s)<think>.*?</think>", "", text or "").strip()
@@ -511,11 +519,11 @@ class OpenAICompatibleBrain(Brain):
     def _said(self, r: httpx.Response) -> str:
         """The start of a server's error text, without the values of the extra fields: a server may repeat a
         rejected value, and one of them (cache_salt) is meant to stay private."""
-        text = r.text[:300]
-        for v in self.extra_body.values():
-            if isinstance(v, str) and len(v) > 3:
+        text = r.text
+        for v in sorted(_strings(self.extra_body), key=len, reverse=True):
+            if len(v) > 3:
                 text = text.replace(v, "[value]")
-        return text
+        return text[:300]  # shortened last, so a value that crosses the cut is not left half shown
 
     def _names_extra_field(self, text: str) -> bool:
         """Does a refusal name one of the extra fields, and not the structured-output form?"""

@@ -219,12 +219,17 @@ def test_a_correction_or_relation_can_name_a_phrase_listed_under_another(knowled
         engine = make_engine(FakeAnthropic([reading, CHOICE]))
         res = await engine.analyze(TEXT)
         edges = run_to_kgx(res)["edges"]
+        bad = await engine.feedback(res.run_id, [Correction(mention="loss of strength", correct_curie="HP:9999999")])
+        untouched = engine.store.get_run(res.run_id)
         await engine.feedback(res.run_id, [Correction(mention="loss of strength", correct_curie="HP:0003701")])
         saved = engine.store.get_run(res.run_id)
         await engine.aclose()
-        return edges, saved
+        return edges, bad, untouched, saved
 
-    edges, saved = run(go())
+    edges, bad, untouched, saved = run(go())
+    # A correction whose ID does not exist changes nothing: the phrase stays listed where it was.
+    assert bad["problems"] and len(untouched.annotations) == len(saved.annotations) - 1
+    assert [a.other_mentions for a in untouched.annotations if a.mention == "Weak muscles"] == [["loss of strength"]]
     # 'loss of strength' was merged into the annotation for 'Weak muscles'; a relation that names it still has its ID.
     assert any(e["subject"] == "HP:0001324" and e["object"] == "CL:0000182" for e in edges)
     # A correction for that phrase changes that phrase, not the one it was listed under.
@@ -256,6 +261,12 @@ def test_an_outside_annotator_that_found_the_same_id_supports_the_term(knowledge
     agreed = _analyze("The boy was feeble.", reading, choice, with_hint(True))
     assert agreed.annotations[0].text_support == "annotator" and agreed.status == "auto"
     assert agreed.learned == []  # 'loss of power' is not in the text: there is nothing to learn it from
+    # A phrase that is in the text is learned as before; the annotator's agreement does not stand in its way.
+    said = "The boy had a loss of power."
+    for found in (False, True):
+        res = _analyze(said, reading, choice, with_hint(found))
+        assert res.annotations[0].text_support == ("annotator" if found else "mention")
+        assert [row.split(" (")[0] for row in res.learned] == ["loss of power -> HP:0001324"]
 
 
 def test_the_answer_does_not_wait_past_the_limit_for_the_slow_text_scan(knowledge_dir, fake_services, monkeypatch):
@@ -513,6 +524,13 @@ def test_a_refused_extra_field_is_reported_as_that(knowledge_dir, fake_services,
         run(go('{"cache_salt": "my-private-salt"}'))
     assert len(server.bodies) == 1 and "my-private-salt" not in str(refused.value)
 
+    # A long refusal is shortened after the value is taken out, and a value inside an object is taken out too.
+    server = HostedServer([], refuse="cache_salt " + "x" * 280 + " my-private-salt and deep-private-value")
+    fake_services.post("http://llm.test/v1/chat/completions").mock(side_effect=server.chat)
+    with pytest.raises(BrainError, match="BIOGROUNDER_LLM_EXTRA_BODY") as refused:
+        run(go('{"cache_salt": "my-private-salt", "metadata": {"tags": ["deep-private-value"]}}'))
+    assert "my-priv" not in str(refused.value) and "deep-priv" not in str(refused.value)
+
     # A refusal of the structured-output form is still answered by trying the simpler forms.
     server = HostedServer([], refuse="response_format json_schema is not supported; reasoning_effort was accepted")
     fake_services.post("http://llm.test/v1/chat/completions").mock(side_effect=server.chat)
@@ -547,3 +565,7 @@ def test_a_source_added_by_a_later_release_reaches_a_folder_seeded_before_it(tmp
     # A folder that was not seeded from a package (a checkout, a custom folder) is left as it is.
     catalogue(tmp_path / "custom", "monarch")
     assert [s["id"] for s in KnowledgeStore(tmp_path / "custom").list_sources_raw()] == ["monarch"]
+    # Release 0.2.0 seeded the home folder and kept no record of it: what it shipped is known, so the new
+    # source arrives there too, and a source the person removed from it (reactome) is not put back.
+    monkeypatch.setattr(config, "USER_KNOWLEDGE", tmp_path / "custom")
+    assert [s["id"] for s in KnowledgeStore(tmp_path / "custom").list_sources_raw()] == ["monarch", "cellosaurus"]

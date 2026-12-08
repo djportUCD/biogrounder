@@ -32,6 +32,7 @@ from .validation import (
     SCORING_NOTE,
     SIMILAR,
     SUPPORT_ORDER,
+    in_text,
     norm,
     score_example,
     summarize,
@@ -933,7 +934,9 @@ class Engine:
                 continue
             if f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
-            if a.text_support in ("none", "annotator"):  # the phrase is not in the text: nothing to learn it from
+            # The phrase must be in the text to be learned from it. An outside annotator's agreement says the
+            # term is in the text, not that these words are.
+            if a.text_support == "none" or (a.text_support == "annotator" and not in_text(result.text, a.mention)):
                 continue
             if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(
                 a.mention
@@ -993,7 +996,7 @@ class Engine:
         recorded, problems = [], []
         for c in corrections:
             kind = c.kind
-            ann = None
+            ann = host = None
             if run:
                 said = c.mention.lower()
                 ann = next((a for a in run.annotations if a.mention.lower() == said), None)
@@ -1002,11 +1005,8 @@ class Engine:
                     host = next((a for a in run.annotations if said in map(str.lower, a.other_mentions)), None)
                     if host is not None:
                         kind = kind or host.kind
-                        if (c.correct_curie and c.correct_curie != host.curie) or c.wrong_curie == host.curie:
-                            # The correction is about this phrase only: give it its own annotation to correct.
-                            host.other_mentions = [m for m in host.other_mentions if m.lower() != said]
-                            ann = host.model_copy(update={"mention": c.mention, "other_mentions": []}, deep=True)
-                            run.annotations.append(ann)
+                        if not ((c.correct_curie and c.correct_curie != host.curie) or c.wrong_curie == host.curie):
+                            host = None  # the correction agrees with the ID the phrase shares: nothing to split
                 kind = kind or (ann.kind if ann else None)
             if c.wrong_curie:
                 e, _ = self.store.upsert_entry(c.mention, c.wrong_curie, "rejected", "curator", kind, note=c.note)
@@ -1020,12 +1020,18 @@ class Engine:
                     continue
                 recorded.append(res["entry"])
                 label = res["entry"]["label"]
+                if host is not None:
+                    ann = _own_annotation(run, host, c.mention)
                 if ann is not None:
                     if ann.curie and ann.curie != c.correct_curie and not c.wrong_curie:
                         self.store.upsert_entry(c.mention, ann.curie, "rejected", "curator", kind, note=c.note)
                     ann.curie, ann.label, ann.match_type, ann.confidence = c.correct_curie, label, "exact", 1.0
                     ann.rationale = f"[curator] {c.note}".strip()
-            elif c.wrong_curie and ann is not None and ann.curie == c.wrong_curie:
+            elif c.wrong_curie and (ann is not None or host is not None):
+                if host is not None:
+                    ann = _own_annotation(run, host, c.mention)
+                if ann.curie != c.wrong_curie:
+                    continue
                 ann.curie, ann.label, ann.match_type, ann.confidence = None, None, "none", 0.0
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
@@ -1474,6 +1480,15 @@ class Engine:
             "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
             "is checked word for word against the text.",
         }
+
+
+def _own_annotation(run: AnalysisResult, host: Annotation, mention: str) -> Annotation:
+    """Give a phrase that was listed under another phrase's annotation (same ID) one of its own, so a
+    correction for it changes it alone."""
+    host.other_mentions = [m for m in host.other_mentions if m.lower() != mention.lower()]
+    own = host.model_copy(update={"mention": mention, "other_mentions": []}, deep=True)
+    run.annotations.append(own)
+    return own
 
 
 def _merge_same_id(annotations: list[Annotation], notes: list[str]) -> list[Annotation]:

@@ -44,6 +44,8 @@ IdCheck = Literal["valid", "replaced", "obsolete", "unverified"]
 #   implied    an implied concept: not named in the text, by design
 #   none       nothing found in the text: neither the words, the term's names nor the model's quote
 TextSupport = Literal["label", "synonym", "quote", "annotator", "mention", "implied", "none"]
+# What reading a chosen term back from its ontology definition says of it, against the text.
+SupportRelation = Literal["exact", "broader", "narrower", "related", "unsupported"]
 
 
 # ---------------------------------------------------------------- LLM step 1: reading
@@ -174,6 +176,17 @@ class Annotation(BaseModel):
         "evidence, an outside annotator that found the same ID, the mention only (the words it was chosen for "
         "are in the text, the term's own names are not), implied (not named, by design) or none.",
     )
+    model_confidence: float | None = Field(
+        default=None,
+        description="The model's own confidence, kept here when a failed backward check lowered `confidence`.",
+    )
+    backward_check: SupportRelation | None = Field(
+        default=None,
+        description="For a term the text does not name: what a second, independent look said, reading the term "
+        "back from its ontology definition without the reasoning that chose it. exact or broader stand; "
+        "narrower, related or unsupported send the run to review. Empty when the term is named in the text "
+        "(nothing to check) or no server-side model ran the check.",
+    )
 
 
 class AnalysisResult(BaseModel):
@@ -274,7 +287,7 @@ class SupportVerdict(BaseModel):
     """Read one chosen term back (its label, definition, synonyms, parents) and say whether the text supports it."""
 
     curie: str = Field(description="The term being checked, copied exactly.")
-    relation: Literal["exact", "broader", "narrower", "related", "unsupported"] = Field(
+    relation: SupportRelation = Field(
         description="How the term relates to what the text says: exact; broader or narrower than what the text "
         "means; related but a different concept; or unsupported (the text does not say this)."
     )

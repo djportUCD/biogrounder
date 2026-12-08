@@ -442,7 +442,9 @@ class OpenAICompatibleBrain(Brain):
     """Any model behind the OpenAI-compatible chat completions API.
 
     Structured output is asked for as a JSON schema; a server that refuses that gets JSON mode, and
-    then the schema in the prompt. Every answer is validated, and a wrong one is sent back once to fix.
+    then the schema in the prompt. The simpler form is kept only once the server has answered in it: a
+    request refused in every form (too long a text, say) changes nothing for the next one. Every answer is
+    validated, and a wrong one is sent back once to fix.
 
     `extra_body` holds further top-level request fields, sent with every request. They differ by server and
     model family (reasoning_effort, cache_salt, temperature, ...), so none is built in."""
@@ -532,10 +534,11 @@ class OpenAICompatibleBrain(Brain):
         return any(re.search(rf"(?<![\w]){re.escape(k)}(?![\w])", text) for k in self.extra_body)
 
     async def _chat(self, system: str, messages: list[dict], schema) -> str:
+        mode = self.mode  # the form for this request; kept for later ones only once the server answers in it
         while True:
             body: dict = {**self.extra_body, "model": self.model}
             sys_text = system
-            if self.mode == "json_schema":
+            if mode == "json_schema":
                 body["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema(), "strict": False},
@@ -545,23 +548,25 @@ class OpenAICompatibleBrain(Brain):
                     "\n\nReply with one JSON object and nothing else. It must match this JSON Schema:\n"
                     + json.dumps(schema.model_json_schema())
                 )
-                if self.mode == "json_object":
+                if mode == "json_object":
                     body["response_format"] = {"type": "json_object"}
             if self.max_tokens:
                 body["max_tokens"] = self.max_tokens
             body["messages"] = [{"role": "system", "content": sys_text}, *messages]
             r = await self._call("POST", "/chat/completions", json=body)
-            if r.status_code in (400, 415, 422) and self.mode != "prompt":
+            if r.status_code in (400, 415, 422) and mode != "prompt":
                 if self._names_extra_field(r.text):
                     # The server names one of the extra fields: that is the problem, not the output form.
                     raise BrainError(
                         f"{self.provider.name} refused a field from BIOGROUNDER_LLM_EXTRA_BODY "
                         f"({r.status_code}): {self._said(r)}"
                     )
-                # This server does not take that structured-output form: remember and use the next simpler one.
-                self.mode = self.MODES[self.MODES.index(self.mode) + 1]
+                # Perhaps this server does not take that structured-output form: try the next simpler one.
+                mode = self.MODES[self.MODES.index(mode) + 1]
                 continue
             if r.status_code >= 400:
+                # Refused in every form, so the form was not the problem (a text too long, a wrong model
+                # name): self.mode stays as it was, and the next request starts from the best form again.
                 hint = (
                     " If this is about a request field, check BIOGROUNDER_LLM_EXTRA_BODY."
                     if self.extra_body and r.status_code in (400, 422)
@@ -572,6 +577,7 @@ class OpenAICompatibleBrain(Brain):
                 answer = r.json()
             except ValueError as exc:
                 raise BrainError(f"{self.provider.name} did not answer with JSON.") from exc
+            self.mode = mode  # the form this server answers in
             self.served_model = str(answer.get("model") or "")
             choice = (answer.get("choices") or [{}])[0]
             message = choice.get("message") or {}

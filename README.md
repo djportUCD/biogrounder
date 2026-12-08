@@ -150,7 +150,10 @@ flowchart TD
    A negated phrase ("no seizures", "non-ciliated cells") is never shortened.
 3. **Choose** (the model). One ID per concept, *only from the retrieved candidates*.
 4. **Verify.** Every ID is re-checked at its source, and invented or obsolete IDs are dropped.
-   Equivalents (MONDO ⇄ DOID) and medical codes are added.
+   Equivalents (MONDO ⇄ DOID) and medical codes are added. A term the text does not name (neither
+   its label nor a synonym is in the text, and no fast outside annotator found it) rests on the model's
+   judgement alone, so it is read back from its definition and judged a second time, in a new call
+   that does not see the reasoning that chose it.
 5. **Connect.** PubTator3 reports how the genes, diseases and chemicals are related in PubMed, and
    which concepts the annotators found that the reading missed.
 6. **Save.** The run is saved with a `run_id`, the time each step took and the model that
@@ -316,9 +319,9 @@ the whole text from the IDs would mostly measure writing style, so the backward 
 |---|---|---|
 | **The ID exists** | Every ID is looked up at its source. Obsolete IDs are replaced by their successor; IDs that can't be verified are dropped (`id_check`). | automatic |
 | **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there. A term with none of these goes to review, unless it was implied. | automatic |
-| **The definition fits** | Each term's definition, synonyms and parents are read against the text. Every quote must appear word for word. | `check_support` · `POST /check/support` · `check` |
+| **The definition fits** | Each term's definition and synonyms are read against the text: exact, broader, narrower, related or unsupported. Every quote must appear word for word. Done during an analysis for the terms the text does not name (`backward_check`); on request for all of them, with their parents. | automatic · `check_support` · `POST /check/support` · `check` |
 | **The terms agree** | Phenotypes against the disease's or gene's curated profile (Monarch); genes against GO functions (QuickGO); treatments against MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
-| **Against a gold answer** | Precision, recall and F1 against the worked examples, which also list forbidden answers. A parent or child of the right term gets half credit. | `refine_evaluate`, or `get_test_cases` + `score_answer` |
+| **Against a gold answer** | Precision, recall and F1 against the worked examples, which also list forbidden answers. A parent or child of the right term gets half credit. Also says whether the model's confidence told right terms from wrong ones. | `refine_evaluate`, or `get_test_cases` + `score_answer` |
 | **Against expert curators** | Accuracy on BC5CDR and CRAFT, two public corpora annotated by experts | `run_benchmark` · `benchmark` |
 | **The knowledge files are sound** | The schema, contradictions, and every ID in every file. Runs in CI and weekly. | `validate_knowledge` · `GET /check/knowledge` · `validate` |
 
@@ -332,6 +335,15 @@ grounding against the curators' choices. BC5CDR has 1,500 PubMed abstracts (chem
 MeSH); CRAFT has 97 full-text articles (ChEBI, CL, GO, MONDO, NCBITaxon, UBERON). The default
 `--mode normalize` grounds each annotated phrase on its own (no model needed) and reports accuracy at
 1 and 5; `--mode full` compares whole-document ID sets with a server-side model.
+
+**Is the confidence worth anything, for your model?** `evaluate` and `benchmark --mode full` answer
+that under `confidence`. Each chosen term the reference can judge is right or wrong; `separation`
+is the chance that a right term had a higher confidence than a wrong one (1.0 is perfect, 0.5 is a
+coin toss), and `reading` says it in a sentence. That is the model's own confidence; `after_check`
+gives the same for the confidence a run reports once a failed backward check has lowered it, so you
+can see what the check added. The same split is shown by `text_support` and by
+`backward_check`, the two signals that are not the model's opinion of its own answer. The four
+worked examples judge too few terms to say; a benchmark run in full mode judges many more.
 
 On samples of 60 BC5CDR and 63 CRAFT phrases, accuracy at 1 is 0.58 and 0.54 (up from 0.53 and
 0.49 before the first runs exposed three ranking problems). A phrase on its own has no context, so
@@ -482,9 +494,17 @@ uvx --from git+https://github.com/djportUCD/biogrounder biogrounder status
 ```
 
 On first use it copies its starter knowledge to `~/.biogrounder/knowledge`, where your saved runs
-and learned terms are kept too. That folder is then yours: a later release does not overwrite its
-guidelines, examples or settings. An outside source a later release adds (such as Cellosaurus) is
-picked up from the installed package, unless you removed it.
+and learned terms are kept too. That folder is yours: a release never overwrites what you changed
+or puts back what you removed. What a newer release *adds* does reach it:
+
+- new guidelines and worked examples are written into the folder, once;
+- new outside sources (such as Cellosaurus) and new settings are read from the release, and a
+  setting you never changed follows the release's value.
+
+`biogrounder status` shows what arrived. To turn a new source off, give it `enabled: false` in
+`sources.yaml`. A knowledge folder you keep somewhere else (`BIOGROUNDER_KNOWLEDGE_DIR`) is left
+exactly as it is until you run `biogrounder update-knowledge` in it; `--dry-run` shows what it
+would add.
 
 From a checkout (`uv sync` installs the exact versions in `uv.lock`):
 
@@ -572,6 +592,7 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `export` | A saved run as KGX, a GA4GH Phenopacket or OMOP rows |
 | `benchmark` | Score grounding against BC5CDR or CRAFT |
 | `share` | Draft one suggestion for the project from what you improved locally (nothing is sent) |
+| `update-knowledge` | Add what the installed release has that your knowledge folder never had; nothing of yours is changed |
 | `sources`, `ask` | The outside sources and which are on; ask one directly |
 | `status`, `llm`, `keys` | Configuration; model providers and their models; API keys |
 
@@ -642,7 +663,8 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOGROUNDER_HTTP_TIMEOUT` | `30` | Seconds before an outside service is given up on (each is retried first) |
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
-`knowledge/config.yaml` holds the rest: learning, literature, code systems and ID patterns.
+`knowledge/config.yaml` holds the rest: learning, literature, code systems, ID patterns, the review
+threshold, and whether terms the text does not name are checked a second time (`check_unnamed_terms`).
 
 The outside sources are free public services. Each has a rate limit in `sources.yaml`, and the client
 caches results, limits concurrency and retries with backoff. A lookup that still fails is reported as
@@ -694,11 +716,20 @@ Nothing is merged automatically. To run the watch by hand:
 ## Limitations
 
 - **Not for clinical use.** The answers are machine-generated and can be wrong. An ID below
-  `review_threshold`, unsupported by the text, dropped or obsolete sends the run to review. A
+  `review_threshold`, unsupported by the text, judged narrower, related or unsupported by the
+  backward check, dropped or obsolete sends the run to review. A
   phrase left without an ID is listed in the run's `notes` (set `review_ungrounded: true` in
   `config.yaml` to send those runs to review too).
-- Confidence is the model's own estimate. In a trial with an open model, wrong and right IDs
-  scored alike, so read `check_support` before relying on a term.
+- **Confidence is the model's own estimate, and it does not reliably tell a right ID from a wrong
+  one.** In a trial with an open model, wrong and right IDs scored alike. So review does not rest
+  on it alone. A term the text names, or an outside annotator found, has support the model did not
+  supply; every other term is read back from its definition and judged again (`backward_check`),
+  and a failed check caps the confidence (the model's own figure is kept in `model_confidence`).
+  That second look is a model's judgement too: it catches
+  many wrong terms, not all of them, and it costs one more model call for a text with unnamed terms.
+  Without a server-side model the calling AI is told which terms to judge again with
+  `check_support`. To see how far confidence can be trusted for your model, read `confidence` in
+  the output of `evaluate` or `benchmark --mode full`.
 - Genes are searched in the species listed under `gene_species` (human and mouse by default). A
   gene from a text about another species comes back as the nearest of those. A note says so when
   the text's species is rat, zebrafish, fly or worm; for other species, check the gene's label.

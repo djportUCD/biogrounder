@@ -9,6 +9,7 @@ import re
 import time
 from typing import ClassVar
 
+from . import seeding
 from .brain import Brain, BrainError, make_brain
 from .config import Settings
 from .genes import _TAXA, GeneClient
@@ -29,6 +30,7 @@ from .ols import OLSClient, ontology_for_curie
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
 from .textsim import named_by_end, normalize
 from .validation import (
+    NAMED,
     SCORING_NOTE,
     SIMILAR,
     SUPPORT_ORDER,
@@ -112,6 +114,8 @@ class Engine:
             "model": self.brain.model_name if self.brain else None,
             **({"brain_error": self.brain_error} if self.brain_error else {}),
             "knowledge_dir": str(self.store.root),
+            "knowledge_follows_releases": seeding.follows(self.store.root),
+            **({"received_from_releases": got} if (got := seeding.received(self.store.root)) else {}),
             "examples": len(self.store.list_examples()),
             "guidelines": len(self.store.list_guidelines()),
             "dictionary": {s: len(self.store.list_dictionary(s)) for s in ("confirmed", "learned", "rejected")},
@@ -292,8 +296,11 @@ class Engine:
             except Exception:
                 return []
 
-        late, connections = await asyncio.gather(  # independent: run together
-            timed("scan_wait", wait_for_scan()), timed("connect", connect())
+        late, connections, _ = await asyncio.gather(  # independent: run together
+            timed("scan_wait", wait_for_scan()),
+            timed("connect", connect()),
+            # Terms a fast annotator already found in the text have support of their own and are not checked.
+            timed("check", self._check_unnamed(result, {h["curie"] for h in fast.get("hints", [])})),
         )
         result.literature_connections = connections
         result.notes += [f"slow text scan: {w}" for w in late.get("warnings", [])]
@@ -345,6 +352,13 @@ class Engine:
             brain=brain,
             examples_used=[e.id for e in self.store.similar_examples(text)],
         )
+        unnamed = [a.curie for a in result.annotations if a.curie and a.text_support not in NAMED]
+        if unnamed and self.store.config.get("check_unnamed_terms", True):
+            shown = ", ".join(unnamed[:8]) + (", ..." if len(unnamed) > 8 else "")
+            result.notes.append(
+                f"{len(unnamed)} chosen term(s) are not named in the text ({shown}), so they rest on judgement "
+                "alone. check_support with this run_id reads each back from its definition: judge them again."
+            )
         result.learned = self.learn_from(result, source="ai")
         self.store.save_run(result)
         return result
@@ -1357,7 +1371,8 @@ class Engine:
         rows = []
         for ex in examples:  # one at a time: each analysis already makes many parallel lookups
             rows.append(await one(ex))
-        return {**summarize(rows), "brain": self.brain.name, "note": SCORING_NOTE, "per_example": rows}
+        threshold = float(self.store.config.get("review_threshold", 0.6))
+        return {**summarize(rows, threshold), "brain": self.brain.name, "note": SCORING_NOTE, "per_example": rows}
 
     def test_cases(self, example_ids: list[str] | None = None) -> list[dict]:
         """The worked examples as questions only (no answers), for an AI to answer in client mode."""
@@ -1400,6 +1415,122 @@ class Engine:
         row = await self.score(ex, annotations)
         return {**row, "note": SCORING_NOTE}
 
+    async def _read_back(self, chosen: list[Annotation], parents: bool = True) -> list[dict]:
+        """Each chosen term as its ontology defines it: label, definition, synonyms, and its parents if asked."""
+
+        async def explain(a: Annotation) -> dict:
+            c = a.curie or ""
+            term, lookup_error = None, None
+            try:
+                term = await (self.genes.get(c) if c.startswith("NCBIGene:") else self.sources.resolve(c))
+            except Exception as exc:
+                lookup_error = f"could not look it up ({type(exc).__name__}); try again later"
+            above: set[str] = set()
+            if parents and term is not None and not c.startswith("NCBIGene:"):
+                with contextlib.suppress(Exception):
+                    above = await self.ols.parents(c)
+
+            async def parent_label(p: str) -> str:
+                try:
+                    pt = await self.ols.get_term(p)
+                except Exception:
+                    return p
+                return f"{p} {pt.label}" if pt else p
+
+            parent_labels = list(await asyncio.gather(*(parent_label(p) for p in sorted(above)[:6])))
+            return {
+                **({"lookup_error": lookup_error} if lookup_error else {}),
+                "curie": c,
+                "mention": a.mention,
+                "implied": a.implied,
+                "label": term.label if term else a.label,
+                "definition": term.definition if term else "",
+                "synonyms": term.synonyms[:8] if term else [],
+                "parents": parent_labels,
+                "found": term is not None,
+            }
+
+        return list(await asyncio.gather(*(explain(a) for a in chosen)))
+
+    async def _judge(self, text: str, terms: list[dict]) -> list[dict]:
+        """The model's verdict on each term read back. Words it quotes that are not in the text count for
+        nothing: that verdict becomes 'unsupported'."""
+        report = await self.brain.check(text, terms)
+        t = norm(text)
+        out = []
+        for v in report.verdicts:
+            row = v.model_dump()
+            if v.evidence_span and f" {norm(v.evidence_span)} " not in f" {t} ":
+                row["relation"], row["explanation"] = (
+                    "unsupported",
+                    (f"[the quoted words are not in the text] {v.explanation}"),
+                )
+            out.append(row)
+        return out
+
+    async def _check_unnamed(self, result: AnalysisResult, found_outside: set[str] = frozenset()) -> None:
+        """A second, independent look at the terms that rest on the model's judgement alone.
+
+        A model's confidence in its own choice does not tell a right term from a wrong one. What the text
+        itself says does: when a term's label or a synonym is in the text, or an outside annotator found the
+        term there, the choice has support the model did not supply. The other terms (the text does not name
+        them) are read back from their ontology definitions and judged against the text in a new call, which
+        sees the definition and not the reasoning that chose the term. 'exact' lets a term stand; 'broader'
+        is recorded as that; 'narrower', 'related' and 'unsupported' send the run to review and cap the
+        confidence. One model call per analysis, and none when every term is named.
+
+        It runs alongside the slow text scan, so it cannot know what that scan will find: a term the scan
+        finds later may have been checked already, and a check that failed it still sends the run to review."""
+        if self.brain is None or not self.store.config.get("check_unnamed_terms", True):
+            return
+
+        def confirmed(a: Annotation) -> bool:  # a person already said this phrase means this term
+            entries = self.store.entries_for_phrase(a.mention, a.kind)
+            return any(e.curie == a.curie and e.status == "confirmed" for e in entries)
+
+        unnamed = [
+            a
+            for a in result.annotations
+            if a.curie
+            and a.text_support not in NAMED
+            and a.curie not in found_outside
+            and a.id_check != "unverified"
+            and not confirmed(a)
+        ][:CHECK_LIMIT]
+        if not unnamed:
+            return
+        try:
+            verdicts = await self._judge(result.text, await self._read_back(unnamed, parents=False))
+        except Exception as exc:  # the answer stands without the second look, and says so
+            result.notes.append(
+                f"the backward check of {len(unnamed)} term(s) the text does not name could not be run "
+                f"({type(exc).__name__}); their confidence is the model's own and was not checked"
+            )
+            return
+        said = {str(v["curie"]).strip().casefold(): v for v in verdicts}
+        skipped = []
+        for a in unnamed:
+            v = said.get((a.curie or "").casefold())
+            if v is None:
+                skipped.append(a.curie)
+                continue
+            a.backward_check = v["relation"]
+            if a.backward_check == "broader" and a.match_type == "exact":
+                a.match_type = "broader"
+            if a.backward_check in CHECK_FLAGS:
+                words, cap = CHECK_FLAGS[a.backward_check]
+                if a.confidence > cap:
+                    a.model_confidence, a.confidence = a.confidence, cap
+                result.review_reasons.append(
+                    f"'{a.mention}' -> {a.curie}: read back from its definition, the term {words} "
+                    f"({v['explanation'].strip().rstrip('.')})"
+                )
+        if skipped:
+            result.notes.append(
+                f"the backward check gave no verdict for {len(skipped)} term(s) ({', '.join(skipped[:8])}); "
+                "their confidence is the model's own and was not checked"
+            )
+
     async def check_support(
         self, run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
     ) -> dict:
@@ -1417,39 +1548,7 @@ class Engine:
                 raise ValueError("give a run_id, or a text and the IDs chosen for it")
             chosen = [Annotation(mention="", kind="other", curie=c) for c in dict.fromkeys(curies)]
 
-        async def explain(a: Annotation) -> dict:
-            c = a.curie or ""
-            term, lookup_error = None, None
-            try:
-                term = await (self.genes.get(c) if c.startswith("NCBIGene:") else self.sources.resolve(c))
-            except Exception as exc:
-                lookup_error = f"could not look it up ({type(exc).__name__}); try again later"
-            parents: set[str] = set()
-            if term is not None and not c.startswith("NCBIGene:"):
-                with contextlib.suppress(Exception):
-                    parents = await self.ols.parents(c)
-
-            async def parent_label(p: str) -> str:
-                try:
-                    pt = await self.ols.get_term(p)
-                except Exception:
-                    return p
-                return f"{p} {pt.label}" if pt else p
-
-            parent_labels = list(await asyncio.gather(*(parent_label(p) for p in sorted(parents)[:6])))
-            return {
-                **({"lookup_error": lookup_error} if lookup_error else {}),
-                "curie": c,
-                "mention": a.mention,
-                "implied": a.implied,
-                "label": term.label if term else a.label,
-                "definition": term.definition if term else "",
-                "synonyms": term.synonyms[:8] if term else [],
-                "parents": parent_labels,
-                "found": term is not None,
-            }
-
-        terms = list(await asyncio.gather(*(explain(a) for a in chosen)))
+        terms = await self._read_back(chosen)
         if self.brain is None:
             return {
                 "text": text,
@@ -1459,17 +1558,7 @@ class Engine:
                 "broader, narrower, related or unsupported, quoting the words that support it. Send "
                 "any wrong one back with refine_feedback (or propose_change).",
             }
-        report = await self.brain.check(text or "", terms)
-        t = norm(text or "")
-        out = []
-        for v in report.verdicts:
-            row = v.model_dump()
-            if v.evidence_span and f" {norm(v.evidence_span)} " not in f" {t} ":
-                row["relation"], row["explanation"] = (
-                    "unsupported",
-                    (f"[the quoted words are not in the text] {v.explanation}"),
-                )
-            out.append(row)
+        out = await self._judge(text or "", terms)
         flagged = [r for r in out if r["relation"] != "exact"]
         return {
             "text": text,
@@ -1516,7 +1605,14 @@ def _merge_same_id(annotations: list[Annotation], notes: list[str]) -> list[Anno
     return out
 
 
-NO_DECISION = "no decision returned"  # the rationale of a mention the model's answer did not cover
+NO_DECISION = "no decision returned"
+CHECK_LIMIT = 30  # terms read back in one backward check
+# What a backward check that does not let a term stand says of it, and the most confidence it may keep.
+CHECK_FLAGS = {
+    "narrower": ("says more than the text does", 0.5),
+    "related": ("is a related but different concept", 0.3),
+    "unsupported": ("is not what the text says", 0.3),
+}  # the rationale of a mention the model's answer did not cover
 _GENE_SPECIES = re.compile(r"\(([^)]+)\)")
 # A text's organism may be grounded to the genus ('Mus <genus>'), which is still that species for this purpose.
 _GENUS = {"homo": "human", "mus": "mouse", "rattus": "rat", "danio": "zebrafish", "drosophila": "fly"}

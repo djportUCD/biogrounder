@@ -33,6 +33,11 @@ crosswalk:
 review_threshold: 0.6
 # A phrase left without an ID is listed in the run's notes. Set true to also send such runs to review.
 review_ungrounded: false
+# A model's confidence does not reliably tell a right term from a wrong one. So a term the text does not name
+# (neither its label nor a synonym is in the text, and no fast outside annotator found it) is read back from its
+# ontology definition and judged a second time, without the reasoning that chose it. One more model call per
+# analysis, and none when every term is named. Set false to skip it.
+check_unnamed_terms: true
 # How many similar worked examples are shown to the brain per request.
 examples_per_request: 3
 # How many ontology candidates per concept are shown to the brain.

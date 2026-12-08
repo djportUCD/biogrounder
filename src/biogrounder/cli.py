@@ -108,6 +108,11 @@ def main(argv: list[str] | None = None) -> None:
         "share", help="draft one suggestion for the project from what you improved locally (nothing is sent)"
     )
     sh.add_argument("--by", default="", help="who drafted it (optional)")
+    up = sub.add_parser(
+        "update-knowledge",
+        help="add what the installed release has that this knowledge folder never had (nothing of yours is changed)",
+    )
+    up.add_argument("--dry-run", action="store_true", help="show what would be added, and add nothing")
     sub.add_parser("status", help="show configuration")
 
     sub.add_parser("sources", help="list the outside sources and whether each is active")
@@ -209,6 +214,10 @@ async def _run_command(args, settings: Settings) -> None:
     try:
         if args.cmd == "status":
             _print(engine.status())
+        elif args.cmd == "update-knowledge":
+            from . import seeding
+
+            _print(seeding.bring_up_to_date(engine.store.root, dry_run=args.dry_run))
         elif args.cmd == "analyze":
             text = sys.stdin.read() if args.text == "-" else args.text
             try:

@@ -126,7 +126,7 @@ REFINE route (a person teaches it; nothing is hard-coded, everything is an edita
 - refine_evaluate: score the brain against the examples.
 
 CHECK (is an answer right? both directions)
-- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / annotator / mention / implied / none) per term, checked without any model. A run's `notes` list what is worth knowing but is no reason for review, such as phrases left without an ID.
+- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / annotator / mention / implied / none) per term, checked without any model. A model's confidence does not tell a right term from a wrong one: a term the text does not name (text_support other than label, synonym or annotator) rests on judgement alone. With a server-side model such terms are judged a second time during the analysis (backward_check per term); without one, record_analysis names them in `notes` and you should judge them again with check_support. A run's `notes` list what is worth knowing but is no reason for review, such as phrases left without an ID.
 - check_consistency(run_id): do the terms agree with curated knowledge? Phenotypes vs disease and gene \
 (Monarch semantic similarity), gene vs GO function (QuickGO), disease vs treatment (MAxO annotations).
 - get_test_cases + score_answer: the worked examples as questions; answer one (record_analysis), then score your run: what must be found, what must NOT be found, and how near the misses were.
@@ -465,7 +465,8 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         ) -> RunOut:
             """Save an analysis you reasoned out yourself (client-brain mode). Every ID is re-checked against
             the ontology service, equivalents are added, low-confidence items are flagged for review.
-            Returns the saved run with run_id."""
+            Returns the saved run with run_id. Its `notes` name the terms the text does not name: judge those
+            again with check_support, since your confidence in them is not evidence."""
             res = await engine().record_client_analysis(
                 text,
                 summary,

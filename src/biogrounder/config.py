@@ -20,7 +20,8 @@ def resolve_knowledge_dir() -> Path:
     """Where examples, guidelines, the learning dictionary and runs live.
 
     Order: $BIOGROUNDER_KNOWLEDGE_DIR, ./knowledge, the repo's knowledge/ folder, then
-    ~/.biogrounder/knowledge (seeded from the copy shipped in the package on first use).
+    ~/.biogrounder/knowledge (seeded from the copy shipped in the package on first use, and given what a
+    newer release adds; see seeding.py).
     """
     env = os.environ.get("BIOGROUNDER_KNOWLEDGE_DIR")
     if env:
@@ -38,6 +39,9 @@ def resolve_knowledge_dir() -> Path:
         # person's own improvements (share_improvements compares with both).
         shutil.copytree(SEED_KNOWLEDGE, USER_KNOWLEDGE / SHIPPED, dirs_exist_ok=True)
     USER_KNOWLEDGE.mkdir(parents=True, exist_ok=True)
+    from .seeding import keep_current
+
+    keep_current(USER_KNOWLEDGE)  # once per release: the guidelines and examples a newer release added
     return USER_KNOWLEDGE
 
 

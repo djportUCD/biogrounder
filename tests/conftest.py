@@ -658,6 +658,11 @@ def knowledge_dir(tmp_path, monkeypatch) -> Path:
     shutil.copytree(REPO / "knowledge", dest, ignore=shutil.ignore_patterns("runs"))
     src = (dest / "sources.yaml").read_text(encoding="utf-8")  # don't wait seconds between fake polls
     (dest / "sources.yaml").write_text(src.replace("poll_seconds: 5", "poll_seconds: 0.01"), encoding="utf-8")
+    cfg = (dest / "config.yaml").read_text(encoding="utf-8")  # one more model call: on only in the tests of it
+    assert "check_unnamed_terms: true" in cfg
+    (dest / "config.yaml").write_text(
+        cfg.replace("check_unnamed_terms: true", "check_unnamed_terms: false"), encoding="utf-8"
+    )
     monkeypatch.setenv("BIOGROUNDER_KNOWLEDGE_DIR", str(dest))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)

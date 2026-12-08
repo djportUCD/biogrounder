@@ -1,0 +1,398 @@
+{
+ "release": "0.2.0",
+ "sources": [
+  "ols",
+  "mygene",
+  "mydisease",
+  "monarch",
+  "quickgo",
+  "maxo_annotations",
+  "namo",
+  "dismech",
+  "mychem",
+  "reactome",
+  "ncbi_taxonomy",
+  "pubtator",
+  "bioportal",
+  "uniprot",
+  "pubtator_text",
+  "myvariant"
+ ],
+ "guidelines": [
+  "most-specific-supported",
+  "mouse-phenotypes-mp",
+  "prefer-mondo",
+  "model-represents-disease",
+  "function-vs-process",
+  "gene-species",
+  "test-methods",
+  "pathways-go-and-reactome"
+ ],
+ "examples": [
+  "cftr-f508del",
+  "duchenne-dystrophin",
+  "lep-ob-mouse"
+ ],
+ "config": {
+  "kind_ontologies": {
+   "disease": [
+    "mondo",
+    "doid"
+   ],
+   "phenotype": [
+    "hp",
+    "mp"
+   ],
+   "biological_process": [
+    "go"
+   ],
+   "molecular_function": [
+    "go"
+   ],
+   "cellular_component": [
+    "go"
+   ],
+   "pathway": [
+    "go"
+   ],
+   "anatomy": [
+    "uberon"
+   ],
+   "cell_type": [
+    "cl"
+   ],
+   "chemical": [
+    "chebi"
+   ],
+   "gene": [
+    "ncbigene"
+   ],
+   "organism": [
+    "ncbitaxon"
+   ],
+   "assay": [
+    "bao",
+    "obi"
+   ],
+   "medical_action": [
+    "maxo"
+   ],
+   "genotype": [
+    "geno"
+   ],
+   "chromosome": [
+    "chr"
+   ],
+   "other": [
+    "mondo",
+    "go",
+    "hp",
+    "uberon",
+    "chebi"
+   ]
+  },
+  "crosswalk": {
+   "mondo": [
+    "DOID"
+   ],
+   "doid": [
+    "MONDO"
+   ]
+  },
+  "review_threshold": 0.6,
+  "examples_per_request": 3,
+  "candidates_per_mention": 8,
+  "gene_species": "human,mouse",
+  "learning": {
+   "auto_learn": true,
+   "min_confidence": 0.85
+  },
+  "code_systems": {
+   "MONDO": [
+    "MONDO"
+   ],
+   "Disease Ontology": [
+    "DOID"
+   ],
+   "Human Phenotype Ontology": [
+    "HP"
+   ],
+   "Mammalian Phenotype Ontology": [
+    "MP"
+   ],
+   "OMIM": [
+    "OMIM",
+    "MIM"
+   ],
+   "Orphanet": [
+    "Orphanet",
+    "ORPHA",
+    "ORDO"
+   ],
+   "ICD-10-CM": [
+    "ICD10CM"
+   ],
+   "ICD-10 (WHO)": [
+    "ICD10WHO",
+    "ICD10"
+   ],
+   "ICD-11": [
+    "icd11.foundation",
+    "ICD11"
+   ],
+   "ICD-9": [
+    "ICD9",
+    "ICD9CM"
+   ],
+   "MeSH": [
+    "MESH",
+    "MSH"
+   ],
+   "UMLS": [
+    "UMLS",
+    "UMLS_CUI"
+   ],
+   "SNOMED CT": [
+    "SCTID",
+    "SNOMEDCT_US",
+    "SNOMEDCT"
+   ],
+   "NCI Thesaurus": [
+    "NCIT",
+    "NCI"
+   ],
+   "MedDRA": [
+    "MedDRA"
+   ],
+   "MedGen": [
+    "MEDGEN"
+   ],
+   "GARD": [
+    "GARD"
+   ],
+   "NANDO": [
+    "NANDO"
+   ],
+   "NCBI Gene": [
+    "NCBIGene"
+   ],
+   "HGNC": [
+    "HGNC"
+   ],
+   "MGI": [
+    "MGI"
+   ],
+   "Ensembl": [
+    "ENSEMBL"
+   ],
+   "UniProt": [
+    "UniProtKB"
+   ],
+   "ChEBI": [
+    "CHEBI"
+   ],
+   "CAS": [
+    "cas"
+   ],
+   "DrugBank": [
+    "drugbank"
+   ],
+   "PubChem": [
+    "PUBCHEM.COMPOUND"
+   ],
+   "KEGG": [
+    "kegg.compound",
+    "kegg.drug"
+   ],
+   "HMDB": [
+    "hmdb"
+   ],
+   "FMA": [
+    "FMA"
+   ],
+   "Reactome": [
+    "Reactome"
+   ],
+   "MAxO": [
+    "MAXO"
+   ],
+   "GENO": [
+    "GENO"
+   ]
+  },
+  "identifier_patterns": [
+   {
+    "system": "ontology term",
+    "regex": "\\b(MONDO|DOID|HP|MP|GO|UBERON|CL|CHEBI|NCBITaxon|BAO|OBI|EFO|PATO|SO|PR|ZP)[:_](\\d{4,})\\b",
+    "curie": "{1}:{2}",
+    "resolve": [
+     {
+      "via": "curie"
+     }
+    ]
+   },
+   {
+    "system": "OMIM",
+    "regex": "\\b(?:OMIM|MIM)\\s*(?:#|no\\.?|number)?\\s*:?\\s*\\*?(\\d{6})\\b",
+    "curie": "OMIM:{1}",
+    "resolve": [
+     {
+      "via": "disease_xref",
+      "db": "omim"
+     },
+     {
+      "via": "gene_query",
+      "q": "MIM:{1}"
+     }
+    ]
+   },
+   {
+    "system": "Orphanet",
+    "regex": "\\bORPHA(?:NET)?\\s*[:#]?\\s*(\\d{1,7})\\b",
+    "curie": "Orphanet:{1}",
+    "resolve": [
+     {
+      "via": "disease_xref",
+      "db": "orphanet"
+     }
+    ]
+   },
+   {
+    "system": "ICD-10",
+    "regex": "\\bICD-?10(?:-?CM)?\\s*(?:code)?\\s*:?\\s*([A-TV-Z]\\d{2}(?:\\.\\d{1,4}[A-Z]?)?)\\b",
+    "curie": "ICD10CM:{1}",
+    "resolve": [
+     {
+      "via": "disease_xref",
+      "db": "icd10cm"
+     },
+     {
+      "via": "disease_xref",
+      "db": "icd10who"
+     }
+    ]
+   },
+   {
+    "system": "MeSH",
+    "regex": "\\bMe?SH\\s*(?:ID)?\\s*:?\\s*(D\\d{6})\\b",
+    "curie": "MESH:{1}",
+    "resolve": [
+     {
+      "via": "disease_xref",
+      "db": "mesh"
+     }
+    ]
+   },
+   {
+    "system": "UMLS CUI",
+    "regex": "\\b(C\\d{7})\\b",
+    "curie": "UMLS:{1}",
+    "resolve": [
+     {
+      "via": "disease_xref",
+      "db": "umls"
+     }
+    ]
+   },
+   {
+    "system": "dbSNP",
+    "regex": "\\b(rs\\d{3,})\\b",
+    "curie": "dbSNP:{1}",
+    "resolve": [
+     {
+      "via": "source",
+      "source": "myvariant",
+      "kind": "other"
+     }
+    ]
+   },
+   {
+    "system": "NCBI Gene",
+    "regex": "\\b(?:NCBIGene|Entrez\\s*Gene(?:\\s*ID)?|GeneID)\\s*:?\\s*(\\d+)\\b",
+    "curie": "NCBIGene:{1}",
+    "resolve": [
+     {
+      "via": "curie"
+     }
+    ]
+   },
+   {
+    "system": "HGNC",
+    "regex": "\\bHGNC\\s*:\\s*(\\d+)\\b",
+    "curie": "HGNC:{1}",
+    "resolve": [
+     {
+      "via": "gene_query",
+      "q": "HGNC:{1}"
+     }
+    ]
+   },
+   {
+    "system": "Ensembl gene",
+    "regex": "\\b(ENS[A-Z]*G\\d{11})\\b",
+    "curie": "ENSEMBL:{1}",
+    "resolve": [
+     {
+      "via": "gene_query",
+      "q": "ensembl.gene:{1}"
+     }
+    ]
+   },
+   {
+    "system": "UniProt",
+    "regex": "\\bUniProt(?:KB)?\\s*:?\\s*([OPQ]\\d[A-Z0-9]{3}\\d|[A-NR-Z]\\d(?:[A-Z][A-Z0-9]{2}\\d){1,2})\\b",
+    "curie": "UniProtKB:{1}",
+    "resolve": [
+     {
+      "via": "gene_query",
+      "q": "uniprot.Swiss-Prot:{1}"
+     }
+    ]
+   },
+   {
+    "system": "CAS",
+    "regex": "\\b(\\d{2,7}-\\d{2}-\\d)\\b",
+    "check": "cas",
+    "curie": "CAS:{1}",
+    "resolve": [
+     {
+      "via": "chemical_query",
+      "q": "chebi.xrefs.cas:{1}"
+     }
+    ]
+   },
+   {
+    "system": "Reactome",
+    "regex": "\\b(R-[A-Z]{3}-\\d+)\\b",
+    "curie": "Reactome:{1}",
+    "resolve": [
+     {
+      "via": "curie"
+     }
+    ]
+   },
+   {
+    "system": "PubMed",
+    "regex": "\\bPMID\\s*:?\\s*(\\d{4,9})\\b",
+    "curie": "PMID:{1}",
+    "resolve": [
+     {
+      "via": "none"
+     }
+    ]
+   }
+  ],
+  "literature": {
+   "connections_in_analysis": true,
+   "max_entities": 8,
+   "papers_for_top": 5,
+   "min_publications": 3,
+   "parallel_requests": 4,
+   "papers_per_connection": 3,
+   "scan_wait_seconds": 120
+  },
+  "contribute": {
+   "repository": "djportUCD/biogrounder"
+  }
+ }
+}

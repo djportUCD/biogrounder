@@ -32,6 +32,7 @@ from typing import Any
 import httpx
 
 from .models import Mention
+from .validation import confidence_report
 
 BC5CDR_URL = "https://ftp.ncbi.nlm.nih.gov/pub/lu/BC5CDR/CDR_{split}Set.PubTator.txt"
 BC5CDR_SPLITS = {"train": "Training", "dev": "Development", "test": "Test"}
@@ -285,6 +286,7 @@ async def full(engine: Any, documents: list[Document], max_chars: int = 20000) -
     """Analyse each document with the server's model and compare document-level ID sets with the experts'."""
     tp = fp = fn = 0
     per_doc = []
+    picks: list[dict] = []  # every comparable term chosen, with its confidence and whether the experts had it
     for d in documents:
         text = d.text[:max_chars]
         gold = {_norm(i) for m in d.mentions if m.end <= max_chars for i in m.ids}
@@ -299,10 +301,21 @@ async def full(engine: Any, documents: list[Document], max_chars: int = 20000) -
             ids = {_norm(a.curie), *(_norm(x) for x in a.xrefs if ":" in x)}
             ids |= {f"MESH:{c}" for c in a.codes.get("MeSH", [])}
             match = ids & gold
+            comparable = bool(match) or any(i.split(":")[0] in prefixes for i in ids)
             if match:
                 found |= match
-            elif any(i.split(":")[0] in prefixes for i in ids):
+            elif comparable:
                 extra.add(a.curie)  # comparable but not what the experts annotated
+            picks.append(
+                {
+                    "curie": a.curie,
+                    "confidence": a.confidence if a.model_confidence is None else a.model_confidence,
+                    "confidence_after_check": a.confidence,
+                    "text_support": a.text_support,
+                    "backward_check": a.backward_check,
+                    "judged": "right" if match else "wrong" if comparable else None,
+                }
+            )
         d_tp, d_fp, d_fn = len(found), len(extra), len(gold - found)
         tp, fp, fn = tp + d_tp, fp + d_fp, fn + d_fn
         per_doc.append({"document": d.id, "expected": len(gold), "found": d_tp, "extra": d_fp, "missed": d_fn})
@@ -314,9 +327,12 @@ async def full(engine: Any, documents: list[Document], max_chars: int = 20000) -
         "precision": round(p, 3),
         "recall": round(r, 3),
         "f1": round(2 * p * r / (p + r), 3) if p + r else 0.0,
+        "confidence": confidence_report(picks, float(engine.store.config.get("review_threshold", 0.6))),
         "per_document": per_doc,
         "note": "Document-level ID sets. 'extra' counts only IDs in the experts' ontologies that they did not "
-        "annotate; the experts annotated a fixed set of ontologies, so other findings are not counted.",
+        "annotate; the experts annotated a fixed set of ontologies, so other findings are not counted. "
+        "confidence: whether the model's confidence told the terms the experts had (right) from comparable "
+        "terms they did not (wrong); see 'reading'.",
     }
 
 

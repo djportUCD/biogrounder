@@ -56,6 +56,14 @@ checkout.
   words the term was chosen for are in the text, as with "mice" for *Mus musculus*). `implied`
   concepts are not named, by design. `none` means the text holds none of these, and the run goes
   to the review queue.
+- **`backward_check`** on each term the text does not name (support other than `label`, `synonym`
+  or `annotator`): the term is read back from its ontology definition and judged against the text
+  in a new model call that does not see the reasoning that chose it. `exact` and `broader` stand;
+  `narrower`, `related` and `unsupported` send the run to review and cap the confidence (0.5, 0.3,
+  0.3; the model's own figure is kept in `model_confidence`). A term a fast outside annotator found
+  in the text is not checked. A model's confidence in its own choice does not tell right from wrong; this is the check
+  that does not depend on it. It needs a server-side model, and `check_unnamed_terms: false` in
+  `config.yaml` turns it off.
 
 ## The backward check
 
@@ -119,6 +127,7 @@ JSON Schemas for these files are in `schemas/`; see CONTRIBUTING.md to have your
 | Jaccard | Overlap of the answer with the expected set, as OntoGPT reports |
 | unsupported by text | Chosen terms whose label, synonyms and quoted evidence are all absent from the text |
 | recall by kind | Which kinds of concept are missed most (phenotypes, processes, ...) |
+| confidence | Did the model's confidence tell right terms from wrong ones? `separation` is the chance that a right term had the higher confidence (0.5 is a coin toss). Right is an expected term; wrong is a forbidden one, or one chosen in place of an expected term; other extra terms are not judged. `after_check` gives the same once a failed backward check has lowered the confidence. Also split by `text_support` and `backward_check`. `evaluate` and `benchmark --mode full` report it |
 
 "Extra" terms are not necessarily wrong: examples list the key terms, not every possible one. That
 is why `forbidden` exists, to say what is definitely wrong.

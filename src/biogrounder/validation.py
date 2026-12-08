@@ -9,6 +9,7 @@ or a child of the expected term instead of the term itself.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable, Mapping
 
 from .models import Annotation, Example, TextSupport
@@ -63,6 +64,9 @@ def in_text(text: str, phrase: str) -> bool:
 
 # Strongest first. 'annotator' is set by the pipeline when an outside text annotator found the same ID.
 SUPPORT_ORDER = ("label", "synonym", "quote", "annotator", "mention", "implied", "none")
+# The text names the term, or an outside annotator found it there. With any other support the choice rests
+# on the model's judgement alone, and its confidence is not evidence: such terms get a backward check.
+NAMED = ("label", "synonym", "annotator")
 
 
 def unsupported_reason(a: Annotation) -> str:
@@ -187,6 +191,32 @@ def score_example(
         )
     half_credit = min(half_credit, 0.5 * len(missed))
 
+    # Each chosen term, with what the example can say of it: right (an expected term), wrong (forbidden, or
+    # chosen in place of an expected term), or not judged (examples list the key terms, not every one).
+    in_place = {n["chosen"] for n in near_misses}
+    by_id = {x["curie"] for x in forbidden_found if x.get("curie")}
+    by_phrase = {x["grounded_as"] for x in forbidden_found if x.get("grounded_as")}
+
+    def judged(a: Annotation) -> str | None:
+        if a.curie in by_id or by_id & set(a.xrefs):
+            return "wrong"
+        if a.curie in used:  # an expected term, whatever other phrase was also given its ID
+            return "right"
+        return "wrong" if a.curie in in_place or a.curie in by_phrase else None
+
+    picks = [
+        {
+            "curie": a.curie,
+            # The model's own confidence: what a failed backward check lowered is reported separately.
+            "confidence": a.confidence if a.model_confidence is None else a.model_confidence,
+            "confidence_after_check": a.confidence,
+            "text_support": a.text_support,
+            "backward_check": a.backward_check,
+            "judged": judged(a),
+        }
+        for a in chosen
+    ]
+
     tp, fp, fn = len(found), len(extra), len(missed)
     union = tp + fp + fn or 1  # a matched pair (expected, found as) counts once
     return {
@@ -198,6 +228,7 @@ def score_example(
         "near_misses": near_misses,
         "forbidden_found": forbidden_found,
         "unsupported_by_text": [a.curie for a in chosen if a.text_support == "none"],
+        "picks": picks,
         "tp": tp,
         "fp": fp,
         "fn": fn,
@@ -209,8 +240,100 @@ def score_example(
     }
 
 
-def summarize(rows: list[dict]) -> dict:
-    """Micro-averaged totals over scored examples (rows with an 'error' are counted separately)."""
+BANDS = (0.0, 0.4, 0.6, 0.7, 0.8, 0.9)  # lower edges of the confidence bands reported
+ENOUGH = 10  # right and wrong terms each, before saying whether confidence separates them
+
+
+def confidence_report(picks: list[dict], threshold: float) -> dict:
+    """Does this model's confidence tell a right term from a wrong one? `picks` are chosen terms, each with
+    its confidence and `judged` ("right", "wrong" or None when the reference cannot say).
+
+    separation is the chance that a right term has a higher confidence than a wrong one (ties count half):
+    1.0 is perfect, 0.5 is a coin toss. It is worked out on the model's own confidence; after_check gives the
+    same for the confidence as the run reports it, once a failed backward check has lowered it. The same split
+    is given by text support and by the backward check, the two signals that do not come from the model's
+    opinion of its own answer."""
+    judged = [p for p in picks if p.get("judged") in ("right", "wrong")]
+
+    def separated(key: str) -> float | None:
+        right = [p.get(key, p["confidence"]) for p in judged if p["judged"] == "right"]
+        wrong = [p.get(key, p["confidence"]) for p in judged if p["judged"] == "wrong"]
+        pairs = len(right) * len(wrong)
+        return round(sum((r > w) + 0.5 * (r == w) for r in right for w in wrong) / pairs, 3) if pairs else None
+
+    def tally(rows: list[dict]) -> dict:
+        right = sum(1 for p in rows if p["judged"] == "right")
+        return {
+            "right": right,
+            "wrong": len(rows) - right,
+            "share_right": round(right / len(rows), 3) if rows else None,
+        }
+
+    def split(key: str, missing: str) -> dict:
+        groups: dict[str, list[dict]] = {}
+        for p in judged:
+            groups.setdefault(p.get(key) or missing, []).append(p)
+        return {k: tally(v) for k, v in sorted(groups.items())}
+
+    right = [p["confidence"] for p in judged if p["judged"] == "right"]
+    wrong = [p["confidence"] for p in judged if p["judged"] == "wrong"]
+    separation = separated("confidence")
+    final = [p.get("confidence_after_check", p["confidence"]) for p in judged]
+    lowered = any(f != p["confidence"] for f, p in zip(final, judged, strict=True))
+    edges = [*BANDS, 1.0001]
+    bands = [
+        {"from": lo, "to": min(hi, 1.0), **tally([p for p in judged if lo <= p["confidence"] < hi])}
+        for lo, hi in itertools.pairwise(edges)
+    ]
+    counts = f"{len(right)} right, {len(wrong)} wrong"
+    if len(right) < ENOUGH or len(wrong) < ENOUGH:
+        reading = (
+            f"Too few judged terms ({counts}) to say whether this model's confidence separates right from "
+            "wrong. `biogrounder benchmark <corpus> --mode full` judges many more."
+        )
+    elif separation >= 0.75:
+        reading = (
+            f"For this model a right term usually had the higher confidence (separation {separation}, "
+            f"{counts}): the review threshold is doing useful work."
+        )
+    elif separation >= 0.6:
+        reading = (
+            f"For this model confidence separated right from wrong only weakly (separation {separation}, "
+            f"{counts}; 0.5 is a coin toss). Look at text_support and backward_check before the confidence."
+        )
+    else:
+        reading = (
+            f"For this model confidence did not separate right from wrong (separation {separation}, {counts}; "
+            "0.5 is a coin toss). Do not sort or filter by it; go by text_support and backward_check."
+        )
+    return {
+        "judged": len(judged),
+        "not_judged": len(picks) - len(judged),
+        "threshold": threshold,
+        "at_or_above_threshold": tally([p for p in judged if p["confidence"] >= threshold]),
+        "below_threshold": tally([p for p in judged if p["confidence"] < threshold]),
+        "bands": [b for b in bands if b["right"] or b["wrong"]],
+        "separation": separation,
+        **(
+            {
+                "after_check": {
+                    "separation": separated("confidence_after_check"),
+                    "at_or_above_threshold": tally([p for p, f in zip(judged, final, strict=True) if f >= threshold]),
+                    "below_threshold": tally([p for p, f in zip(judged, final, strict=True) if f < threshold]),
+                }
+            }
+            if lowered
+            else {}
+        ),
+        "by_text_support": split("text_support", "none"),
+        "by_backward_check": split("backward_check", "not checked"),
+        "reading": reading,
+    }
+
+
+def summarize(rows: list[dict], threshold: float | None = None) -> dict:
+    """Micro-averaged totals over scored examples (rows with an 'error' are counted separately). With the
+    review threshold, also whether confidence told the right terms from the wrong ones."""
     scored = [r for r in rows if "error" not in r]
     tp = sum(r["tp"] for r in scored)
     fp = sum(r["fp"] for r in scored)
@@ -235,6 +358,11 @@ def summarize(rows: list[dict]) -> dict:
         "forbidden_found": sum(len(r["forbidden_found"]) for r in scored),
         "unsupported_by_text": sum(len(r["unsupported_by_text"]) for r in scored),
         "recall_by_kind": {k: round(v["found"] / (v["found"] + v["missed"]), 3) for k, v in sorted(by_kind.items())},
+        **(
+            {"confidence": confidence_report([p for r in scored for p in r.get("picks", [])], threshold)}
+            if threshold is not None
+            else {}
+        ),
     }
 
 
@@ -245,5 +373,7 @@ SCORING_NOTE = (
     "'extra' terms are not necessarily wrong: examples list the key terms, not every possible one; "
     "'near' says how an extra term relates to a missed one (broader, narrower, sibling in the ontology; "
     "similar: close by Monarch semantic similarity, e.g. the mouse term for a human one). "
-    "unsupported_by_text: chosen terms the text does not support word for word (text_support 'none')."
+    "unsupported_by_text: chosen terms the text does not support word for word (text_support 'none'). "
+    "confidence: whether the model's confidence told right terms from wrong ones. Right is an expected term; "
+    "wrong is a forbidden one or one chosen in place of an expected term; other extra terms are not judged."
 )

@@ -26,14 +26,6 @@ import yaml
 from .models import AnalysisResult, DictionaryEntry, Example, Guideline
 from .textsim import TfidfIndex, jaccard, normalize
 
-# The outside sources release 0.2.0 shipped (see KnowledgeStore._with_newer_sources).
-SOURCES_IN_0_2_0 = frozenset(
-    {
-        "ols", "mygene", "mydisease", "monarch", "quickgo", "maxo_annotations", "namo", "dismech", "mychem",
-        "reactome", "ncbi_taxonomy", "pubtator", "bioportal", "uniprot", "pubtator_text", "myvariant",
-    }
-)  # fmt: skip
-
 DEFAULT_CONFIG: dict = {
     "kind_ontologies": {
         "disease": ["mondo", "doid"],
@@ -57,6 +49,7 @@ DEFAULT_CONFIG: dict = {
     "crosswalk": {"mondo": ["DOID"], "doid": ["MONDO"]},
     "review_threshold": 0.6,
     "review_ungrounded": False,
+    "check_unnamed_terms": True,
     "examples_per_request": 3,
     "candidates_per_mention": 8,
     "gene_species": "human,mouse",
@@ -134,7 +127,10 @@ class KnowledgeStore:
         path = self.root / "config.yaml"
         cfg = dict(DEFAULT_CONFIG)
         if exists:
-            loaded = _load_yaml(path.read_text(encoding="utf-8")) or {}
+            from . import seeding
+
+            # A folder that follows releases takes the settings a newer release added (see seeding.py).
+            loaded = seeding.settings_for(self.root, _load_yaml(path.read_text(encoding="utf-8")) or {})
             for k, v in loaded.items():
                 if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                     cfg[k] = {**cfg[k], **v}
@@ -161,23 +157,17 @@ class KnowledgeStore:
         return self._cached(path, read)
 
     def _with_newer_sources(self, have: list[dict], entries) -> list[dict]:
-        """A folder seeded by an earlier release keeps its own sources.yaml, so a source a later release adds
+        """A folder made by an earlier release keeps its own sources.yaml, so a source a later release adds
         (Cellosaurus, for cell lines) would never reach it. Such a source is taken from the installed package:
-        one that is in the package's catalogue, not in this folder's, and not in the copy this folder was
-        seeded from, so a source the person removed stays removed. Release 0.2.0 kept no such copy: the
-        folder it seeded (the one in the home directory) is compared with the sources 0.2.0 shipped."""
-        from . import config
+        one that is in the package's catalogue, not in this folder's, and not among those the folder started
+        from, so a source the person removed stays removed. Only a folder that follows releases gets this
+        (see seeding.py); a checkout or a folder of the person's own making is left as it is."""
+        from . import seeding
 
-        seeded, packaged = self.root / config.SHIPPED / "sources.yaml", config.SEED_KNOWLEDGE / "sources.yaml"
-        if not have or not packaged.exists():
+        release = seeding.release_folder(self.root) if have and seeding.follows(self.root) else None
+        if release is None or not (packaged := release / "sources.yaml").exists():
             return have
-        if seeded.exists():
-            shipped = {s["id"] for s in entries(seeded)}
-        elif self.root.resolve() == config.USER_KNOWLEDGE.resolve():
-            shipped = SOURCES_IN_0_2_0  # seeded by 0.2.0, which kept no copy of what it seeded
-        else:
-            return have  # a checkout or a folder of the person's own making: left as it is
-        known = {s["id"] for s in have} | shipped
+        known = {s["id"] for s in have} | seeding.started_from(self.root)["sources"]
         return have + [s for s in entries(packaged) if s["id"] not in known]
 
     def update_source(self, source_id: str, changes: dict) -> dict | None:
@@ -272,6 +262,28 @@ class KnowledgeStore:
             "# Plain-language curation rules. Edit freely; the brain reads all of them.\n"
             + _dump_yaml({"guidelines": [g.model_dump() for g in items]}),
         )
+
+    def append_guidelines(self, items: list[Guideline]) -> None:
+        """Add rules at the end of guidelines.yaml. The file's own text (its comments, its wording) is kept
+        when the rules can simply be appended; otherwise the file is rewritten."""
+        with self._lock:
+            path = self.root / "guidelines.yaml"
+            have = self.list_guidelines()  # read again here: a rule that is already there is not added twice
+            ids, texts = {g.id for g in have}, {normalize(g.text) for g in have}
+            items = [g for g in items if g.id not in ids and normalize(g.text) not in texts]
+            if not items:
+                return
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            appended = text.rstrip("\n") + "\n" + _dump_yaml([g.model_dump() for g in items])
+            try:  # appending keeps the file's own text, but only if the result still reads as the same rules
+                rules = (_load_yaml(appended) or {}).get("guidelines")
+                same = [g.get("id") for g in rules] == [g.id for g in [*have, *items]]
+            except Exception:
+                same = False
+            if same:
+                self._write(path, appended)
+            else:
+                self._write_guidelines([*have, *items])
 
     def add_guideline(self, text: str, kinds: list[str] | None = None) -> Guideline:
         with self._lock:

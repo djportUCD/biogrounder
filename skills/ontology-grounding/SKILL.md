@@ -55,6 +55,9 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    nothing in the text supports it: look again.
    Read `notes` too: phrases left without an ID, two phrases given one ID, a gene shown for another
    species than the text's. They are told to you, and are not by themselves reasons for review.
+   One note names the terms the text does not name: those rest on your judgement alone, and your
+   confidence in them is not evidence. Judge exactly those again in the next step. (When the
+   server's own model did the analysis it has already done so: see `backward_check` on each term.)
 2. `check_support(run_id)`: each ID is read back from its ontology (label, definition, synonyms,
    parents). Judge whether the text really says that: exact, broader, narrower, related or
    unsupported. With a server-side model it judges for you; still read its verdicts.

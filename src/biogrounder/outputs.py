@@ -127,7 +127,7 @@ RunOut = _from_model(
     AnalysisResult,
     "RunOut",
     "A saved analysis: the reading, every grounded term with its checks (id_check, text_support), and why it "
-    "needs review, if it does. `references` groups the terms by category.",
+    "needs review, if it does (`notes` are worth knowing but no reason for review). `references` groups the terms by category.",
     references=dict[str, list[dict[str, Any]]],
 )
 ExampleOut = _from_model(
@@ -166,6 +166,7 @@ class ReferToOut(Out, total=False):
     run_id: str
     status: str
     review_reasons: list[str]
+    notes: list[str]
     mode: str
     identifiers_in_text: list[IdentifierFound]
     context: dict[str, Any]

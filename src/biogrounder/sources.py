@@ -32,7 +32,7 @@ from .httpcache import RequestCache, client_limits
 from .knowledge import KnowledgeStore
 from .models import Candidate, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
-from .textsim import jaccard, normalize
+from .textsim import fold, jaccard, normalize
 
 _TAG = re.compile(r"<[^>]+>")
 _IRI_ID = re.compile(r"[/#]([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)$")
@@ -209,7 +209,13 @@ class OLSAdapter(Adapter):
         self.ols, self.store = ols, store
 
     async def search(self, query, kind, limit=5):
-        ontos = [o for o in self.store.ontologies_for(kind) if o != "ncbigene"]
+        outside = {  # IDs another source is the authority for (Reactome, Cellosaurus): not in OLS
+            o.lower()
+            for raw in self.store.list_sources_raw()
+            if raw.get("adapter") not in CORE
+            for o in raw.get("own_ids") or []
+        }
+        ontos = [o for o in self.store.ontologies_for(kind) if o != "ncbigene" and o.lower() not in outside]
         return await self.ols.search(query, ontos, rows=limit)
 
     async def get(self, curie):
@@ -924,6 +930,126 @@ class BioPortalAdapter(Adapter):
         return hints
 
 
+class CellosaurusAdapter(Adapter):
+    """Named cell lines (A549, HepG2, HeLa) from Cellosaurus, the SIB knowledge resource on cell lines.
+
+    Only a line whose name or synonym is the query is returned, never a look-alike: a search for 'A549' also
+    matches hundreds of engineered sublines. What the line was derived from (species, tissue, the donor's
+    disease) comes back as `related`, so it is reported as the line's origin and not as a finding of the text."""
+
+    _TAIL = re.compile(r"\s+(?:cell\s+lines?|cells?|lines?)$", re.IGNORECASE)
+    _ACCESSION = re.compile(r"CVCL_[A-Z0-9]{4,}")
+
+    @staticmethod
+    def _compact(name: str) -> str:
+        return re.sub(r"[^0-9a-z]+", "", fold(name))  # 'Hep-G2', 'Hep G2' and 'HepG2' are one name
+
+    @staticmethod
+    def _names(cl: dict) -> tuple[str, list[str]]:
+        names = [n for n in _as_list(cl.get("name-list")) if isinstance(n, dict) and n.get("value")]
+        label = next((n["value"] for n in names if n.get("type") == "identifier"), "")
+        return label, [n["value"] for n in names if n["value"] != label]
+
+    @staticmethod
+    def _linked(cl: dict) -> list[dict]:
+        """Species, tissue and the donor's disease, as the record gives them."""
+        out = []
+
+        def add(relation: str, x: Any) -> None:
+            curie = iri_to_curie(x.get("iri") or "") if isinstance(x, dict) else None
+            if curie:
+                curie = curie.replace("NCBITAXON:", "NCBITaxon:")  # the prefix as every other ID here writes it
+                out.append({"relation": relation, "id": curie, "label": x.get("label") or "", "source": "cellosaurus"})
+
+        for sp in _as_list(cl.get("species-list")):
+            add("species of origin", sp)
+        for site in _as_list(cl.get("derived-from-site-list")):
+            for x in _as_list(_dig(site, "site.xref-list")):
+                add("derived from", x)
+        for d in _as_list(cl.get("disease-list")):
+            add("disease of the donor", d)
+        return list({(r["relation"], r["id"]): r for r in out}.values())
+
+    def _term(self, cl: dict, rank: int = 0) -> TermDetail | None:
+        ac = next((a.get("value") for a in _as_list(cl.get("accession-list")) if a.get("type") == "primary"), None)
+        label, synonyms = self._names(cl)
+        if not ac or not label:
+            return None
+        linked = self._linked(cl)
+
+        def said(relation: str) -> str:
+            return ", ".join(dict.fromkeys(r["label"] for r in linked if r["relation"] == relation and r["label"]))
+
+        about = [
+            str(cl.get("category") or "Cell line"),
+            f"species: {said('species of origin')}" if said("species of origin") else "",
+            f"derived from: {said('derived from')}" if said("derived from") else "",
+            f"the donor had: {said('disease of the donor')}" if said("disease of the donor") else "",
+        ]
+        xrefs = [
+            c
+            for x in _as_list(cl.get("xref-list"))
+            if isinstance(x, dict) and x.get("database") == "CLO" and (c := iri_to_curie(x.get("iri") or ""))
+        ]
+        return TermDetail(
+            curie=f"Cellosaurus:{ac}",
+            label=label,
+            ontology="cellosaurus",
+            definition="; ".join(a for a in about if a)[:600],
+            synonyms=synonyms[:16],
+            xrefs=xrefs,
+            score=1.0 / (1 + rank),
+            source=self.spec.id,
+            related=linked,
+        )
+
+    async def search(self, query, kind, limit=5):
+        name = self._TAIL.sub("", query.strip()).replace('"', " ").replace("\\", " ").strip()
+        names = [name]
+        words = name.split()
+        # 'A549 human lung epithelial cells', 'Jurkat T cells', 'NIH 3T3 fibroblasts': a line's name comes first
+        # and looks like one (a capital or a digit). Only an exact name or synonym is accepted for it below.
+        for n in (" ".join(words[:2]) if len(words) > 2 else "", words[0] if len(words) > 1 else ""):
+            if any(ch.isdigit() or ch.isupper() for ch in n):
+                names.append(n)
+        for n in dict.fromkeys(names):
+            found = await self._named(n, limit)
+            if found:
+                return found
+        return []
+
+    async def _named(self, name: str, limit: int) -> list[Candidate]:
+        """The lines whose name (first) or a synonym is exactly this, however it is spaced or hyphenated."""
+        key = self._compact(name)
+        if len(key) < 2:
+            return []
+        data = await self._get(
+            "/search/cell-line",
+            # Oldest accessions first: the parent line was registered before the sublines made from it.
+            {"q": f'idsy:"{name}"', "fields": "id,ac,sy,ox,di,ca", "rows": 50, "sort": "ac asc", "format": "json"},
+        )
+        by_name, by_synonym = [], []
+        for cl in _as_list(_dig(data, "Cellosaurus.cell-line-list")):
+            if not isinstance(cl, dict):
+                continue
+            label, synonyms = self._names(cl)
+            # Two lines with one name are told apart in brackets: 'BJ [Human fibroblast]', 'BJ [Human leukemia]'.
+            if key in (self._compact(label), self._compact(label.split(" [")[0])):
+                by_name.append(cl)
+            elif any(self._compact(s) == key for s in synonyms):
+                by_synonym.append(cl)
+        terms = [t for i, cl in enumerate([*by_name, *by_synonym][:limit]) if (t := self._term(cl, i))]
+        return [Candidate(**t.model_dump(include=set(Candidate.model_fields))) for t in terms]
+
+    async def get(self, curie):
+        ac = curie.split(":", 1)[-1].upper().replace("CVCL:", "CVCL_")
+        if not self._ACCESSION.fullmatch(ac):
+            return None
+        data = await self._get(f"/cell-line/{ac}", {"fields": "id,ac,sy,ox,di,ca,site,dr", "format": "json"})
+        found = _as_list(_dig(data, "Cellosaurus.cell-line-list"))
+        return self._term(found[0]) if found and isinstance(found[0], dict) else None
+
+
 class RestJsonAdapter(Adapter):
     """Any JSON search API, described in YAML params (see the uniprot entry in sources.yaml)."""
 
@@ -1224,6 +1350,7 @@ ADAPTERS = {
     "reactome": ReactomeAdapter,
     "ncbi_taxonomy": NCBITaxonomyAdapter,
     "bioportal": BioPortalAdapter,
+    "cellosaurus": CellosaurusAdapter,
     "myvariant": MyVariantAdapter,
     "rest_json": RestJsonAdapter,
 }
@@ -1328,6 +1455,15 @@ class SourceRegistry:
             for s in self.specs()
             if s.id not in CORE and s.adapter not in CORE and s.covers(kind) and self.state(s)["active"]
         ]
+
+    def in_ols(self, ontologies: list[str]) -> list[str]:
+        """The ontologies of a kind that OLS serves: not genes (MyGene), and not IDs an outside source is the
+        authority for (Reactome, Cellosaurus, ...), which config.yaml may list to set the order of preference."""
+        outside = {
+            o.lower() for s in self.specs() if s.adapter not in CORE and self.state(s)["active"] for o in s.own_ids
+        }
+        # Cellosaurus is never in OLS, whether or not its source is switched on.
+        return [o for o in ontologies if o not in ("ncbigene", "cellosaurus") and o.lower() not in outside]
 
     def owner_of(self, curie: str) -> SourceSpec | None:
         return next((s for s in self.specs() if s.owns(curie) and self.state(s)["active"]), None)

@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from pydantic import Field
 
 from .httpcache import RequestCache, client_limits
 from .models import Candidate
@@ -32,6 +33,10 @@ class TermDetail(Candidate):
     obsolete: bool = False
     replaced_by: str | None = None
     iri: str = ""
+    related: list[dict] = Field(
+        default_factory=list,
+        description="Linked terms the source itself records (a cell line's species, tissue and donor's disease).",
+    )
 
 
 class OLSClient:

@@ -15,7 +15,8 @@ category, and every ID in it has been checked against its source:
 | "Nrf2", "DMD", "the leptin gene" | **gene** NCBIGene:4780 NFE2L2 (human), with HGNC, OMIM, Ensembl and UniProt IDs |
 | "chloride transport across the apical membrane" | **function / process** and **cell location**: GO terms |
 | "the Keap1-Nrf2-ARE pathway" | **pathway** Reactome:R-HSA-9755511 KEAP1-NFE2L2 pathway |
-| "HaCaT keratinocytes", "bovine cells" | **cell type** CL · **organism** NCBITaxon:9913 *Bos taurus* |
+| "primary rat hepatocytes", "bovine cells" | **cell type** CL:0000182 hepatocyte · **organism** NCBITaxon:9913 *Bos taurus* |
+| "HaCaT keratinocytes", "A549 cells" | **cell line** Cellosaurus:CVCL_0038 HaCaT · Cellosaurus:CVCL_0023 A-549, with species, tissue and donor's disease as its origin |
 | "cinnamaldehyde", "CAS 60-18-4" | **chemical** CHEBI:16731 (E)-cinnamaldehyde · CHEBI:17895 L-tyrosine |
 | "a cell viability assay", "genotoxicity testing" | **assay / method** BAO:0003009 · BAO:0002167 |
 | "enzyme replacement therapy", "homozygous", "22q11.2" | **medical action** MAXO:0000933 · **genotype** GENO:0000136 · **chromosome region** CHR:9606-chr22q11.2 |
@@ -143,13 +144,18 @@ flowchart TD
    and dictionary entries are shown to it first.
 2. **Retrieve.** A live search of EBI OLS (and MyGene.info for genes), plus the outside helpers
    for that kind of concept. IDs that several sources agree on rank higher. Confirmed dictionary
-   entries are boosted; rejected ones are pushed down.
+   entries are boosted; rejected ones are pushed down. If no term is named by the whole phrase,
+   its leading words are dropped ("primary rat hepatocytes" → "hepatocytes"); a term found that
+   way is marked as broader than the phrase, whether the server's model or your own AI chose it.
+   A negated phrase ("no seizures", "non-ciliated cells") is never shortened.
 3. **Choose** (the model). One ID per concept, *only from the retrieved candidates*.
 4. **Verify.** Every ID is re-checked at its source, and invented or obsolete IDs are dropped.
    Equivalents (MONDO ⇄ DOID) and medical codes are added.
 5. **Connect.** PubTator3 reports how the genes, diseases and chemicals are related in PubMed, and
    which concepts the annotators found that the reading missed.
-6. **Save.** The run is saved with a `run_id`. Low-confidence items go to a review queue.
+6. **Save.** The run is saved with a `run_id`, the time each step took and the model that
+   answered. Doubtful IDs send it to a review queue; phrases left without an ID are listed in its
+   `notes`.
 7. **Learn.** Confident, exact, unflagged mappings go into the dictionary.
 
 **No hard-coded terms.** Ontology content always comes live from the sources, so new releases are
@@ -267,6 +273,7 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 | `mychem` (MyChem.info) | Chemicals, drug names and CAS numbers → ChEBI, with PubChem / DrugBank | none |
 | `myvariant` (MyVariant.info) | Variants (rsIDs) → gene and ClinVar conditions | none |
 | `reactome` | Signalling and metabolic pathways → `Reactome:R-HSA-…` | none |
+| `cellosaurus` (SIB Cellosaurus) | Named cell lines (A549, HepG2, HeLa) → `Cellosaurus:CVCL_…`, with species, tissue and the donor's disease | none |
 | `ncbi_taxonomy` (NCBI E-utilities) | Organisms by common name ("bovine", "zebrafish") → NCBITaxon | optional |
 | `pubtator` (NCBI PubTator3) | How papers name genes, diseases and chemicals; **literature connections** | none |
 | `pubtator_text` (PubTator3 annotator) | Tags genes, diseases, chemicals, species and variants in your text (slow; runs in the background) | none |
@@ -308,7 +315,7 @@ the whole text from the IDs would mostly measure writing style, so the backward 
 | Check | What it asks | Tool · REST · CLI |
 |---|---|---|
 | **The ID exists** | Every ID is looked up at its source. Obsolete IDs are replaced by their successor; IDs that can't be verified are dropped (`id_check`). | automatic |
-| **The text supports it** | Is the label, a synonym or the quoted evidence in the text, or was the term implied (`text_support`)? Unsupported terms go to review. | automatic |
+| **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there. A term with none of these goes to review, unless it was implied. | automatic |
 | **The definition fits** | Each term's definition, synonyms and parents are read against the text. Every quote must appear word for word. | `check_support` · `POST /check/support` · `check` |
 | **The terms agree** | Phenotypes against the disease's or gene's curated profile (Monarch); genes against GO functions (QuickGO); treatments against MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
 | **Against a gold answer** | Precision, recall and F1 against the worked examples, which also list forbidden answers. A parent or child of the right term gets half credit. | `refine_evaluate`, or `get_test_cases` + `score_answer` |
@@ -475,7 +482,9 @@ uvx --from git+https://github.com/djportUCD/biogrounder biogrounder status
 ```
 
 On first use it copies its starter knowledge to `~/.biogrounder/knowledge`, where your saved runs
-and learned terms are kept too.
+and learned terms are kept too. That folder is then yours: a later release does not overwrite its
+guidelines, examples or settings. An outside source a later release adds (such as Cellosaurus) is
+picked up from the installed package, unless you removed it.
 
 From a checkout (`uv sync` installs the exact versions in `uv.lock`):
 
@@ -619,6 +628,7 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOGROUNDER_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server |
 | `BIOGROUNDER_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one |
 | `BIOGROUNDER_MAX_TOKENS` | – | Output token limit for OpenAI-compatible servers |
+| `BIOGROUNDER_LLM_EXTRA_BODY` | – | A JSON object of further request fields for an OpenAI-compatible server, sent with every request. They differ by server and model, for example `{"reasoning_effort": "low"}`. It is never saved or logged; it cannot set `model`, `messages`, `response_format` or `stream` |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
 | `BIOGROUNDER_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
 | `BIOGROUNDER_FALLBACKS` | `default` | If Claude declines a request, retry on a fallback model; `off` disables this |
@@ -683,8 +693,17 @@ Nothing is merged automatically. To run the watch by hand:
 
 ## Limitations
 
-- **Not for clinical use.** The answers are machine-generated and can be wrong. Anything below
-  `review_threshold`, ungrounded, dropped or obsolete is flagged for review.
+- **Not for clinical use.** The answers are machine-generated and can be wrong. An ID below
+  `review_threshold`, unsupported by the text, dropped or obsolete sends the run to review. A
+  phrase left without an ID is listed in the run's `notes` (set `review_ungrounded: true` in
+  `config.yaml` to send those runs to review too).
+- Confidence is the model's own estimate. In a trial with an open model, wrong and right IDs
+  scored alike, so read `check_support` before relying on a term.
+- Genes are searched in the species listed under `gene_species` (human and mouse by default). A
+  gene from a text about another species comes back as the nearest of those. A note says so when
+  the text's species is rat, zebrafish, fly or worm; for other species, check the gene's label.
+- A named cell line is grounded as a cell line. Commercial tissue models that are not cell lines
+  (reconstructed skin or airway models) usually have no ID and stay ungrounded.
 - Medical codes are only as complete as the sources' cross-references. Phenotype terms (HP, MP)
   often have none, so they usually carry only their own ID.
 - OLS search needs every word of a query to match, so "thyroid hormone synthesis" doesn't find GO's
@@ -717,6 +736,7 @@ summarised here; the source's own page is authoritative.
 | **MP** (Mammalian Phenotype Ontology) | mouse and other mammalian phenotypes | Bello SM et al. (2025) *Dis Model Mech* 18(10):dmm052385. [doi:10.1242/dmm.052385](https://doi.org/10.1242/dmm.052385); Smith CL, Eppig JT (2012) *Mamm Genome* 23(9–10):653–668. [doi:10.1007/s00335-012-9421-3](https://doi.org/10.1007/s00335-012-9421-3) | CC BY 4.0 |
 | **Uberon** | tissues and anatomy | Mungall CJ et al. (2012) *Genome Biol* 13(1):R5. [doi:10.1186/gb-2012-13-1-r5](https://doi.org/10.1186/gb-2012-13-1-r5); Haendel MA et al. (2014) *J Biomed Semantics* 5:21. [doi:10.1186/2041-1480-5-21](https://doi.org/10.1186/2041-1480-5-21) | CC BY 3.0 |
 | **CL** (Cell Ontology) | cell types | Tan SZK et al. (2026) *Sci Data* 13(1):946. [doi:10.1038/s41597-026-07173-8](https://doi.org/10.1038/s41597-026-07173-8); Diehl AD et al. (2016) *J Biomed Semantics* 7(1):44. [doi:10.1186/s13326-016-0088-7](https://doi.org/10.1186/s13326-016-0088-7) | CC BY 4.0 |
+| **CLO** (Cell Line Ontology) | named cell lines | Sarntivijai S et al. (2014) *J Biomed Semantics* 5(1):37. [doi:10.1186/2041-1480-5-37](https://doi.org/10.1186/2041-1480-5-37) | CC BY 4.0 |
 | **ChEBI** | chemicals | Malik A et al. (2026) *Nucleic Acids Res* 54(D1):D1768–D1778. [doi:10.1093/nar/gkaf1271](https://doi.org/10.1093/nar/gkaf1271) | CC BY 4.0 |
 | **NCBI Taxonomy** | organisms | Schoch CL et al. (2020) *Database* baaa062. [doi:10.1093/database/baaa062](https://doi.org/10.1093/database/baaa062) | Public domain (US government work) |
 | **BAO** (BioAssay Ontology) | assays and test methods | Glenny-Pescov J et al. (2026) *J Biomed Semantics* 17(1):6. [doi:10.1186/s13326-025-00342-5](https://doi.org/10.1186/s13326-025-00342-5); Abeyruwan S et al. (2014) *J Biomed Semantics* 5(Suppl 1):S5. [doi:10.1186/2041-1480-5-S1-S5](https://doi.org/10.1186/2041-1480-5-S1-S5) | CC BY 4.0 |
@@ -741,6 +761,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **QuickGO** (GO annotations) | is this gene annotated to this function, including curators' "NOT" | Binns D et al. (2009) *Bioinformatics* 25(22):3045–3046. [doi:10.1093/bioinformatics/btp536](https://doi.org/10.1093/bioinformatics/btp536); GO citations above | Annotations CC BY 4.0; [EMBL-EBI terms of use](https://www.ebi.ac.uk/about/terms-of-use) |
 | **maxo-annotations** | curated treatments of a disease's phenotypes, with PMIDs | [github.com/monarch-initiative/maxo-annotations](https://github.com/monarch-initiative/maxo-annotations); Carmody LC et al. (2023) above | CC BY 4.0 |
 | **DisMech** | links from a disease to its mechanism page and cited papers | [dismech.monarchinitiative.org](https://dismech.monarchinitiative.org), [github.com/monarch-initiative/dismech](https://github.com/monarch-initiative/dismech). Entries are drafted by AI agents and reviewed by people; not medical advice | Repository BSD-3-Clause; parts contain LOINC content under LOINC's terms. Only links, summaries and PMIDs are shown |
+| **Cellosaurus** (SIB) | named cell lines and their origin | Bairoch A (2018) *J Biomol Tech* 29(2):25–38. [doi:10.7171/jbt.18-2902-002](https://doi.org/10.7171/jbt.18-2902-002) | CC BY 4.0 |
 | **Reactome** | pathways | Ragueneau E et al. (2026) *Nucleic Acids Res* 54(D1):D673–D681. [doi:10.1093/nar/gkaf1223](https://doi.org/10.1093/nar/gkaf1223) | CC0 |
 | **NCBI E-utilities** | NCBI Taxonomy queries | Entrez Programming Utilities Help, NCBI, [ncbi.nlm.nih.gov/books/NBK25497](https://www.ncbi.nlm.nih.gov/books/NBK25497/); Sayers EW et al. (2026) Database resources of the NCBI, *Nucleic Acids Res* 54(D1):D20–D27. [doi:10.1093/nar/gkaf1060](https://doi.org/10.1093/nar/gkaf1060) | Public domain; [NCBI usage policies](https://www.ncbi.nlm.nih.gov/home/about/policies/) |
 | **PubTator3** | entity names, literature relations, example papers, text annotation | Wei CH et al. (2024) *Nucleic Acids Res* 52(W1):W540–W546. [doi:10.1093/nar/gkae235](https://doi.org/10.1093/nar/gkae235) | Public domain; at most 3 requests/second |

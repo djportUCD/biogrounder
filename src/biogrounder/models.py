@@ -17,6 +17,7 @@ EntityKind = Literal[
     "pathway",
     "anatomy",
     "cell_type",
+    "cell_line",
     "chemical",
     "gene",
     "organism",
@@ -37,10 +38,12 @@ IdCheck = Literal["valid", "replaced", "obsolete", "unverified"]
 # Where the text supports the chosen term (checked word for word, no model involved):
 #   label    the term's own label appears in the text
 #   synonym  one of its synonyms appears
-#   quote    neither does, but the evidence quote the model gave is really in the text
-#   implied  an implied concept: not named in the text, by design
-#   none     nothing found in the text: the model's quote is not in it
-TextSupport = Literal["label", "synonym", "quote", "implied", "none"]
+#   quote      neither does, but the evidence quote the model gave is really in the text
+#   annotator  an outside text annotator (PubTator, BioPortal) found the same ID in the text
+#   mention    only the words it was chosen for are in the text ('mice' for Mus musculus)
+#   implied    an implied concept: not named in the text, by design
+#   none       nothing found in the text: neither the words, the term's names nor the model's quote
+TextSupport = Literal["label", "synonym", "quote", "annotator", "mention", "implied", "none"]
 
 
 # ---------------------------------------------------------------- LLM step 1: reading
@@ -87,6 +90,11 @@ class Candidate(BaseModel):
     prior: Literal["confirmed", "learned", "rejected"] | None = None
     prior_note: str = ""
     source: str = "ols"
+    matched_as: str = Field(
+        default="",
+        description="Set when the whole phrase found nothing and a shorter form of it found this term "
+        "('hepatocytes' for 'primary rat hepatocytes'): the shorter form. The term is then broader than the phrase.",
+    )
 
 
 class Grounding(BaseModel):
@@ -131,6 +139,9 @@ class Adjudication(BaseModel):
 # ---------------------------------------------------------------- results
 class Annotation(BaseModel):
     mention: str
+    other_mentions: list[str] = Field(
+        default_factory=list, description="Other words in the same text that were grounded to this same ID."
+    )
     kind: EntityKind
     implied: bool = False
     curie: str | None = None
@@ -160,7 +171,8 @@ class Annotation(BaseModel):
     text_support: TextSupport | None = Field(
         default=None,
         description="Where the text supports the term, checked word for word: its label, a synonym, the quoted "
-        "evidence, implied (not named, by design) or none.",
+        "evidence, an outside annotator that found the same ID, the mention only (the words it was chosen for "
+        "are in the text, the term's own names are not), implied (not named, by design) or none.",
     )
 
 
@@ -176,7 +188,25 @@ class AnalysisResult(BaseModel):
     annotations: list[Annotation] = Field(default_factory=list)
     status: Literal["needs_review", "auto", "reviewed"] = "auto"
     review_reasons: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(
+        default_factory=list,
+        description="Worth knowing, but not a reason for review: phrases left ungrounded, duplicates merged, "
+        "a gene shown for another species than the text's.",
+    )
     brain: str = ""
+    structured_output: str = Field(
+        default="",
+        description="How the server-side model was asked for structured answers: json_schema, json_object or prompt.",
+    )
+    model_served: str = Field(
+        default="", description="The model name the server put in its answers (the checkpoint behind an alias)."
+    )
+    timings: dict[str, float] = Field(
+        default_factory=dict,
+        description="Seconds per step of a server-side analysis: read and choose (the two model calls), retrieve "
+        "(candidate search), verify (ID checks and codes), then connect (literature) and scan_wait (the slow "
+        "text scan) side by side, and total.",
+    )
     examples_used: list[str] = Field(default_factory=list)
     learned: list[str] = Field(default_factory=list, description="Dictionary entries added or reinforced by this run.")
     identifiers_in_text: list[dict] = Field(
@@ -205,6 +235,7 @@ class AnalysisResult(BaseModel):
             "cell locations": {"cellular_component"},
             "tissues and anatomy": {"anatomy"},
             "cell types": {"cell_type"},
+            "cell lines": {"cell_line"},
             "chemicals": {"chemical"},
             "organisms": {"organism"},
             "assays and methods": {"assay"},

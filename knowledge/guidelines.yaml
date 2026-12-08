@@ -33,3 +33,33 @@ guidelines:
   text: When the text describes a named signalling or metabolic pathway, ground it in GO and, where a Reactome
     pathway is offered, prefer the Reactome pathway for the pathway itself and GO for the process it achieves.
   kinds: [pathway]
+- id: cell-line-not-cell-type
+  text: A named cell line (A549, HepG2, HeLa, THP-1) is a cell_line, not a cell_type. Ground it to the line
+    itself, and prefer its Cellosaurus entry when both Cellosaurus and CLO offer one. Do not ground it to the
+    kind of cell it resembles or came from. A commercial tissue model or product name that is not a cell line
+    (a reconstructed epidermis or airway model) stays ungrounded unless a term for it is offered.
+  kinds: [cell_line, cell_type]
+- id: cell-line-origin-is-not-the-topic
+  text: The disease of the person or animal a cell line came from (lung adenocarcinoma for A549) is not a
+    disease the text is about. Do not list it, not even as implied, unless the text says the method studies
+    or models that disease. The same holds for the line's tissue and species of origin when the text does not
+    name them; they are reported with the cell line itself.
+  kinds: [disease, anatomy, organism, cell_line]
+- id: mixtures-are-not-their-parts
+  text: Do not ground a mixture or an exposure (cigarette smoke, diesel exhaust, a formulation, an extract) to
+    one of its components. Leave it ungrounded unless a term for the mixture itself is offered.
+  kinds: [chemical]
+- id: placeholders-stay-ungrounded
+  text: Do not list or ground placeholder phrases that name no particular thing ("test chemicals", "compounds
+    of various kinds", "stimuli", "samples", "the substance").
+  kinds: []
+- id: same-words-other-sense
+  text: When every candidate uses the words in another sense than the text does (people communicating against
+    cells signalling; a device against the assay run on it), leave the concept ungrounded and say so in the
+    rationale.
+  kinds: []
+- id: narrower-needs-support
+  text: A narrower term is right only when the text itself supports the narrowing. "Mitochondrial metabolism"
+    is not mitochondrial DNA metabolism, and irritation after one exposure is not a chronic condition. When
+    only the broader term is supported, choose the broader term.
+  kinds: []

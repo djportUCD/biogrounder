@@ -126,7 +126,8 @@ def test_obsolete_ids_are_replaced_and_unsupported_terms_flagged(knowledge_dir, 
     assert sarco.curie == "GO:0042383" and sarco.id_check == "replaced" and sarco.text_support == "label"
     assert "replaced by GO:0042383" in sarco.rationale
     assert weak.id_check == "valid" and weak.text_support == "none"
-    assert any("neither its label" in r for r in res.review_reasons) and res.status == "needs_review"
+    assert any("contains neither" in r and "quoted evidence is not in the text" in r for r in res.review_reasons)
+    assert res.status == "needs_review"
 
 
 def test_score_answer_uses_the_hierarchy_for_near_misses(knowledge_dir, fake_services):

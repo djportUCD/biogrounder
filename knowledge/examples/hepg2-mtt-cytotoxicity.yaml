@@ -1,0 +1,37 @@
+id: hepg2-mtt-cytotoxicity
+title: MTT cytotoxicity test of a drug in a human cell line
+text: >-
+  Cytotoxicity of paracetamol was measured in HepG2 cells, a human liver cancer cell line, with the
+  MTT assay. The cells were exposed to the test substance for 24 hours. Living cells reduce MTT to a
+  purple formazan, which was read as absorbance at 570 nm and taken as a measure of cell viability.
+summary: An in vitro test method that measures how toxic a drug is to cultured human liver cells.
+function: Shows whether, and at what dose, a substance kills cells or stops them from being metabolically active.
+mechanism: >-
+  Enzymes of living cells reduce the yellow dye MTT to purple formazan; dead cells do not, so the
+  amount of colour reflects the number of living cells left after exposure.
+why: >-
+  A quick, animal-free first screen for cell toxicity, used before or instead of animal tests when
+  judging the safety of a drug or chemical.
+annotations:
+- mention: MTT assay
+  curie: BAO:0002457
+  label: MTT reduction assay
+  kind: assay
+  acceptable: ['BAO:0003009', 'OBI:0003583']
+- mention: HepG2 cells
+  curie: Cellosaurus:CVCL_0027
+  label: Hep-G2
+  kind: cell_line
+  acceptable: ['CLO:0003704']
+- {mention: paracetamol, curie: 'CHEBI:46195', label: paracetamol, kind: chemical}
+- {mention: human, curie: 'NCBITaxon:9606', label: Homo sapiens, kind: organism}
+forbidden:
+- {curie: 'CL:0000182', reason: 'hepatocyte, a cell type; HepG2 is a named cell line and is grounded as one'}
+- {curie: 'MONDO:0018666', reason: "hepatoblastoma, the disease of HepG2's donor; the text is about a toxicity test, not this disease"}
+- {curie: 'MONDO:0007256', reason: 'hepatocellular carcinoma, often given as the origin of HepG2; a cell line origin is not what the text is about'}
+- {mention: test substance, reason: 'a placeholder; the substance is paracetamol, which is grounded once'}
+notes: >-
+  A test method: ground the assay itself, the test system (here a cell line, with its species) and the
+  test substance. The cell line is a cell_line, not the cell type it resembles, and the disease it was
+  derived from is not a finding of the text. Placeholder words stay ungrounded.
+tags: [test-method, in-vitro, cell-line, toxicology, nam]

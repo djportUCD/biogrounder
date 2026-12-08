@@ -34,7 +34,7 @@ out what it is, what it does, how it does it, and why it does it or why it matte
 
 Then you list the concepts that should be mapped to ontology terms:
 - Concepts named in the text (diseases, phenotypes, processes, functions, locations, anatomy, cell \
-types, chemicals, genes, organisms).
+types, cell lines, chemicals, genes, organisms).
 - Concepts the text clearly implies but does not name: for example the disease a described \
 mechanism causes, the GO process a described activity belongs to, or the phenotype a described \
 model shows. Mark those implied=true and quote the evidence that supports the inference. Only \
@@ -52,7 +52,9 @@ assay, a reporter gene assay), as opposed to what it measures; a medical_action 
 procedure or diagnostic test done to a patient (enzyme replacement therapy, bone marrow transplantation, \
 physical therapy), while a drug itself is a chemical; a genotype is zygosity or a genotype part \
 (homozygous, compound heterozygous, wild-type allele); a chromosome is a chromosome, arm or \
-cytogenetic band (22q11.2, chromosome 21).
+cytogenetic band (22q11.2, chromosome 21); a cell_line is a named, cultured line (A549, HepG2, HeLa, \
+THP-1, CHO-K1), with only its name as the query ("A549", not "A549 human lung epithelial cells"), \
+while a cell_type is a kind of cell found in the body (hepatocyte, T cell).
 
 Relations are the connection points: short subject-predicate-object statements such as \
 "CFTR | transports | chloride ion" or "loss of DMD | causes | muscle degeneration".
@@ -69,6 +71,12 @@ Rules:
 - Prefer an exact match. If only a broader or narrower term fits, you may pick it and say so in \
 match_type. Prefer the most specific term the text actually supports.
 - Read definitions, not just labels: a label match with the wrong meaning is wrong.
+- null is a good answer. If every candidate means something else than the text does (another sense of \
+the words, one ingredient of a mixture, a narrower thing the text does not say), pick null: a concept \
+left without an ID is better than a wrong ID.
+- A candidate marked `found by the shorter phrase` matches only the end of the concept's wording, so it \
+is broader than the concept. Pick it, with match_type broader, when the broader term is still true of \
+the text; otherwise pick null.
 - Candidates marked `dictionary: confirmed` were confirmed by a person for this phrase; prefer them \
 unless the text clearly means something else. `dictionary: learned` means the system picked this \
 mapping up from earlier use without a person checking it: treat it as a hint and weigh it against the \
@@ -165,7 +173,8 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
             syn = f" | synonyms: {'; '.join(c.synonyms[:6])}" if c.synonyms else ""
             prior = f" | dictionary: {c.prior} ({c.prior_note})" if c.prior else ""
             definition = f" | def: {c.definition[:280]}" if c.definition else ""
-            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}')
+            shorter = f' | found by the shorter phrase "{c.matched_as}"' if c.matched_as else ""
+            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}{shorter}')
     return "\n".join(lines)
 
 
@@ -274,6 +283,8 @@ class AnthropicBrain(Brain):
         import anthropic
 
         self._sdk = anthropic
+        self.mode = "json_schema"  # structured outputs, always
+        self.served_model = ""
         self.model = model
         self.effort = effort
         self.fallbacks = fallbacks
@@ -323,6 +334,7 @@ class AnthropicBrain(Brain):
             raise BrainError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
         except sdk.APIConnectionError as exc:
             raise BrainError("Could not reach the Anthropic API.") from exc
+        self.served_model = getattr(response, "model", "") or ""
         if response.stop_reason == "refusal":
             raise BrainError("The model declined this request.")
         if response.stop_reason == "max_tokens":
@@ -422,9 +434,14 @@ class OpenAICompatibleBrain(Brain):
     """Any model behind the OpenAI-compatible chat completions API.
 
     Structured output is asked for as a JSON schema; a server that refuses that gets JSON mode, and
-    then the schema in the prompt. Every answer is validated, and a wrong one is sent back once to fix."""
+    then the schema in the prompt. Every answer is validated, and a wrong one is sent back once to fix.
+
+    `extra_body` holds further top-level request fields, sent with every request. They differ by server and
+    model family (reasoning_effort, cache_salt, temperature, ...), so none is built in."""
 
     MODES = ("json_schema", "json_object", "prompt")
+    # What this class sets, and 'stream', which it cannot read: extra_body cannot set these.
+    OWN_FIELDS = ("model", "messages", "response_format", "stream")
 
     def __init__(
         self,
@@ -435,9 +452,12 @@ class OpenAICompatibleBrain(Brain):
         timeout: float = 300.0,
         max_tokens: int | None = None,
         client: httpx.AsyncClient | None = None,
+        extra_body: dict | None = None,
     ):
         self.provider, self.model, self.base = provider, model, base_url.rstrip("/")
         self.max_tokens = max_tokens
+        self.extra_body = {k: v for k, v in (extra_body or {}).items() if k not in self.OWN_FIELDS}
+        self.served_model = ""
         self.client = client or httpx.AsyncClient(timeout=timeout)
         if api_key:
             self.client.headers["Authorization"] = f"Bearer {api_key}"
@@ -488,9 +508,24 @@ class OpenAICompatibleBrain(Brain):
             raise BrainError(f"{self.provider.name} has no model loaded; load one or set BIOGROUNDER_MODEL.")
         self.model = available[0]  # a local server usually has the one model you loaded
 
+    def _said(self, r: httpx.Response) -> str:
+        """The start of a server's error text, without the values of the extra fields: a server may repeat a
+        rejected value, and one of them (cache_salt) is meant to stay private."""
+        text = r.text[:300]
+        for v in self.extra_body.values():
+            if isinstance(v, str) and len(v) > 3:
+                text = text.replace(v, "[value]")
+        return text
+
+    def _names_extra_field(self, text: str) -> bool:
+        """Does a refusal name one of the extra fields, and not the structured-output form?"""
+        if re.search(r"response_format|json_schema|json_object", text):
+            return False
+        return any(re.search(rf"(?<![\w]){re.escape(k)}(?![\w])", text) for k in self.extra_body)
+
     async def _chat(self, system: str, messages: list[dict], schema) -> str:
         while True:
-            body: dict = {"model": self.model}
+            body: dict = {**self.extra_body, "model": self.model}
             sys_text = system
             if self.mode == "json_schema":
                 body["response_format"] = {
@@ -509,12 +544,28 @@ class OpenAICompatibleBrain(Brain):
             body["messages"] = [{"role": "system", "content": sys_text}, *messages]
             r = await self._call("POST", "/chat/completions", json=body)
             if r.status_code in (400, 415, 422) and self.mode != "prompt":
+                if self._names_extra_field(r.text):
+                    # The server names one of the extra fields: that is the problem, not the output form.
+                    raise BrainError(
+                        f"{self.provider.name} refused a field from BIOGROUNDER_LLM_EXTRA_BODY "
+                        f"({r.status_code}): {self._said(r)}"
+                    )
                 # This server does not take that structured-output form: remember and use the next simpler one.
                 self.mode = self.MODES[self.MODES.index(self.mode) + 1]
                 continue
             if r.status_code >= 400:
-                raise BrainError(f"{self.provider.name} error {r.status_code}: {r.text[:300]}")
-            choice = (r.json().get("choices") or [{}])[0]
+                hint = (
+                    " If this is about a request field, check BIOGROUNDER_LLM_EXTRA_BODY."
+                    if self.extra_body and r.status_code in (400, 422)
+                    else ""
+                )
+                raise BrainError(f"{self.provider.name} error {r.status_code}: {self._said(r)}{hint}")
+            try:
+                answer = r.json()
+            except ValueError as exc:
+                raise BrainError(f"{self.provider.name} did not answer with JSON.") from exc
+            self.served_model = str(answer.get("model") or "")
+            choice = (answer.get("choices") or [{}])[0]
             message = choice.get("message") or {}
             if message.get("refusal"):
                 raise BrainError("The model declined this request.")
@@ -576,4 +627,14 @@ def make_brain(settings) -> Brain | None:
             f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
             f"`biogrounder keys set {provider.id}` (or set {provider.key_env})."
         )
-    return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens)
+    extra: dict = {}
+    if settings.llm_extra_body:
+        try:
+            extra = json.loads(settings.llm_extra_body)
+        except ValueError as exc:
+            raise BrainError(f"BIOGROUNDER_LLM_EXTRA_BODY is not valid JSON ({exc}).") from exc
+        if not isinstance(extra, dict):
+            raise BrainError(
+                'BIOGROUNDER_LLM_EXTRA_BODY must be a JSON object, for example {"reasoning_effort": "low"}.'
+            )
+    return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens, extra_body=extra)

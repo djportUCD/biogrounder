@@ -14,7 +14,7 @@ from .knowledge import KnowledgeStore
 from .models import Candidate, Grounding, Mention
 from .ols import OLSClient
 from .sources import SourceRegistry
-from .textsim import jaccard, normalize
+from .textsim import jaccard, normalize, shorter_forms
 
 CONFIRMED_BOOST = 2.0  # always above any learned boost: a person's word beats usage
 LEARNED_BOOST = 0.3  # similar wording
@@ -38,7 +38,18 @@ def _same_spelling(a: str, b: str) -> bool:
     return a != b and min(len(a), len(b)) >= 5 and _spelling_key(a) == _spelling_key(b)
 
 
+def _line_key(name: str) -> str:
+    """A cell line's name without 'cell' / 'cell line' after it and without spaces (on normalised text)."""
+    for tail in (" cell line", " cell", " line"):
+        name = name.removesuffix(tail)
+    return name.replace(" ", "")
+
+
 RANK_WEIGHT = 0.5  # weight of a source's own ranking against the name match (_fit)
+NAMED = 0.65  # a name match at least this good (label, synonym or spelling variant) means the phrase was found
+SHORTER_FIT = 0.35  # a term that names only the end of the phrase: below a good match on the whole phrase
+# Kinds whose names do not end in the thing named ('A549 cells', 'Lep gene', '22q11.2 deletion').
+NO_SHORTER = frozenset({"gene", "cell_line", "chromosome", "genotype"})
 
 
 class Grounder:
@@ -59,7 +70,7 @@ class Grounder:
         )[:4]
 
         tasks, labels = [], []
-        ols_ontos = [o for o in ontos if o != "ncbigene"]
+        ols_ontos = self.sources.in_ols(ontos)
         if ols_ontos:
             tasks += [self.ols.search(q, ols_ontos, rows=10) for q in queries]
             labels += [f"'{q}' in {','.join(ols_ontos)}" for q in queries]
@@ -110,6 +121,10 @@ class Grounder:
                 RANK_WEIGHT * c.score + self._fit(c, norm_queries, ontos) + 0.1 * min(hits[curie] - 1, 4), 4
             )
 
+        named = max((self._lexical(c, norm_queries) for c in merged.values()), default=0.0) >= NAMED
+        if ols_ontos and not named and mention.kind not in NO_SHORTER:
+            helper_notes += await self._add_shorter(mention, queries, ols_ontos, ontos, merged)
+
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
         ranked = sorted(merged.values(), key=lambda c: -c.score)
@@ -118,6 +133,36 @@ class Grounder:
         # Never drop a dictionary hit for this phrase.
         top += [c for c in ranked[limit:] if c.prior in ("confirmed", "learned")]
         return Grounding(mention=mention, candidates=top, warnings=warnings, helper_notes=helper_notes)
+
+    async def _add_shorter(
+        self, mention: Mention, queries: list[str], ols_ontos: list[str], ontos: list[str], merged: dict[str, Candidate]
+    ) -> list[str]:
+        """No term is named by the whole phrase, so look for one named by its end: 'hepatocyte' for 'primary
+        rat hepatocytes', 'blood' for 'human peripheral blood'. Only an exact label or synonym counts, and only
+        the longest form that has one is used. Such a term is broader than the phrase and is marked `matched_as`.
+
+        The model is asked for search strings, but must not be relied on to offer the bare head word."""
+        forms = list(dict.fromkeys(f for q in (mention.query, mention.text) if q for f in shorter_forms(q)))
+        forms = sorted((f for f in forms if f not in queries), key=lambda f: -len(f.split()))[:6]
+        if not forms:
+            return []
+        results = await asyncio.gather(*(self.ols.search(f, ols_ontos, rows=5) for f in forms), return_exceptions=True)
+        notes: list[str] = []
+        for form, res in zip(forms, results, strict=True):
+            if isinstance(res, BaseException):
+                notes.append(f"search '{form}' (a shorter form) failed ({type(res).__name__})")
+                continue
+            named = [c for c in res if self._lexical(c, {normalize(form)}) >= NAMED]
+            if not named:
+                continue
+            for c in named:
+                c.matched_as = form
+                c.score = round(RANK_WEIGHT * c.score + SHORTER_FIT + self._onto_bonus(c, ontos), 4)
+                have = merged.get(c.curie)
+                if have is None or have.score < c.score:
+                    merged[c.curie] = c.model_copy()
+            break
+        return notes
 
     @staticmethod
     def _merge(merged: dict[str, Candidate], c: Candidate) -> None:
@@ -136,21 +181,34 @@ class Grounder:
             have.source = ",".join([*sources, c.source])
 
     @staticmethod
-    def _fit(c: Candidate, norm_queries: set[str], ontos: list[str]) -> float:
-        """How well a candidate's label/synonyms match the searched wording, plus ontology preference."""
+    def _lexical(c: Candidate, norm_queries: set[str]) -> float:
+        """How well a candidate's label or synonyms match the searched wording, 0 to 1."""
         label_n = normalize(c.label.split(":")[0] if c.ontology == "ncbigene" else c.label)
+        if c.ontology in ("clo", "cellosaurus"):
+            # One cell line is written many ways: 'Hep-G2', 'Hep G2 cell', 'HepG2 cells'.
+            wanted = {_line_key(q) for q in norm_queries}
+            if _line_key(label_n) in wanted:
+                return 1.0
+            if any(_line_key(normalize(s)) in wanted for s in c.synonyms):
+                return 0.7
         if label_n in norm_queries:
-            lexical = 1.0
-        elif any(normalize(s) in norm_queries for s in c.synonyms):
-            lexical = 0.7
-        elif any(_same_spelling(n, q) for n in (label_n, *map(normalize, c.synonyms)) for q in norm_queries):
-            lexical = 0.65  # a spelling variant: indometacin / indomethacin, aciclovir / acyclovir
-        else:
-            lexical = 0.5 * max((jaccard(label_n, q) for q in norm_queries), default=0.0)
-        onto_bonus = 0.0
-        if c.ontology in ontos:
-            onto_bonus = 0.15 * (len(ontos) - ontos.index(c.ontology)) / len(ontos)
-        return lexical + onto_bonus
+            return 1.0
+        if any(normalize(s) in norm_queries for s in c.synonyms):
+            return 0.7
+        if any(_same_spelling(n, q) for n in (label_n, *map(normalize, c.synonyms)) for q in norm_queries):
+            return 0.65  # a spelling variant: indometacin / indomethacin, aciclovir / acyclovir
+        return 0.5 * max((jaccard(label_n, q) for q in norm_queries), default=0.0)
+
+    @staticmethod
+    def _onto_bonus(c: Candidate, ontos: list[str]) -> float:
+        if c.ontology not in ontos:
+            return 0.0
+        return 0.15 * (len(ontos) - ontos.index(c.ontology)) / len(ontos)
+
+    @classmethod
+    def _fit(cls, c: Candidate, norm_queries: set[str], ontos: list[str]) -> float:
+        """How well a candidate's label/synonyms match the searched wording, plus ontology preference."""
+        return cls._lexical(c, norm_queries) + cls._onto_bonus(c, ontos)
 
     async def _apply_priors(
         self, mention: Mention, merged: dict[str, Candidate], norm_queries: set[str], ontos: list[str]

@@ -9,17 +9,16 @@ or a child of the expected term instead of the term itself.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 
 from .models import Annotation, Example, TextSupport
-
-_NON_WORD = re.compile(r"[^0-9a-z]+")
+from .textsim import normalize, plain
 
 
 def norm(text: str) -> str:
-    """Lower case, punctuation and runs of spaces turned into single spaces."""
-    return _NON_WORD.sub(" ", text.lower()).strip()
+    """Lower case, punctuation turned into spaces, plurals folded, accents removed and Greek letters spelled
+    out (the same folding the search uses): 'Goblet cells' and 'goblet cell' compare equal."""
+    return normalize(text)
 
 
 def _contains(haystack: str, needle: str) -> bool:
@@ -28,17 +27,45 @@ def _contains(haystack: str, needle: str) -> bool:
     return bool(n) and f" {n} " in f" {haystack} "
 
 
-def text_support(text: str, label: str | None, synonyms: Iterable[str], evidence: str, implied: bool) -> TextSupport:
+def _names(text: str, folded: str, name: str) -> bool:
+    """Is this label or synonym in the text? For a short acronym the plural is not folded: 'AIDS' is not the
+    plural of 'aid', nor 'ARMS' of 'arm'. Case is still ignored, as a gene symbol's differs by species."""
+    if 1 < len(name) <= 5 and name.isupper() and name.isalnum():
+        return f" {plain(name)} " in f" {plain(text)} "
+    return _contains(folded, name)
+
+
+def text_support(
+    text: str, label: str | None, synonyms: Iterable[str], evidence: str, implied: bool, mention: str = ""
+) -> TextSupport:
     """Where the text supports a chosen term, word for word. No model is involved, so this can't be fooled
-    by a confident rationale: a quote the model gave that is not in the text counts for nothing."""
+    by a confident rationale: a quote the model gave that is not in the text counts for nothing.
+
+    'mention' is the weakest support: the words the term was chosen for are in the text, but the term's own
+    names are not ('mice' for Mus musculus). It shows the concept was not made up; whether the term is the
+    right one for those words is for the choosing step and check_support to say."""
     t = norm(text)
-    if label and _contains(t, label):
+    if label and _names(text, t, label):
         return "label"
-    if any(_contains(t, s) for s in synonyms if len(norm(s)) > 2):
+    if any(_names(text, t, s) for s in synonyms if len(norm(s)) > 2):
         return "synonym"
     if evidence and _contains(t, evidence):
         return "quote"
-    return "implied" if implied else "none"
+    if implied:
+        return "implied"
+    return "mention" if mention and _contains(t, mention) else "none"
+
+
+# Strongest first. 'annotator' is set by the pipeline when an outside text annotator found the same ID.
+SUPPORT_ORDER = ("label", "synonym", "quote", "annotator", "mention", "implied", "none")
+
+
+def unsupported_reason(a: Annotation) -> str:
+    """The review reason for a chosen term that nothing in the text supports."""
+    quote = " The quoted evidence is not in the text either." if a.evidence else ""
+    return (
+        f"'{a.mention}' -> {a.curie}: the text contains neither these words nor the term's label or a synonym." + quote
+    )
 
 
 # ---------------------------------------------------------------- scoring one answer against an example
@@ -117,7 +144,8 @@ def score_example(
             forbidden_found.append({"curie": f.curie, "reason": f.reason})
         elif f.mention and not f.curie:
             for a in chosen:
-                if norm(f.mention) and (norm(f.mention) == norm(a.mention) or _contains(norm(a.mention), f.mention)):
+                # Every phrase of the text that was given this ID counts, not only the one the annotation is named for.
+                if norm(f.mention) and any(_contains(norm(m), f.mention) for m in (a.mention, *a.other_mentions)):
                     forbidden_found.append({"mention": f.mention, "grounded_as": a.curie, "reason": f.reason})
 
     extra = sorted(predicted - used)
@@ -212,5 +240,5 @@ SCORING_NOTE = (
     "'extra' terms are not necessarily wrong: examples list the key terms, not every possible one; "
     "'near' says how an extra term relates to a missed one (broader, narrower, sibling in the ontology; "
     "similar: close by Monarch semantic similarity, e.g. the mouse term for a human one). "
-    "unsupported_by_text: chosen terms whose label, synonyms and quoted evidence are all absent from the text."
+    "unsupported_by_text: chosen terms the text does not support word for word (text_support 'none')."
 )

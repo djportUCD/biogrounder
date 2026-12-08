@@ -27,6 +27,9 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    - Mouse or other model organism: phenotypes go to MP, genes to the mouse ortholog, and the human
      disease the model represents to MONDO (implied, if only hinted at).
    - A negated finding ("no seizures", "without cardiomyopathy") gets no ID.
+   - A named cell line (A549, HepG2, HeLa) has the kind `cell_line`, not `cell_type`, and its query
+     is only the name. The species, tissue and donor's disease it came from are returned as its
+     origin; don't add them as concepts unless the text is about them.
    - A single gene product's activity is a molecular_function; what the cell achieves with it is a
      biological_process. Ground both when the text supports both.
 
@@ -34,6 +37,8 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
 
 1. `ground_terms` with all the concepts at once. Each comes back with ranked candidates: label,
    synonyms, definition, and any dictionary verdict (confirmed > learned; never pick a rejected one).
+   A candidate with `matched_as` was found by a shorter form of your phrase ("hepatocytes" for
+   "primary rat hepatocytes"): it is broader than the phrase, so give it `match_type: broader`.
 2. Choose by **definition**, not label. Pick the most specific term the text supports, and no more
    specific than that. If nothing fits, choose none.
 3. Nothing fits? `list_sources`, then `ask_source` with a helper suited to the concept, then
@@ -44,8 +49,12 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
 ## 4. Check it backward
 
 1. Read each term's `id_check` (valid / replaced / obsolete / unverified) and `text_support`
-   (label / synonym / quote / implied / none). `none` means the quoted evidence is not in the text:
-   look again.
+   (label / synonym / quote / annotator / mention / implied / none; `annotator` is set only when
+   the server's own model did the analysis). `mention` means only the words
+   you chose it for are in the text, not the term's own names: check the definition. `none` means
+   nothing in the text supports it: look again.
+   Read `notes` too: phrases left without an ID, two phrases given one ID, a gene shown for another
+   species than the text's. They are told to you, and are not by themselves reasons for review.
 2. `check_support(run_id)`: each ID is read back from its ontology (label, definition, synonyms,
    parents). Judge whether the text really says that: exact, broader, narrower, related or
    unsupported. With a server-side model it judges for you; still read its verdicts.

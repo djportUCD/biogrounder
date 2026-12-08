@@ -50,8 +50,12 @@ checkout.
   `unverified` (the ontology service did not answer). An ID that does not exist is dropped. So is
   an ID the model chose that was not among the search results. These follow OntoGPT's term validation.
 - **`text_support`** on each term: is its `label`, a `synonym`, or the model's `quote` really in the
-  text, word for word? `implied` concepts are not named, by design. `none` means the model's own
-  quote is not in the text, and the run goes to the review queue.
+  text, word for word (plurals, accents and Greek letters folded)? Two weaker levels follow:
+  `annotator` (an outside text annotator found the same ID in the text; set when the server's own
+  model does the analysis, which is when the annotators run) and `mention` (only the
+  words the term was chosen for are in the text, as with "mice" for *Mus musculus*). `implied`
+  concepts are not named, by design. `none` means the text holds none of these, and the run goes
+  to the review queue.
 
 ## The backward check
 

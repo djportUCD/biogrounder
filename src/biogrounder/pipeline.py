@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
+import re
+import time
 from typing import ClassVar
 
 from .brain import Brain, BrainError, make_brain
 from .config import Settings
-from .genes import GeneClient
-from .grounding import Grounder
+from .genes import _TAXA, GeneClient
+from .grounding import NO_SHORTER, Grounder
 from .identifiers import IdentifierFinder, codes_from_xrefs
 from .knowledge import KnowledgeStore, now
 from .models import (
@@ -24,8 +27,17 @@ from .models import (
 )
 from .ols import OLSClient, ontology_for_curie
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
-from .textsim import normalize
-from .validation import SCORING_NOTE, SIMILAR, norm, score_example, summarize, text_support
+from .textsim import named_by_end, normalize
+from .validation import (
+    SCORING_NOTE,
+    SIMILAR,
+    SUPPORT_ORDER,
+    norm,
+    score_example,
+    summarize,
+    text_support,
+    unsupported_reason,
+)
 
 
 def _replacement_curie(replaced_by: str | None) -> str | None:
@@ -176,6 +188,7 @@ class Engine:
         text = text.strip()
         if not text:
             raise ValueError("text is empty")
+        started = time.perf_counter()
         examples = self.store.similar_examples(text, exclude=exclude_examples)
         guidelines = self.store.list_guidelines()
         dictionary = self.store.entries_in_text(text)
@@ -183,12 +196,16 @@ class Engine:
         # Fast annotators (e.g. BioPortal) inform the reading; slow ones (PubTator) run alongside it.
         fast = await self.sources.annotate(text, fast_only=True)
         slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True))
+        clock = [time.perf_counter()]
         try:
             reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
+            clock.append(time.perf_counter())
             mentions = _dedupe_mentions(reading.mentions)
             groundings = await self.grounder.ground_many(mentions)
+            clock.append(time.perf_counter())
             ontologies = [self.store.ontologies_for(m.kind) for m in mentions]
             adjudication = await self.brain.choose(text, reading, groundings, ontologies, examples, guidelines)
+            clock.append(time.perf_counter())
         except BaseException:
             if slow is not None:
                 slow.cancel()
@@ -207,7 +224,7 @@ class Engine:
                     "curie": d.curie if d else None,
                     "match_type": d.match_type if d else "none",
                     "confidence": d.confidence if d else 0.0,
-                    "rationale": d.rationale if d else "no decision returned",
+                    "rationale": d.rationale if d else NO_DECISION,
                 }
             )
         try:
@@ -227,18 +244,42 @@ class Engine:
             if slow is not None:
                 slow.cancel()
             raise
+        clock.append(time.perf_counter())
         for g in groundings:
             for w in g.warnings:
                 result.review_reasons.append(f"'{g.mention.text}': {w}")
         lit_cfg = self.store.config.get("literature") or {}
 
+        spans: dict[str, float] = {}
+
+        async def timed(name: str, coro):
+            t = time.perf_counter()
+            try:
+                return await coro
+            finally:
+                spans[name] = round(time.perf_counter() - t, 1)
+
         async def wait_for_scan() -> dict:
+            """The slow text scan (PubTator is a queue: often 1-2 minutes) gets scan_wait_seconds counted from
+            the start of the analysis, not on top of it. After that the answer goes out without it, and says so."""
             if slow is None:
                 return {"hints": []}
+            limit = float(lit_cfg.get("scan_wait_seconds", 120))
             try:
-                return await asyncio.wait_for(slow, timeout=float(lit_cfg.get("scan_wait_seconds", 120)))
-            except TimeoutError, Exception:
-                return {"hints": [], "warnings": ["slow text annotator did not finish"]}
+                return await asyncio.wait_for(slow, timeout=max(0.0, limit - (time.perf_counter() - started)))
+            except TimeoutError:
+                return {
+                    "hints": [],
+                    "warnings": [
+                        f"had not answered {limit:.0f} s into the analysis (literature.scan_wait_seconds in "
+                        "config.yaml), so its terms are not in this answer"
+                    ],
+                }
+            except Exception as exc:
+                return {
+                    "hints": [],
+                    "warnings": [f"failed ({type(exc).__name__}), so its terms are not in this answer"],
+                }
 
         async def connect() -> list[dict]:
             if light or not lit_cfg.get("connections_in_analysis", True):
@@ -250,15 +291,30 @@ class Engine:
             except Exception:
                 return []
 
-        late, connections = await asyncio.gather(wait_for_scan(), connect())  # independent: run together
+        late, connections = await asyncio.gather(  # independent: run together
+            timed("scan_wait", wait_for_scan()), timed("connect", connect())
+        )
         result.literature_connections = connections
+        result.notes += [f"slow text scan: {w}" for w in late.get("warnings", [])]
         result.outside_annotations = fast.get("hints", []) + late.get("hints", [])
         grounded = {a.curie for a in result.annotations if a.curie}
         missed = [h for h in result.outside_annotations if h["curie"] not in grounded and ":?" not in h["curie"]]
         if missed:
             result.possibly_missed = list({h["curie"]: h for h in missed}.values())[:30]
-        if result.review_reasons:
-            result.status = "needs_review"
+        # An outside annotator that found the same ID in this text is support the term's own names did not give.
+        found_outside = {h["curie"] for h in result.outside_annotations}
+        for a in result.annotations:
+            if a.curie in found_outside and a.text_support in ("none", "mention"):
+                if a.text_support == "none":
+                    gone = unsupported_reason(a)
+                    result.review_reasons = [r for r in result.review_reasons if r != gone]
+                a.text_support = "annotator"
+        result.status = "needs_review" if result.review_reasons else "auto"
+        steps = ("read", "retrieve", "choose", "verify")
+        result.timings = {s: round(b - a, 1) for s, (a, b) in zip(steps, itertools.pairwise(clock), strict=True)}
+        result.timings |= {**spans, "total": round(time.perf_counter() - started, 1)}
+        result.structured_output = getattr(self.brain, "mode", "") or ""
+        result.model_served = getattr(self.brain, "served_model", "") or ""
         if save:
             result.learned = self.learn_from(result, source="usage")
             self.store.save_run(result)
@@ -322,13 +378,16 @@ class Engine:
         crosswalk_targets: dict = cfg.get("crosswalk", {})
         systems: dict = cfg.get("code_systems") or {}
         reasons: list[str] = []
+        notes: list[str] = []
 
         def unverified(ann: Annotation, chosen, exc: Exception) -> Annotation:
             """The lookup failed (outage), so the ID is kept as chosen, marked unverified, and sent for review."""
             ann.id_check = "unverified"
             if chosen is not None:
                 ann.label, ann.ontology = chosen.label, chosen.ontology
-                ann.text_support = text_support(text, chosen.label, chosen.synonyms, ann.evidence, ann.implied)
+                ann.text_support = text_support(
+                    text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention
+                )
             reasons.append(
                 f"'{ann.mention}': {ann.curie} could not be verified ({type(exc).__name__}; the service may be "
                 "down); kept for review"
@@ -359,6 +418,11 @@ class Engine:
                 ann.rationale = f"[dropped {ann.curie}: not among retrieved candidates] {ann.rationale}"
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
+            if chosen is not None and chosen.matched_as:
+                # Only the end of the phrase names this term ('hepatocytes' in 'primary rat hepatocytes').
+                if ann.match_type == "exact":
+                    ann.match_type = "broader"
+                ann.rationale = f"[found by the shorter phrase '{chosen.matched_as}'] {ann.rationale}"
             if ann.curie.startswith("NCBIGene:"):  # genes come from MyGene.info, not OLS
                 gene = chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None
                 if gene is None:
@@ -375,7 +439,7 @@ class Engine:
                 ann.id_check = "valid"
                 symbol, _, name = gene.label.partition(":")
                 names = [symbol.split("(")[0].strip(), name.strip(), *gene.synonyms]
-                ann.text_support = text_support(text, None, names, ann.evidence, ann.implied)
+                ann.text_support = text_support(text, None, names, ann.evidence, ann.implied, ann.mention)
                 ann.codes = codes_from_xrefs([ann.curie, *gene.xrefs], systems)
                 ann.sources = chosen.source.split(",") if chosen is not None else []
                 await self.add_monarch(ann, systems)
@@ -388,9 +452,11 @@ class Engine:
             if term is None:
                 if chosen is not None:  # the search found it, the lookup did not (an ID quirk); trust the hit
                     ann.label, ann.ontology, ann.id_check = chosen.label, chosen.ontology, "unverified"
-                    ann.text_support = text_support(text, chosen.label, chosen.synonyms, ann.evidence, ann.implied)
+                    ann.text_support = text_support(
+                        text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention
+                    )
                     return ann
-                reasons.append(f"'{ann.mention}': {ann.curie} not found in the ontology service; dropped")
+                reasons.append(f"'{ann.mention}': {ann.curie} not found at its source; dropped")
                 ann.rationale = f"[dropped {ann.curie}: not found] {ann.rationale}"
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
@@ -413,14 +479,24 @@ class Engine:
                     )
                     ann.confidence, ann.id_check = min(ann.confidence, 0.3), "obsolete"
             ann.label, ann.ontology = term.label, term.ontology
+            if ann.match_type == "exact" and ann.kind not in NO_SHORTER and not (chosen and chosen.matched_as):
+                # The same rule without the search's word for it: an answer the calling AI built from
+                # ground_terms, or a query that already was the head word. A term named only by the end of
+                # the phrase is broader than the phrase, whatever the answer called it.
+                form = named_by_end(ann.mention, [term.label, *term.synonyms])
+                if form:
+                    ann.match_type = "broader"
+                    ann.rationale = f"[only the shorter phrase '{form}' names this term] {ann.rationale}"
             ann.text_support = text_support(
                 text,
                 term.label,
                 [*term.synonyms, *(chosen.synonyms if chosen is not None else [])],
                 ann.evidence,
                 ann.implied,
+                ann.mention,
             )
             ann.sources = chosen.source.split(",") if chosen is not None else []
+            ann.related = [dict(r) for r in term.related]  # e.g. what a cell line was derived from
             targets = crosswalk_targets.get(ontology_for_curie(ann.curie), [])
             xrefs: list[str] = []
             for t in targets:
@@ -435,17 +511,21 @@ class Engine:
         annotations, identifiers = await asyncio.gather(
             asyncio.gather(*(build(i, p) for i, p in enumerate(picks))), self.identifiers.resolve(text)
         )
-        annotations = list(annotations)
+        annotations = _merge_same_id(list(annotations), notes)
+        notes += _species_notes(annotations, str(cfg.get("gene_species", "human,mouse")))
+        # A phrase left without an ID is reported, but is not by itself a reason for a person to look:
+        # a doubtful ID is. Set review_ungrounded: true in config.yaml to send those runs to review too.
+        ungrounded = reasons if cfg.get("review_ungrounded", False) else notes
         for a in annotations:
             if a.curie and a.confidence < threshold:
                 reasons.append(f"'{a.mention}' -> {a.curie} has low confidence ({a.confidence:.2f})")
             if a.curie and a.text_support == "none":
-                reasons.append(
-                    f"'{a.mention}' -> {a.curie}: neither its label, its synonyms nor the quoted evidence "
-                    "appear in the text"
-                )
-            if not a.curie and not a.implied:
-                reasons.append(f"'{a.mention}' could not be grounded")
+                reasons.append(unsupported_reason(a))
+            if not a.curie and a.rationale == NO_DECISION:
+                # Not a decision to leave it out: the model's answer stopped short, so a person should look.
+                reasons.append(f"'{a.mention}': the model returned no decision for it")
+            elif not a.curie and not a.implied:
+                ungrounded.append(f"'{a.mention}' could not be grounded")
         return AnalysisResult(
             run_id=self.store.new_run_id(),
             created=now(),
@@ -458,6 +538,7 @@ class Engine:
             annotations=annotations,
             status="needs_review" if reasons else "auto",
             review_reasons=list(dict.fromkeys(reasons)),
+            notes=list(dict.fromkeys(notes)),
             brain=brain,
             examples_used=examples_used,
             identifiers_in_text=identifiers,
@@ -809,6 +890,7 @@ class Engine:
                 "run_id": res.run_id,
                 "status": res.status,
                 "review_reasons": res.review_reasons,
+                "notes": res.notes,
             }
         scan_id = self.sources.start_scan(text) if self.sources.annotators_active() else None
         return {
@@ -823,7 +905,8 @@ class Engine:
             "steps": [
                 "1. Read the text: what it is, what it does (function), how (mechanism), why, and the connection points.",
                 "2. List every concept worth an ID - diseases, phenotypes, genes, functions/processes, pathways, "
-                "tissues/anatomy, cell types, chemicals, organisms, assays - named or clearly implied.",
+                "tissues/anatomy, cell types, cell lines (kind cell_line: A549, HepG2), chemicals, organisms, assays - "
+                "named or clearly implied.",
                 "3. ground_terms with them; choose IDs only from the candidates. Use ask_source for hard ones.",
                 "4. record_analysis: IDs are verified, medical codes (OMIM, ICD, MeSH, UMLS, SNOMED CT, ...) are added, "
                 "and the answer comes back grouped by category under 'references'.",
@@ -849,6 +932,8 @@ class Engine:
             if not a.curie or a.implied or a.match_type != "exact" or a.confidence < min_conf:
                 continue
             if f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
+                continue
+            if a.text_support in ("none", "annotator"):  # the phrase is not in the text: nothing to learn it from
                 continue
             if a.label and normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) == normalize(
                 a.mention
@@ -910,7 +995,18 @@ class Engine:
             kind = c.kind
             ann = None
             if run:
-                ann = next((a for a in run.annotations if a.mention.lower() == c.mention.lower()), None)
+                said = c.mention.lower()
+                ann = next((a for a in run.annotations if a.mention.lower() == said), None)
+                if ann is None:
+                    # The phrase may be listed under another phrase that was given the same ID.
+                    host = next((a for a in run.annotations if said in map(str.lower, a.other_mentions)), None)
+                    if host is not None:
+                        kind = kind or host.kind
+                        if (c.correct_curie and c.correct_curie != host.curie) or c.wrong_curie == host.curie:
+                            # The correction is about this phrase only: give it its own annotation to correct.
+                            host.other_mentions = [m for m in host.other_mentions if m.lower() != said]
+                            ann = host.model_copy(update={"mention": c.mention, "other_mentions": []}, deep=True)
+                            run.annotations.append(ann)
                 kind = kind or (ann.kind if ann else None)
             if c.wrong_curie:
                 e, _ = self.store.upsert_entry(c.mention, c.wrong_curie, "rejected", "curator", kind, note=c.note)
@@ -1378,6 +1474,74 @@ class Engine:
             "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
             "is checked word for word against the text.",
         }
+
+
+def _merge_same_id(annotations: list[Annotation], notes: list[str]) -> list[Annotation]:
+    """One annotation per ID. When two phrases of a text were given the same ID, the better supported one
+    stays (then the one named in the text, then the more confident) and lists the other's words."""
+    kept: dict[str, int] = {}
+    out: list[Annotation] = []
+
+    def strength(a: Annotation) -> tuple:
+        return (SUPPORT_ORDER.index(a.text_support or "none"), a.implied, -a.confidence)
+
+    for a in annotations:
+        if not a.curie or a.curie not in kept:
+            if a.curie:
+                kept[a.curie] = len(out)
+            out.append(a)
+            continue
+        i = kept[a.curie]
+        winner, other = (a, out[i]) if strength(a) < strength(out[i]) else (out[i], a)
+        words = [other.mention, *other.other_mentions, *winner.other_mentions]
+        winner.other_mentions = [w for w in dict.fromkeys(words) if w and norm(w) != norm(winner.mention)]
+        out[i] = winner
+        if norm(winner.mention) != norm(other.mention):
+            notes.append(f"'{winner.mention}' and '{other.mention}' were both grounded to {a.curie}; it is listed once")
+    return out
+
+
+NO_DECISION = "no decision returned"  # the rationale of a mention the model's answer did not cover
+_GENE_SPECIES = re.compile(r"\(([^)]+)\)")
+# A text's organism may be grounded to the genus ('Mus <genus>'), which is still that species for this purpose.
+_GENUS = {"homo": "human", "mus": "mouse", "rattus": "rat", "danio": "zebrafish", "drosophila": "fly"}
+
+
+def _species_notes(annotations: list[Annotation], gene_species: str) -> list[str]:
+    """Say so when a gene is shown for another species than the text's, because the text's species is not
+    among those genes are searched in (config.yaml gene_species): 'Bsep' in rat hepatocytes comes back as the
+    mouse gene. The nearest searched species' gene is still useful; passing it off as the text's is not."""
+    searched = {s.strip().lower() for s in gene_species.split(",") if s.strip()}
+    in_text: set[str] = set()  # species the text names, by the short names gene labels use
+    unsearched: dict[str, str] = {}
+    for a in annotations:
+        if a.kind != "organism" or not a.curie or not a.curie.startswith("NCBITaxon:"):
+            continue
+        taxon = a.curie.split(":", 1)[1]
+        in_text.add(f"taxon {taxon}")  # how a gene label names a species that has no short name
+        genus = (a.label or "").split(" ")[0].lower()
+        name = (_TAXA.get(int(taxon)) if taxon.isdigit() else None) or _GENUS.get(genus)
+        if name is None:
+            # A virus, a bacterium, a plant, or an animal gene search has no name for. A text that names one
+            # is usually about a host's genes ('ACE2' beside SARS-CoV-2), so nothing is said about it.
+            continue
+        in_text.add(name)
+        if name not in searched and taxon not in searched:
+            unsearched[name] = a.label or a.curie
+    if not unsearched:
+        return []
+    notes = []
+    which = ", ".join(sorted(unsearched.values()))
+    for a in annotations:
+        m = _GENE_SPECIES.search((a.label or "").split(":")[0]) if a.kind == "gene" and a.curie else None
+        if m is None or m.group(1) in in_text:
+            continue
+        a.rationale = f"[the {m.group(1)} gene: genes are not searched in {which}] {a.rationale}"
+        notes.append(
+            f"'{a.mention}' -> {a.curie} is the {m.group(1)} gene. The text names {which}, and genes are searched "
+            f"only in {gene_species} (gene_species in config.yaml)."
+        )
+    return notes
 
 
 def _dedupe_mentions(mentions: list[Mention]) -> list[Mention]:

@@ -7,7 +7,7 @@
 #
 # Fields
 #   adapter     how the code talks to it: ols, mygene, mychem, mydisease, monarch, reactome,
-#               ncbi_taxonomy, pubtator, bioportal, or rest_json (a generic JSON API you
+#               ncbi_taxonomy, cellosaurus, pubtator, bioportal, or rest_json (a generic JSON API you
 #               describe entirely in params; see the uniprot entry below for a template)
 #   enabled     used automatically during grounding for the kinds listed
 #   kinds       which concept kinds it is asked about (see kind_ontologies in config.yaml)
@@ -226,6 +226,25 @@ sources:
       required: false
       how_to_get: Optional. A free NCBI account key (https://www.ncbi.nlm.nih.gov/account/settings/) raises the limit from 3 to 10 requests/second.
     terms: Free. NCBI usage policy applies; taxonomy data are public domain.
+
+  - id: cellosaurus
+    name: Cellosaurus (SIB Swiss Institute of Bioinformatics)
+    adapter: cellosaurus
+    enabled: true
+    url: https://api.cellosaurus.org
+    docs: https://api.cellosaurus.org
+    helps_with: >-
+      Named cell lines (A549, HepG2, HeLa, THP-1, CHO-K1, BeWo b30) to their Cellosaurus accession
+      (CVCL_...), the ID journals ask for as an RRID. Returns only a line whose name or synonym is
+      the query, with its species, the tissue it was derived from and the donor's disease as
+      "related" facts about the line's origin.
+    good_for: [cell line names in any spelling (HepG2, Hep G2, Hep-G2), telling a cell line from a cell type]
+    not_for: [cell types (hepatocyte, T cell), primary cells, commercial tissue models that are not cell lines]
+    kinds: [cell_line]
+    returns: [Cellosaurus (Cellosaurus:CVCL_...)]
+    own_ids: [Cellosaurus]
+    rate_limit: 3
+    terms: Free, no key. Cellosaurus is CC BY 4.0; cite Bairoch A. (2018) J. Biomol. Tech. 29:25-38.
 
   - id: pubtator
     name: NCBI PubTator3 entity lookup

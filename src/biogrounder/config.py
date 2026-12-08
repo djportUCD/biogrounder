@@ -65,6 +65,9 @@ class Settings:
     max_tokens: int | None = field(
         default_factory=lambda: int(v) if (v := os.environ.get("BIOGROUNDER_MAX_TOKENS", "").strip()) else None
     )
+    # OpenAI-compatible servers only: a JSON object of further request fields, sent with every request, for
+    # what differs by server and model family, e.g. {"reasoning_effort": "low", "cache_salt": "..."}.
+    llm_extra_body: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_LLM_EXTRA_BODY", "").strip())
     effort: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_EFFORT", "high"))  # Claude only
     # Claude only: "default" lets the API re-run a declined request on a fallback model; "off" disables it.
     fallbacks: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_FALLBACKS", "default"))

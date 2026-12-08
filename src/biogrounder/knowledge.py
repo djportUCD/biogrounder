@@ -36,6 +36,7 @@ DEFAULT_CONFIG: dict = {
         "pathway": ["go"],
         "anatomy": ["uberon"],
         "cell_type": ["cl"],
+        "cell_line": ["cellosaurus", "clo"],
         "chemical": ["chebi"],
         "gene": ["ncbigene"],
         "organism": ["ncbitaxon"],
@@ -47,6 +48,7 @@ DEFAULT_CONFIG: dict = {
     },
     "crosswalk": {"mondo": ["DOID"], "doid": ["MONDO"]},
     "review_threshold": 0.6,
+    "review_ungrounded": False,
     "examples_per_request": 3,
     "candidates_per_mention": 8,
     "gene_species": "human,mouse",
@@ -141,11 +143,27 @@ class KnowledgeStore:
         """The catalogue entries (cached until sources.yaml changes; do not modify them)."""
         path = self.root / "sources.yaml"
 
-        def read(exists: bool) -> list[dict]:
-            data = (_load_yaml(path.read_text(encoding="utf-8")) or {}) if exists else {}
+        def entries(p: Path) -> list[dict]:
+            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
             return [s for s in data.get("sources") or [] if isinstance(s, dict) and s.get("id")]
 
+        def read(exists: bool) -> list[dict]:
+            return self._with_newer_sources(entries(path) if exists else [], entries)
+
         return self._cached(path, read)
+
+    def _with_newer_sources(self, have: list[dict], entries) -> list[dict]:
+        """A folder seeded by an earlier release keeps its own sources.yaml, so a source a later release adds
+        (Cellosaurus, for cell lines) would never reach it. Such a source is taken from the installed package:
+        one that is in the package's catalogue, not in this folder's, and not in the copy this folder was
+        seeded from, so a source the person removed stays removed."""
+        from . import config
+
+        seeded, packaged = self.root / config.SHIPPED / "sources.yaml", config.SEED_KNOWLEDGE / "sources.yaml"
+        if not seeded.exists() or not packaged.exists():
+            return have
+        known = {s["id"] for s in have} | {s["id"] for s in entries(seeded)}
+        return have + [s for s in entries(packaged) if s["id"] not in known]
 
     def update_source(self, source_id: str, changes: dict) -> dict | None:
         """Edit one catalogue entry in place, keeping the file's header comments."""

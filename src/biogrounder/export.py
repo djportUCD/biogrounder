@@ -23,6 +23,7 @@ CATEGORY = {
     "pathway": "biolink:Pathway",
     "anatomy": "biolink:AnatomicalEntity",
     "cell_type": "biolink:Cell",
+    "cell_line": "biolink:CellLine",
     "chemical": "biolink:ChemicalEntity",
     "gene": "biolink:Gene",
     "organism": "biolink:OrganismTaxon",
@@ -84,6 +85,8 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
             continue
         node(a.curie, a.label, CATEGORY.get(a.kind), xref=a.xrefs or None, ai_inferred=a.implied or None)
         by_mention[norm(a.mention)] = a.curie
+        for other in a.other_mentions:  # a second phrase of the text that was given the same ID
+            by_mention.setdefault(norm(other), a.curie)
         for r in a.related:
             rid, src = r.get("id") or "", r.get("source")
             if src == "monarch" and rid:

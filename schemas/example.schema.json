@@ -28,6 +28,7 @@
                 "pathway",
                 "anatomy",
                 "cell_type",
+                "cell_line",
                 "chemical",
                 "gene",
                 "organism",

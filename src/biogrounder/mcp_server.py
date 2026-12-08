@@ -88,7 +88,7 @@ context and the steps, and you do the reading.
 
 BioGrounder reads a biological description (gene, protein, variant, mouse model, \
 pathway, abstract) and returns what it is, what it does, how and why, plus the concepts grounded \
-to live ontology IDs (MONDO, Disease Ontology, GO, HPO, MP, UBERON, CL, ChEBI, BAO/OBI assays, NCBI Gene, NCBI Taxonomy, Reactome).
+to live ontology IDs (MONDO, Disease Ontology, GO, HPO, MP, UBERON, CL, Cellosaurus cell lines, ChEBI, BAO/OBI assays, NCBI Gene, NCBI Taxonomy, Reactome).
 
 ANALYZE route
 - analyze_text: the whole pipeline in one call, when the server has its own model (status shows a brain other than client, and a model).
@@ -126,7 +126,7 @@ REFINE route (a person teaches it; nothing is hard-coded, everything is an edita
 - refine_evaluate: score the brain against the examples.
 
 CHECK (is an answer right? both directions)
-- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / implied / none) per term, checked without any model.
+- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / annotator / mention / implied / none) per term, checked without any model. A run's `notes` list what is worth knowing but is no reason for review, such as phrases left without an ID.
 - check_consistency(run_id): do the terms agree with curated knowledge? Phenotypes vs disease and gene \
 (Monarch semantic similarity), gene vs GO function (QuickGO), disease vs treatment (MAxO annotations).
 - get_test_cases + score_answer: the worked examples as questions; answer one (record_analysis), then score your run: what must be found, what must NOT be found, and how near the misses were.
@@ -323,7 +323,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         async def what_does_this_refer_to(text: str, focus: str | None = None) -> ReferToOut:
             """START HERE. "What does this description refer to?" Returns the diseases, phenotypes, genes,
-            functions/processes, pathways, tissues, cell types, chemicals, organisms and assays it names or
+            functions/processes, pathways, tissues, cell types, cell lines, chemicals, organisms and assays it names or
             implies, each with a verified ontology ID, its medical codes (OMIM, ICD-10/11, MeSH, UMLS,
             SNOMED CT, Orphanet, ...), any identifiers already written in the text, and literature connections.
             With brain=client it returns the context and steps for you to do the reading yourself.
@@ -397,7 +397,8 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         async def ground_terms(terms: list[TermQuery], ontologies: list[str] | None = None) -> GroundOut:
             """Search live ontologies for each concept and return ranked candidates (ID, label, synonyms,
-            definition, curator prior). `ontologies` overrides the per-kind defaults, e.g. ['mondo'] or ['mp']."""
+            definition, curator prior). `ontologies` overrides the per-kind defaults, e.g. ['mondo'] or ['mp'].
+            A candidate with `matched_as` was found by a shorter form of the phrase and is broader than it."""
             mentions = [
                 Mention(text=t.text, kind=t.kind, query=t.query or t.text, alt_queries=t.alt_queries) for t in terms
             ]

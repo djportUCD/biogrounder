@@ -4,7 +4,6 @@ import asyncio
 
 import pytest
 
-from biogrounder.genes import GeneClient
 from biogrounder.ols import OLSClient
 
 pytestmark = pytest.mark.live
@@ -22,25 +21,25 @@ def test_live_ols_and_crosswalk():
 
 
 def test_live_seed_example_ids_exist():
-    """Every ID in the bundled examples must still exist and not be obsolete."""
+    """Every ID in the bundled examples must still exist and not be obsolete, at the service that is its
+    authority (OLS for ontology terms, MyGene for genes, Cellosaurus for cell lines, ...)."""
     from pathlib import Path
 
-    from biogrounder.knowledge import KnowledgeStore
+    from biogrounder.config import Settings
+    from biogrounder.pipeline import Engine
 
-    store = KnowledgeStore(Path(__file__).resolve().parents[1] / "knowledge")
+    s = Settings()
+    s.knowledge_dir = Path(__file__).resolve().parents[1] / "knowledge"
 
     async def go():
-        ols, genes = OLSClient(), GeneClient()
+        engine = Engine(s)
         bad = []
-        for ex in store.list_examples():
-            for a in ex.annotations:
-                if a.curie.startswith("NCBIGene:"):
-                    continue
-                t = await ols.get_term(a.curie)
+        for ex in engine.store.list_examples():
+            for curie in [c for a in ex.annotations for c in (a.curie, *a.acceptable)]:
+                t = await engine.resolve(curie)
                 if t is None or t.obsolete:
-                    bad.append(f"{ex.id}: {a.curie}")
-        await ols.aclose()
-        await genes.aclose()
+                    bad.append(f"{ex.id}: {curie}")
+        await engine.aclose()
         return bad
 
     assert asyncio.run(go()) == []
@@ -64,6 +63,7 @@ def test_live_outside_sources_answer_as_expected():
             ("mychem", "L-tyrosine", "chemical"): "CHEBI:17895",
             ("ncbi_taxonomy", "bovine", "organism"): "NCBITaxon:9913",
             ("pubtator", "Nrf2", "gene"): "NCBIGene:4780",
+            ("cellosaurus", "HepG2 cells", "cell_line"): "Cellosaurus:CVCL_0027",
         }
         bad = []
         for (src, q, kind), want in checks.items():
@@ -76,6 +76,9 @@ def test_live_outside_sources_answer_as_expected():
             bad.append(f"reactome: {r}")
         elif (await e.resolve(r["candidates"][0]["curie"])) is None:
             bad.append("reactome: could not verify its own ID")
+        line = await e.resolve("Cellosaurus:CVCL_0023")
+        if line is None or not any(x["relation"] == "disease of the donor" for x in line.related):
+            bad.append(f"cellosaurus: A-549 came back without its origin: {line}")
         await e.aclose()
         return bad
 

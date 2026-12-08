@@ -13,6 +13,7 @@ kind_ontologies:
   pathway: [go]
   anatomy: [uberon]
   cell_type: [cl]
+  cell_line: [cellosaurus, clo]  # a named, cultured line (A549, HepG2): Cellosaurus first, then the Cell Line Ontology
   chemical: [chebi]
   gene: [ncbigene]
   organism: [ncbitaxon]
@@ -30,6 +31,8 @@ crosswalk:
 
 # Annotations below this confidence put a run in the review queue.
 review_threshold: 0.6
+# A phrase left without an ID is listed in the run's notes. Set true to also send such runs to review.
+review_ungrounded: false
 # How many similar worked examples are shown to the brain per request.
 examples_per_request: 3
 # How many ontology candidates per concept are shown to the brain.
@@ -83,6 +86,8 @@ code_systems:
   Reactome: [Reactome]
   MAxO: [MAXO]
   GENO: [GENO]
+  Cellosaurus: [Cellosaurus]
+  Cell Line Ontology: [CLO]
 
 # Identifiers that may already be written in a description (an OMIM number, an rsID, an ICD code,
 # a CAS number, an ontology ID ...). Each is found by `regex` ({1}, {2} = capture groups) and resolved
@@ -96,7 +101,7 @@ code_systems:
 #   none           just report it (e.g. a PubMed ID)
 identifier_patterns:
   - system: ontology term
-    regex: '\b(MONDO|DOID|HP|MP|GO|UBERON|CL|CHEBI|NCBITaxon|BAO|OBI|EFO|PATO|SO|PR|ZP)[:_](\d{4,})\b'
+    regex: '\b(MONDO|DOID|HP|MP|GO|UBERON|CL|CLO|CHEBI|NCBITaxon|BAO|OBI|EFO|PATO|SO|PR|ZP)[:_](\d{4,})\b'
     curie: '{1}:{2}'
     resolve: [{via: curie}]
   - system: OMIM
@@ -144,6 +149,10 @@ identifier_patterns:
     check: cas
     curie: 'CAS:{1}'
     resolve: [{via: chemical_query, q: 'chebi.xrefs.cas:{1}'}]
+  - system: Cellosaurus
+    regex: '\b(CVCL_[A-Z0-9]{4})\b'
+    curie: 'Cellosaurus:{1}'
+    resolve: [{via: curie}]
   - system: Reactome
     regex: '\b(R-[A-Z]{3}-\d+)\b'
     curie: 'Reactome:{1}'
@@ -162,7 +171,8 @@ literature:
   min_publications: 3             # leave out relations seen in fewer papers (often mining noise)
   parallel_requests: 4            # PubTator calls in flight at once (their starts are still paced)
   papers_per_connection: 3
-  scan_wait_seconds: 120          # how long an analysis waits for slow text annotators (PubTator)
+  scan_wait_seconds: 120          # the slow text scan (PubTator, a queue) gets this long, counted from the
+                                  # start of an analysis; after that the answer goes out without it and says so
 
 # Where proposals made with propose_change are sent for review (GitHub owner/name). Change it in a fork.
 contribute:

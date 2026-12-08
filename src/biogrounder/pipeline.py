@@ -1611,12 +1611,15 @@ def _as_itself(host: Annotation, mention: str) -> dict:
     """What a phrase listed under `host` shows in an annotation of its own: the match type, confidence,
     support and reason it was itself chosen with, not its host's. A run saved before these were kept has
     none, and the phrase then shows its host's."""
-    own = next((c for c in host.other_mention_choices if c.mention.lower() == mention.lower()), None)
+    # The phrase as it is written first; a curator may have typed it in other letters.
+    own = next((c for c in host.other_mention_choices if c.mention == mention), None) or next(
+        (c for c in host.other_mention_choices if c.mention.lower() == mention.lower()), None
+    )
     if own is None:
         return {}
     values = own.model_dump(exclude={"mention"}) | {"model_confidence": None}
     # An outside annotator found the ID in the text, which holds for every phrase given it.
-    if host.text_support == "annotator" and _strength(host) < _strength(own):
+    if host.text_support == "annotator" and not own.implied and _strength(host) < _strength(own):
         values["text_support"] = "annotator"
     # The backward check judged the term for every phrase it was chosen for.
     if host.backward_check == "broader" and own.match_type == "exact":

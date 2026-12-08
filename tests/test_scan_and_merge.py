@@ -169,6 +169,18 @@ def test_a_run_keeps_how_each_listed_phrase_was_chosen():
     assert (run.annotations[1].mention, run.annotations[1].evidence) == ("leg trouble", "")
     assert run.annotations[1].text_support == "annotator"
 
+    # Two phrases that differ only in their letters' case each keep their own record.
+    cased = [ann("Weak muscles", "exact", 0.9, "a"), ann("Loss of Strength", "broader", 0.5, "b")]
+    cased.append(ann("loss of strength", "exact", 0.8, "c"))
+    for a in cased[1:]:
+        a.text_support = "none"
+    (merged,) = _merge_same_id(cased, [], 0.6)
+    run = AnalysisResult(run_id="r4", created="2026-12-08", text="t", annotations=[merged])
+    _leave_the_others(run, merged, 0.6)
+    left = run.annotations[1]
+    assert (left.mention, left.match_type, left.confidence) == ("loss of strength", "exact", 0.8)
+    assert [(c.mention, c.match_type) for c in left.other_mention_choices] == [("Loss of Strength", "broader")]
+
 
 def test_which_of_two_phrases_names_the_annotation():
     def pair(broader: float, exact: float) -> Annotation:

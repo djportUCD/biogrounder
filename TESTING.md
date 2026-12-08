@@ -40,6 +40,7 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_trial_fixes.py` | What a 20-text trial with a hosted open model turned up: describing words that hid a term, the text-support check, cell lines, the same ID twice, a gene shown for another species, model-specific request fields, and the limit on waiting for a slow source. |
 | `test_confidence.py` | The backward check of terms a text does not name, the confidence report, and a knowledge folder that follows a newer release without losing its owner's changes. |
 | `test_scan_and_merge.py` | Two phrases given one ID are each learned, shown, checked and confirmed; a text is sent to PubTator's queue once, a job an earlier run sent is collected, and a passing error does not end the scan; odd states of the record a release-following folder keeps. |
+| `test_rerun_fixes.py` | What a second trial of the same 20 texts turned up, on a slow hosted model: a phrase said across a list ("Th17 differentiation and response"), a cell line's metastatic site, a slow model reported as unreachable, a time limit for the backward check, a shorter-form hit on the command line, and a gene left ungrounded for a species that is not searched. |
 | `test_live.py` | The same against the real services, plus the downloaded files (MAxO annotations, DisMech, NAMO) and the benchmark corpora still parsing. Run weekly by the upstream watch, which opens an `upstream` issue when one fails. |
 
 An AI connected to the MCP server can read all of this too: `list_tests` describes every test,
@@ -56,7 +57,8 @@ checkout.
   text, word for word (plurals, accents and Greek letters folded)? Two weaker levels follow:
   `annotator` (an outside text annotator found the same ID in the text; set when the server's own
   model does the analysis, which is when the annotators run) and `mention` (only the
-  words the term was chosen for are in the text, as with "mice" for *Mus musculus*). `implied`
+  words the term was chosen for are in the text, as with "mice" for *Mus musculus*; words shared
+  across a list count, so "Th17 differentiation and response" supports "Th17 response"). `implied`
   concepts are not named, by design. `none` means the text holds none of these, and the run goes
   to the review queue.
 - **`backward_check`** on each term the text does not name (support other than `label`, `synonym`

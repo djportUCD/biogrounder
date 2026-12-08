@@ -178,7 +178,10 @@ class Annotation(BaseModel):
     related: list[dict] = Field(
         default_factory=list,
         description="Linked terms from the Monarch Initiative knowledge graph: the MONDO diseases a gene "
-        "causes, or the genes that cause a disease. Each: relation, id, label, source.",
+        "causes, or the genes that cause a disease. Each: relation, id, label, source. For a cell line, its "
+        "origin from Cellosaurus: species of origin, derived from (with `site`, the record's own words, and "
+        "`site_type`: 'Metastatic' means the line grew from a metastasis found there, not from that tissue) "
+        "and disease of the donor.",
     )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")

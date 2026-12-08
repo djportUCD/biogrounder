@@ -69,6 +69,9 @@ class Settings:
     max_tokens: int | None = field(
         default_factory=lambda: int(v) if (v := os.environ.get("BIOGROUNDER_MAX_TOKENS", "").strip()) else None
     )
+    # OpenAI-compatible servers only: seconds to wait for the model's answer to one request (default 300;
+    # 0: no limit). Read when the brain is made, so a wrong value is reported there and not at start-up.
+    llm_timeout: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_LLM_TIMEOUT", "").strip())
     # OpenAI-compatible servers only: a JSON object of further request fields, sent with every request, for
     # what differs by server and model family, e.g. {"reasoning_effort": "low", "cache_salt": "..."}.
     llm_extra_body: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_LLM_EXTRA_BODY", "").strip())

@@ -38,6 +38,10 @@ review_ungrounded: false
 # ontology definition and judged a second time, without the reasoning that chose it. One more model call per
 # analysis, and none when every term is named. Set false to skip it.
 check_unnamed_terms: true
+# The most seconds that second look may take. Past it the answer stands unchecked, and the run's notes say
+# so. 0: no limit of its own (the model's time limit applies). Useful with a slow model, where this third
+# model call can take as long as the reading itself.
+check_timeout_seconds: 0
 # How many similar worked examples are shown to the brain per request.
 examples_per_request: 3
 # How many ontology candidates per concept are shown to the brain.

@@ -1113,7 +1113,8 @@ class CellosaurusAdapter(Adapter):
 
     Only a line whose name or synonym is the query is returned, never a look-alike: a search for 'A549' also
     matches hundreds of engineered sublines. What the line was derived from (species, tissue, the donor's
-    disease) comes back as `related`, so it is reported as the line's origin and not as a finding of the text."""
+    disease) comes back as `related`, so it is reported as the line's origin and not as a finding of the text.
+    A site the line was taken from keeps the record's `site_type`: 'Metastatic' means a metastasis found there."""
 
     _TAIL = re.compile(r"\s+(?:cell\s+lines?|cells?|lines?)$", re.IGNORECASE)
     _ACCESSION = re.compile(r"CVCL_[A-Z0-9]{4,}")
@@ -1129,24 +1130,50 @@ class CellosaurusAdapter(Adapter):
         return label, [n["value"] for n in names if n["value"] != label]
 
     @staticmethod
+    def _sites(cl: dict) -> list[tuple[str, str, list]]:
+        """Where the line was taken from: the site as the record words it ('Fetal brain'), its type ('In situ',
+        or 'Metastatic' for a line grown from a metastasis found there) and the anatomy terms given for it."""
+        out = []
+        for entry in _as_list(cl.get("derived-from-site-list")):
+            site = entry.get("site") if isinstance(entry, dict) else None
+            if isinstance(site, dict):
+                xrefs = [x for x in _as_list(site.get("xref-list")) if isinstance(x, dict)]
+                out.append((str(site.get("value") or "").strip(), str(site.get("site-type") or "").strip(), xrefs))
+        return out
+
+    @staticmethod
+    def _from(cl: dict) -> str:
+        """The sites in words. A metastatic site is said to be one: BeWo is a placental line grown from a
+        metastasis in the brain, and 'derived from: brain' alone reads as a brain line."""
+        said = []
+        for name, kind, xrefs in CellosaurusAdapter._sites(cl):
+            name = name or ", ".join(x.get("label") or "" for x in xrefs)
+            if name:
+                said.append(f"{name} (metastatic site)" if kind.casefold() == "metastatic" else name)
+        return ", ".join(dict.fromkeys(said))
+
+    @staticmethod
     def _linked(cl: dict) -> list[dict]:
         """Species, tissue and the donor's disease, as the record gives them."""
         out = []
 
-        def add(relation: str, x: Any) -> None:
+        def add(relation: str, x: Any, **more: str) -> None:
             curie = iri_to_curie(x.get("iri") or "") if isinstance(x, dict) else None
             if curie:
                 curie = curie.replace("NCBITAXON:", "NCBITaxon:")  # the prefix as every other ID here writes it
-                out.append({"relation": relation, "id": curie, "label": x.get("label") or "", "source": "cellosaurus"})
+                row = {"relation": relation, "id": curie, "label": x.get("label") or "", "source": "cellosaurus"}
+                out.append(row | {k: v for k, v in more.items() if v})
 
         for sp in _as_list(cl.get("species-list")):
             add("species of origin", sp)
-        for site in _as_list(cl.get("derived-from-site-list")):
-            for x in _as_list(_dig(site, "site.xref-list")):
-                add("derived from", x)
+        for name, kind, xrefs in CellosaurusAdapter._sites(cl):
+            for x in xrefs:
+                # With the record's own words for the site, and whether the line came from the tissue itself
+                # or from a metastasis found there: the anatomy term alone does not say which.
+                add("derived from", x, site=name, site_type=kind)
         for d in _as_list(cl.get("disease-list")):
             add("disease of the donor", d)
-        return list({(r["relation"], r["id"]): r for r in out}.values())
+        return list({(r["relation"], r["id"], r.get("site_type", "")): r for r in out}.values())
 
     def _term(self, cl: dict, rank: int = 0) -> TermDetail | None:
         ac = next((a.get("value") for a in _as_list(cl.get("accession-list")) if a.get("type") == "primary"), None)
@@ -1161,7 +1188,7 @@ class CellosaurusAdapter(Adapter):
         about = [
             str(cl.get("category") or "Cell line"),
             f"species: {said('species of origin')}" if said("species of origin") else "",
-            f"derived from: {said('derived from')}" if said("derived from") else "",
+            f"derived from: {self._from(cl)}" if self._from(cl) else "",
             f"the donor had: {said('disease of the donor')}" if said("disease of the donor") else "",
         ]
         xrefs = [

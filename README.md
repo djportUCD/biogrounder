@@ -331,7 +331,7 @@ the whole text from the IDs would mostly measure writing style, so the backward 
 | Check | What it asks | Tool · REST · CLI |
 |---|---|---|
 | **The ID exists** | Every ID is looked up at its source. Obsolete IDs are replaced by their successor; IDs that can't be verified are dropped (`id_check`). | automatic |
-| **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there. A term with none of these goes to review, unless it was implied. | automatic |
+| **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there (side by side, or across a list: "Th17 differentiation and response" supports "Th17 response"). A term with none of these goes to review, unless it was implied. | automatic |
 | **The definition fits** | Each term's definition and synonyms are read against the text: exact, broader, narrower, related or unsupported. Every quote must appear word for word. Done during an analysis for the terms the text does not name (`backward_check`); on request for all of them, with their parents. | automatic · `check_support` · `POST /check/support` · `check` |
 | **The terms agree** | Phenotypes against the disease's or gene's curated profile (Monarch); genes against GO functions (QuickGO); treatments against MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
 | **Against a gold answer** | Precision, recall and F1 against the worked examples, which also list forbidden answers. A parent or child of the right term gets half credit. Also says whether the model's confidence told right terms from wrong ones. | `refine_evaluate`, or `get_test_cases` + `score_answer` |
@@ -662,6 +662,7 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOGROUNDER_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server |
 | `BIOGROUNDER_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one |
 | `BIOGROUNDER_MAX_TOKENS` | – | Output token limit for OpenAI-compatible servers |
+| `BIOGROUNDER_LLM_TIMEOUT` | `300` | Seconds to wait for an OpenAI-compatible server's answer to one request (`0`: no limit). A model that runs past it is reported as slow ("did not answer within 300 s"), not as unreachable; raise it for a slow model. One step can ask twice, when the first answer was not valid |
 | `BIOGROUNDER_LLM_EXTRA_BODY` | – | A JSON object of further request fields for an OpenAI-compatible server, sent with every request. They differ by server and model, for example `{"reasoning_effort": "low"}`. It is never saved or logged; it cannot set `model`, `messages`, `response_format` or `stream` |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
 | `BIOGROUNDER_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |
@@ -677,7 +678,8 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
 `knowledge/config.yaml` holds the rest: learning, literature, code systems, ID patterns, the review
-threshold, and whether terms the text does not name are checked a second time (`check_unnamed_terms`).
+threshold, and whether terms the text does not name are checked a second time (`check_unnamed_terms`)
+and how long that check may take (`check_timeout_seconds`, no limit of its own by default).
 
 The outside sources are free public services. Each has a rate limit in `sources.yaml`, and the client
 caches results, limits concurrency and retries with backoff. A lookup that still fails is reported as
@@ -740,12 +742,20 @@ Nothing is merged automatically. To run the watch by hand:
   and a failed check caps the confidence (the model's own figure is kept in `model_confidence`).
   That second look is a model's judgement too: it catches
   many wrong terms, not all of them, and it costs one more model call for a text with unnamed terms.
+  With a slow model that call can take as long as the reading itself: `check_timeout_seconds` in
+  `config.yaml` limits it (past the limit the answer stands unchecked and the run's notes say so),
+  and `check_unnamed_terms: false` skips it.
   Without a server-side model the calling AI is told which terms to judge again with
   `check_support`. To see how far confidence can be trusted for your model, read `confidence` in
   the output of `evaluate` or `benchmark --mode full`.
 - Genes are searched in the species listed under `gene_species` (human and mouse by default). A
   gene from a text about another species comes back as the nearest of those. A note says so when
   the text's species is rat, zebrafish, fly or worm; for other species, check the gene's label.
+  Some models leave such a gene without an ID instead, because only other species' genes were
+  offered; a note says that too. Add the species to `gene_species` to search its genes.
+- A cell line's origin is what Cellosaurus records. A site it was `derived from` carries the
+  record's `site_type`: `Metastatic` means the line grew from a metastasis found there (BeWo, a
+  placental line, from a metastasis in the brain), not from that tissue.
 - A named cell line is grounded as a cell line. Commercial tissue models that are not cell lines
   (reconstructed skin or airway models) usually have no ID and stay ungrounded.
 - Medical codes are only as complete as the sources' cross-references. Phenotype terms (HP, MP)

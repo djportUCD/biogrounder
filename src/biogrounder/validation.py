@@ -10,10 +10,11 @@ or a child of the expected term instead of the term itself.
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Iterable, Mapping
 
 from .models import Annotation, Example, TextSupport
-from .textsim import normalize, plain
+from .textsim import _NEGATORS, fold, normalize, plain, singular
 
 
 def norm(text: str) -> str:
@@ -36,6 +37,109 @@ def _names(text: str, folded: str, name: str) -> bool:
     return _contains(folded, name)
 
 
+_PIECE = re.compile(r"[^\W_]+|[,/&]")  # a word, or a mark that separates the items of a list
+_CLAUSE = re.compile(r"[.;:!?()\[\]{}\n\r]+")
+_LIST_MARKS = frozenset([",", "/", "&", "and", "or"])
+_JOINS = _LIST_MARKS - {","}  # a comma alone does not make a list: 'In mice, liver weight'
+# A word between the two parts that shows they are not items of one list: a verb, a preposition, a negation.
+_NOT_A_LIST = frozenset(
+    [
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "has",
+        "have",
+        "had",
+        "do",
+        "does",
+        "did",
+        "the",
+        "a",
+        "an",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "with",
+        "without",
+        "for",
+        "by",
+        "from",
+        "that",
+        "which",
+        "who",
+        "whose",
+        "not",
+        "no",
+        "nor",
+        "but",
+        "than",
+        "as",
+        "into",
+        "via",
+        "per",
+        "versus",
+        "vs",
+    ]
+)
+_GAP = 6  # the most words and marks between the two parts
+# Before the first part, a word that says the thing is absent or as it should be.
+_DENIED = _NEGATORS | {"normal", "without"}
+
+
+def across_a_list(text: str, phrase: str) -> bool:
+    """Is this phrase said across a list, its words not side by side? 'Th17 differentiation and response'
+    says 'Th17 response' (the first word is shared), and 'ocular and auditory toxicity' says 'ocular
+    toxicity' (the last one is). The phrase must split into two runs of words that stand in one clause, with
+    only other items of the list between them.
+
+    It reads words, not grammar, so it is support of the weakest kind only. 'In mice, liver and kidney
+    weights fell' looks like the list 'liver, kidney and lung weights', and passes for 'mice weight'."""
+    words = norm(phrase).split()
+    if len(words) < 2 or any(w in _JOINS for w in words):
+        return False
+    for clause in _CLAUSE.split(fold(text)):
+        raw = _PIECE.findall(clause)
+        folded = [singular(p) for p in raw]
+        for k in range(1, len(words)):
+            head, tail = words[:k], words[k:]
+            ends = {j for j in range(len(raw) - len(tail) + 1) if folded[j : j + len(tail)] == tail}
+            if not ends:
+                continue
+            for i in range(len(raw) - k + 1):
+                if folded[i : i + k] != head or (i and raw[i - 1] in _DENIED):
+                    continue  # 'normal growth and developmental delay' does not say 'growth delay'
+                for j in range(i + k + 2, i + k + _GAP + 1):  # only the few places a list could reach
+                    if j in ends and _is_a_list(raw[i + k : j], raw[j + len(tail) : j + len(tail) + 4]):
+                        return True
+    return False
+
+
+def _is_a_list(gap: list[str], after: list[str]) -> bool:
+    """Are the words between the two parts of a phrase (and those after it) the rest of one list?"""
+    if any(g in _NOT_A_LIST for g in gap) or all(g in _LIST_MARKS for g in gap):
+        return False  # a verb or a preposition between them; or nothing but marks: 'mice, and rats'
+    if gap[0] in _LIST_MARKS:  # the last word is shared: 'ocular and auditory toxicity'
+        return any(g in _JOINS for g in gap)
+    if gap[-1] not in _LIST_MARKS:
+        return False
+    # The first word is shared: 'Th17 differentiation and response'.
+    if gap[-1] == ",":
+        # 'Th17 differentiation, response and survival': the list goes on after the phrase and has its 'and'
+        # there. 'In diabetic mice, kidney weight and function' is not that list.
+        return bool(after) and after[0] in _LIST_MARKS and any(g in _JOINS for g in after)
+    if len(gap) > 1 and gap[-2] == ",":
+        # ', and' ends a list of three or more ('differentiation, survival, and response'); after a single
+        # item it starts a new clause: 'Th17 cells proliferated, and response to IL-23 was lost'.
+        return "," in gap[:-2]
+    return True
+
+
 def text_support(
     text: str, label: str | None, synonyms: Iterable[str], evidence: str, implied: bool, mention: str = ""
 ) -> TextSupport:
@@ -44,7 +148,8 @@ def text_support(
 
     'mention' is the weakest support: the words the term was chosen for are in the text, but the term's own
     names are not ('mice' for Mus musculus). It shows the concept was not made up; whether the term is the
-    right one for those words is for the choosing step and check_support to say."""
+    right one for those words is for the choosing step and check_support to say. Words said across a list
+    count too: 'Th17 differentiation and response' supports the mention 'Th17 response'."""
     t = norm(text)
     if label and _names(text, t, label):
         return "label"
@@ -54,7 +159,7 @@ def text_support(
         return "quote"
     if implied:
         return "implied"
-    return "mention" if mention and _contains(t, mention) else "none"
+    return "mention" if mention and (_contains(t, mention) or across_a_list(text, mention)) else "none"
 
 
 def in_text(text: str, phrase: str) -> bool:

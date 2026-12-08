@@ -51,6 +51,7 @@ DEFAULT_CONFIG: dict = {
     "review_threshold": 0.6,
     "review_ungrounded": False,
     "check_unnamed_terms": True,
+    "check_timeout_seconds": 0,
     "examples_per_request": 3,
     "candidates_per_mention": 8,
     "gene_species": "human,mouse",

@@ -96,6 +96,8 @@ CHECK_SYSTEM = """You check biomedical annotations backward. Each term below was
 - related: a neighbouring but different concept (a sibling, the process instead of the phenotype, the human term for a mouse finding...).
 - unsupported: the text does not say this, or says the opposite (a negated finding).
 
+Words shared across a list count for each item: "Th17 differentiation and response" says "Th17 response" too, and "ocular and auditory toxicity" says "ocular toxicity". Do not call a term unsupported because the words it was chosen for are not side by side in the text; as evidence_span, quote the list as the text writes it.
+
 Copy evidence_span word for word from the text; leave it empty if nothing supports the term. Return one verdict per term, in order. Be strict: an implied concept is supported only if the text clearly entails it."""
 
 
@@ -222,6 +224,10 @@ class BrainError(RuntimeError):
     pass
 
 
+class BrainTimeout(BrainError):
+    """The model was reached but did not answer within the time limit."""
+
+
 class Brain:
     """The two reasoning steps, the same for every model. Subclasses send one structured request."""
 
@@ -333,6 +339,8 @@ class AnthropicBrain(Brain):
             raise BrainError("Anthropic rate limit reached; try again shortly.") from exc
         except sdk.APIStatusError as exc:
             raise BrainError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
+        except sdk.APITimeoutError as exc:
+            raise BrainTimeout("The Anthropic API did not answer in time; try again, or a shorter text.") from exc
         except sdk.APIConnectionError as exc:
             raise BrainError("Could not reach the Anthropic API.") from exc
         self.served_model = getattr(response, "model", "") or ""
@@ -460,13 +468,13 @@ class OpenAICompatibleBrain(Brain):
         model: str,
         base_url: str,
         api_key: str | None = None,
-        timeout: float = 300.0,
+        timeout: float | None = 300.0,
         max_tokens: int | None = None,
         client: httpx.AsyncClient | None = None,
         extra_body: dict | None = None,
     ):
         self.provider, self.model, self.base = provider, model, base_url.rstrip("/")
-        self.max_tokens = max_tokens
+        self.max_tokens, self.timeout = max_tokens, timeout
         self.extra_body = {k: v for k, v in (extra_body or {}).items() if k not in self.OWN_FIELDS}
         self.served_model = ""
         self.client = client or httpx.AsyncClient(timeout=timeout)
@@ -485,6 +493,20 @@ class OpenAICompatibleBrain(Brain):
         try:
             r = await self.client.request(method, f"{self.base}{path}", **kw)
         except httpx.TransportError as exc:
+            if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
+                # The server took the request and was still working on it: slow, not unreachable.
+                within = f"within {self.timeout:g} s" if self.timeout else "in time"
+                raise BrainTimeout(
+                    f"{self.provider.name} did not answer {within}. The model is slow for this request, not "
+                    "unreachable: raise BIOGROUNDER_LLM_TIMEOUT (seconds), or use a faster model or a shorter text."
+                ) from exc
+            if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)):
+                # Reached, and then cut off: often a gateway that gives up on a slow model before we do.
+                raise BrainError(
+                    f"{self.provider.name} took the request and then closed the connection without answering. "
+                    "A gateway in front of a slow model does this when its own time limit is shorter: use a "
+                    "faster model or a shorter text."
+                ) from exc
             hint = "Is the local server running?" if self.provider.local else "Check the network and the URL."
             raise BrainError(f"Could not reach {self.provider.name} at {self.base}. {hint}") from exc
         if r.status_code in (401, 403):
@@ -652,4 +674,17 @@ def make_brain(settings) -> Brain | None:
             raise BrainError(
                 'BIOGROUNDER_LLM_EXTRA_BODY must be a JSON object, for example {"reasoning_effort": "low"}.'
             )
-    return OpenAICompatibleBrain(provider, settings.model, base, key, max_tokens=settings.max_tokens, extra_body=extra)
+    said = str(getattr(settings, "llm_timeout", "") or "").strip()
+    try:
+        seconds = float(said) if said else 300.0
+    except ValueError as exc:
+        raise BrainError(f"BIOGROUNDER_LLM_TIMEOUT must be a number of seconds, not '{said}'.") from exc
+    return OpenAICompatibleBrain(
+        provider,
+        settings.model,
+        base,
+        key,
+        timeout=seconds if seconds > 0 else None,  # 0: no limit
+        max_tokens=settings.max_tokens,
+        extra_body=extra,
+    )

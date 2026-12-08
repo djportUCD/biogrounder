@@ -10,7 +10,7 @@ import time
 from typing import ClassVar
 
 from . import seeding
-from .brain import Brain, BrainError, make_brain
+from .brain import Brain, BrainError, BrainTimeout, make_brain
 from .config import Settings
 from .genes import _TAXA, GeneClient
 from .grounding import NO_SHORTER, Grounder
@@ -35,6 +35,7 @@ from .validation import (
     SCORING_NOTE,
     SIMILAR,
     SUPPORT_ORDER,
+    across_a_list,
     in_text,
     norm,
     score_example,
@@ -956,8 +957,11 @@ class Engine:
             if not a.curie or f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
             # The phrase must be in the text to be learned from it. An outside annotator's agreement says the
-            # term is in the text, not that these words are.
-            named = a.text_support != "none" and (a.text_support != "annotator" or in_text(result.text, a.mention))
+            # term is in the text, not that these words are; and a phrase said across a list ('Th17
+            # differentiation and response' for 'Th17 response') is supported, but is not the text's wording.
+            named = a.text_support != "none" and (
+                a.text_support not in ("annotator", "mention") or in_text(result.text, a.mention)
+            )
             label = normalize(a.label.split(":")[0] if a.ontology == "ncbigene" else a.label) if a.label else ""
             # Every phrase of the text that was given this ID is learned on its own merits: the one the
             # annotation is named for, and each one listed under it (as it was itself chosen). The backward
@@ -1489,7 +1493,8 @@ class Engine:
         out = []
         for v in report.verdicts:
             row = v.model_dump()
-            if v.evidence_span and f" {norm(v.evidence_span)} " not in f" {t} ":
+            quoted = f" {norm(v.evidence_span)} " in f" {t} " or across_a_list(text, v.evidence_span)
+            if v.evidence_span and not quoted:
                 row["relation"], row["explanation"] = (
                     "unsupported",
                     (f"[the quoted words are not in the text] {v.explanation}"),
@@ -1535,12 +1540,24 @@ class Engine:
                 f"the backward check reads back at most {CHECK_LIMIT} terms a run; {len(rest)} more that the "
                 f"text does not name were not checked ({', '.join(a.curie or '' for a in rest)})"
             )
+        raw = self.store.config.get("check_timeout_seconds") or 0
         try:
-            verdicts = await self._judge(result.text, await self._read_back(unnamed, parents=False))
+            limit = 0.0 if isinstance(raw, bool) else float(raw)  # 'true' is not a number of seconds
+        except TypeError, ValueError:
+            limit = 0.0
+        try:
+            judging = self._judge(result.text, await self._read_back(unnamed, parents=False))
+            verdicts = await (asyncio.wait_for(judging, limit) if limit > 0 else judging)
         except Exception as exc:  # the answer stands without the second look, and says so
+            if isinstance(exc, TimeoutError) and limit > 0:
+                why = f"the model did not answer within {limit:g} s, check_timeout_seconds in config.yaml"
+            elif isinstance(exc, BrainTimeout):
+                why = "the model did not answer within its time limit"
+            else:
+                why = type(exc).__name__
             result.notes.append(
                 f"the backward check of {len(unnamed)} term(s) the text does not name could not be run "
-                f"({type(exc).__name__}); their confidence is the model's own and was not checked"
+                f"({why}); their confidence is the model's own and was not checked"
             )
             return
         said = {str(v["curie"]).strip().casefold(): v for v in verdicts}
@@ -1747,6 +1764,12 @@ def _species_notes(annotations: list[Annotation], gene_species: str) -> list[str
     notes = []
     which = ", ".join(sorted(unsearched.values()))
     for a in annotations:
+        if a.kind == "gene" and not a.curie and not a.implied and a.rationale != NO_DECISION:
+            # Nothing was chosen, perhaps because only other species' genes were offered. Say why that is.
+            notes.append(
+                f"'{a.mention}' was left without an ID. The text names {which}, and genes are searched only in "
+                f"{gene_species} (gene_species in config.yaml): only those species' genes were offered for it."
+            )
         m = _GENE_SPECIES.search((a.label or "").split(":")[0]) if a.kind == "gene" and a.curie else None
         if m is None or m.group(1) in in_text:
             continue

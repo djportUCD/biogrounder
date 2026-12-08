@@ -18,7 +18,7 @@ from biogrounder.brain import check_prompt
 from biogrounder.config import Settings
 from biogrounder.knowledge import KnowledgeStore, _atomic_write
 from biogrounder.models import AnalysisResult, Annotation, Correction
-from biogrounder.pipeline import Engine, _merge_same_id
+from biogrounder.pipeline import Engine, _leave_the_others, _merge_same_id
 
 from . import conftest
 from .conftest import FakeAnthropic
@@ -104,13 +104,70 @@ def test_a_correction_to_one_phrase_does_not_carry_the_phrases_listed_under_it(
     # 'loss of strength' was given HP:0001324, not the ID its neighbor was corrected to: it keeps its own.
     by = {a.mention: a for a in corrected.annotations}
     assert by["Weak muscles"].curie == "HP:0003701" and by["Weak muscles"].other_mentions == []
+    assert by["Weak muscles"].other_mention_choices == []
     assert by["loss of strength"].curie == "HP:0001324"
+    # And it is shown as it was itself chosen (0.8, for the reason given for it), not as its neighbor was (0.9).
+    own = by["loss of strength"]
+    assert (own.match_type, own.confidence, own.rationale, own.text_support) == ("exact", 0.8, "same", "mention")
     assert ("loss of strength", "HP:0001324", "confirmed") in entries
     assert ("Weak muscles", "HP:0003701", "confirmed") in entries
     assert not any(phrase == "loss of strength" and curie == "HP:0003701" for phrase, curie, _ in entries)
     # The same when the ID is taken away from the phrase the annotation is named for.
     by = {a.mention: a for a in rejected.annotations}
     assert by["Weak muscles"].curie is None and by["loss of strength"].curie == "HP:0001324"
+    assert by["loss of strength"].confidence == 0.8
+
+
+def test_a_run_keeps_how_each_listed_phrase_was_chosen():
+    def ann(mention: str, match_type: str, confidence: float, why: str) -> Annotation:
+        made = Annotation(mention=mention, kind="phenotype", curie="HP:0001324", text_support="mention")
+        made.match_type, made.confidence, made.rationale = match_type, confidence, why
+        return made
+
+    # The same words given the ID twice keep the stronger of the two, in whichever order they came.
+    for twice in ([("broader", 0.5), ("exact", 0.9)], [("exact", 0.9), ("broader", 0.5)]):
+        named = Annotation(mention="Muscle weakness", kind="phenotype", curie="HP:0001324", text_support="label")
+        (one,) = _merge_same_id([named, *(ann("loss of strength", m, c, "x") for m, c in twice)], [], 0.6)
+        assert [(c.match_type, c.confidence) for c in one.other_mention_choices] == [("exact", 0.9)]
+
+    three = [ann("Weak muscles", "exact", 0.9, "a"), ann("reduced power", "broader", 0.7, "b")]
+    three.append(ann("loss of strength", "exact", 0.95, "c"))
+    (merged,) = _merge_same_id(three, [], 0.6)
+    assert merged.mention == "loss of strength" and set(merged.other_mentions) == {"Weak muscles", "reduced power"}
+    kept = {c.mention: (c.match_type, c.confidence, c.rationale) for c in merged.other_mention_choices}
+    assert kept == {"Weak muscles": ("exact", 0.9, "a"), "reduced power": ("broader", 0.7, "b")}
+
+    # They are saved with the run, so a correction made another day still finds them.
+    merged.backward_check = "related"  # the second look did not let the term stand, for any of its phrases
+    run = AnalysisResult(run_id="r1", created="2026-12-08", text="t", annotations=[merged])
+    run = AnalysisResult.model_validate_json(run.model_dump_json())
+    host = run.annotations[0]
+    _leave_the_others(run, host)
+    assert host.other_mentions == [] and len(run.annotations) == 2
+    left = run.annotations[1]
+    # The annotation that keeps the ID is named for the strongest of the phrases left, not the last listed.
+    assert left.mention == "Weak muscles" and left.other_mentions == ["reduced power"]
+    assert left.curie == "HP:0001324" and [c.mention for c in left.other_mention_choices] == ["reduced power"]
+    chosen = kept[left.mention]
+    assert left.match_type == chosen[0] and left.rationale == chosen[2]
+    assert left.confidence == 0.3 and left.model_confidence == chosen[1]  # capped, as the check capped its host
+
+    # A run saved before these were kept shows the phrase as its host was chosen, as it always did.
+    old = ann("Weak muscles", "exact", 0.9, "a")
+    old.other_mentions = ["reduced power"]
+    run = AnalysisResult(run_id="r2", created="2026-12-08", text="t", annotations=[old])
+    _leave_the_others(run, old)
+    assert (run.annotations[1].mention, run.annotations[1].confidence) == ("reduced power", 0.9)
+
+    # A phrase takes its own quoted evidence with it; an outside annotator's find holds for the ID, so for it too.
+    host, listed = ann("tiredness on stairs", "exact", 0.9, "a"), ann("leg trouble", "exact", 0.8, "b")
+    host.evidence, host.text_support, listed.text_support = "tired quickly on the stairs", "quote", "none"
+    (both,) = _merge_same_id([host, listed], [], 0.6)
+    both.text_support = "annotator"
+    run = AnalysisResult(run_id="r3", created="2026-12-08", text="t", annotations=[both])
+    _leave_the_others(run, both)
+    assert (run.annotations[1].mention, run.annotations[1].evidence) == ("leg trouble", "")
+    assert run.annotations[1].text_support == "annotator"
 
 
 def test_which_of_two_phrases_names_the_annotation():

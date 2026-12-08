@@ -266,7 +266,10 @@ It only learns exact, non-implied matches with confidence of at least `learning.
 (default 0.85) that weren't flagged for review, and only when the phrase differs from the label.
 When two phrases of a text were given the same ID, the answer lists the ID once (`other_mentions`
 holds the second phrase) and each phrase is learned by how it was itself chosen; confirming the run
-confirms both. Every ID is verified before it is stored. Curators review what was learned with
+confirms both. The saved run keeps how each listed phrase was chosen (`other_mention_choices`: match
+type, confidence, text support, evidence and the model's reason). A correction to one of the phrases changes
+that phrase alone: the other keeps the ID it was given, in an annotation of its own that shows it as
+it was itself chosen. Every ID is verified before it is stored. Curators review what was learned with
 `refine_list_dictionary status=learned` and `refine_review_entry`. Set `learning.auto_learn: false`
 to turn learning off.
 

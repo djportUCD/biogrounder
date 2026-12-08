@@ -23,6 +23,7 @@ from .models import (
     Example,
     ExpectedAnnotation,
     Grounding,
+    ListedPhrase,
     Mention,
     Relation,
 )
@@ -964,9 +965,9 @@ class Engine:
             phrases = [(a.mention, a.match_type, a.implied, a.confidence, named)]
             if a.backward_check in (None, "exact"):
                 phrases += [
-                    (m["mention"], m["match_type"], m["implied"], m["confidence"], in_text(result.text, m["mention"]))
-                    for m in a._merged
-                    if m["mention"] in a.other_mentions and f"'{m['mention']}'" not in flagged
+                    (m.mention, m.match_type, m.implied, m.confidence, in_text(result.text, m.mention))
+                    for m in a.other_mention_choices
+                    if m.mention in a.other_mentions and f"'{m.mention}'" not in flagged
                 ]
             for phrase, match_type, implied, confidence, in_the_text in phrases:
                 if implied or match_type != "exact" or confidence < min_conf or not in_the_text:
@@ -1028,6 +1029,7 @@ class Engine:
         if run_id and run is None:
             raise KeyError(f"run {run_id} not found")
         recorded, problems = [], []
+        threshold = float(self.store.config.get("review_threshold", 0.6))
         for c in corrections:
             kind = c.kind
             ann = host = None
@@ -1060,7 +1062,7 @@ class Engine:
                     if ann.curie and ann.curie != c.correct_curie and not c.wrong_curie:
                         self.store.upsert_entry(c.mention, ann.curie, "rejected", "curator", kind, note=c.note)
                     if ann.curie != c.correct_curie:
-                        _leave_the_others(run, ann)
+                        _leave_the_others(run, ann, threshold)
                     ann.curie, ann.label, ann.match_type, ann.confidence = c.correct_curie, label, "exact", 1.0
                     ann.rationale = f"[curator] {c.note}".strip()
             elif c.wrong_curie and (ann is not None or host is not None):
@@ -1068,7 +1070,7 @@ class Engine:
                     ann = _own_annotation(run, host, c.mention)
                 if ann.curie != c.wrong_curie:
                     continue
-                _leave_the_others(run, ann)
+                _leave_the_others(run, ann, threshold)
                 ann.curie, ann.label, ann.match_type, ann.confidence = None, None, "none", 0.0
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
@@ -1605,23 +1607,58 @@ class Engine:
         }
 
 
-def _leave_the_others(run: AnalysisResult, ann: Annotation) -> None:
+def _as_itself(host: Annotation, mention: str) -> dict:
+    """What a phrase listed under `host` shows in an annotation of its own: the match type, confidence,
+    support and reason it was itself chosen with, not its host's. A run saved before these were kept has
+    none, and the phrase then shows its host's."""
+    own = next((c for c in host.other_mention_choices if c.mention.lower() == mention.lower()), None)
+    if own is None:
+        return {}
+    values = own.model_dump(exclude={"mention"}) | {"model_confidence": None}
+    # An outside annotator found the ID in the text, which holds for every phrase given it.
+    if host.text_support == "annotator" and _strength(host) < _strength(own):
+        values["text_support"] = "annotator"
+    # The backward check judged the term for every phrase it was chosen for.
+    if host.backward_check == "broader" and own.match_type == "exact":
+        values["match_type"] = "broader"
+    if host.backward_check in CHECK_FLAGS and own.confidence > CHECK_FLAGS[host.backward_check][1]:
+        values |= {"model_confidence": own.confidence, "confidence": CHECK_FLAGS[host.backward_check][1]}
+    return values
+
+
+def _leave_the_others(run: AnalysisResult, ann: Annotation, threshold: float = 0.0) -> None:
     """Before a phrase's ID is changed or taken away: the phrases listed under it were given the ID it had,
-    not the one it gets. They keep it, in an annotation of their own."""
+    not the one it gets. They keep it, in an annotation of their own, named for the strongest of them."""
     if not ann.curie or not ann.other_mentions:
         return
-    first, *rest = ann.other_mentions
-    run.annotations.append(ann.model_copy(update={"mention": first, "other_mentions": rest}, deep=True))
-    ann.other_mentions = []
+    chosen = {c.mention: c for c in ann.other_mention_choices}
+    weakest = (len(SUPPORT_ORDER), True, True, 0.0)  # a phrase of an older run, with nothing kept about it
+    first, *rest = sorted(ann.other_mentions, key=lambda m: _strength(chosen[m], threshold) if m in chosen else weakest)
+    update = {
+        "mention": first,
+        "other_mentions": rest,
+        "other_mention_choices": [c for c in ann.other_mention_choices if c.mention in rest],
+    }
+    run.annotations.append(ann.model_copy(update=update | _as_itself(ann, first), deep=True))
+    ann.other_mentions, ann.other_mention_choices = [], []
 
 
 def _own_annotation(run: AnalysisResult, host: Annotation, mention: str) -> Annotation:
     """Give a phrase that was listed under another phrase's annotation (same ID) one of its own, so a
     correction for it changes it alone."""
+    update = {"mention": mention, "other_mentions": [], "other_mention_choices": []} | _as_itself(host, mention)
     host.other_mentions = [m for m in host.other_mentions if m.lower() != mention.lower()]
-    own = host.model_copy(update={"mention": mention, "other_mentions": []}, deep=True)
+    host.other_mention_choices = [c for c in host.other_mention_choices if c.mention.lower() != mention.lower()]
+    own = host.model_copy(update=update, deep=True)
     run.annotations.append(own)
     return own
+
+
+def _strength(a: Annotation | ListedPhrase, threshold: float = 0.0) -> tuple:
+    """Smaller is stronger: better supported by the text, then named and not implied, then an exact match the
+    model was sure enough of to pass review, then the more confident."""
+    sure_and_exact = a.match_type == "exact" and a.confidence >= threshold
+    return (SUPPORT_ORDER.index(a.text_support or "none"), a.implied, not sure_and_exact, -a.confidence)
 
 
 def _merge_same_id(annotations: list[Annotation], notes: list[str], threshold: float = 0.0) -> list[Annotation]:
@@ -1631,9 +1668,8 @@ def _merge_same_id(annotations: list[Annotation], notes: list[str], threshold: f
     kept: dict[str, int] = {}
     out: list[Annotation] = []
 
-    def strength(a: Annotation) -> tuple:
-        sure_and_exact = a.match_type == "exact" and a.confidence >= threshold
-        return (SUPPORT_ORDER.index(a.text_support or "none"), a.implied, not sure_and_exact, -a.confidence)
+    def strength(a: Annotation | ListedPhrase) -> tuple:
+        return _strength(a, threshold)
 
     for a in annotations:
         if not a.curie or a.curie not in kept:
@@ -1645,8 +1681,24 @@ def _merge_same_id(annotations: list[Annotation], notes: list[str], threshold: f
         winner, other = (a, out[i]) if strength(a) < strength(out[i]) else (out[i], a)
         words = [other.mention, *other.other_mentions, *winner.other_mentions]
         winner.other_mentions = [w for w in dict.fromkeys(words) if w and norm(w) != norm(winner.mention)]
-        chosen = {"mention": other.mention, "match_type": other.match_type, "implied": other.implied}
-        winner._merged = [*winner._merged, *other._merged, chosen | {"confidence": other.confidence}]
+        chosen = ListedPhrase(
+            mention=other.mention,
+            match_type=other.match_type,
+            implied=other.implied,
+            confidence=other.confidence,
+            text_support=other.text_support,
+            rationale=other.rationale,
+            evidence=other.evidence,
+        )
+        # One for each phrase now listed. The same words given this ID twice keep the stronger of the two,
+        # whichever came first.
+        choices: dict[str, ListedPhrase] = {}
+        for c in [*winner.other_mention_choices, *other.other_mention_choices, chosen]:
+            if c.mention in winner.other_mentions and (
+                c.mention not in choices or strength(c) < strength(choices[c.mention])
+            ):
+                choices[c.mention] = c
+        winner.other_mention_choices = list(choices.values())
         out[i] = winner
         if norm(winner.mention) != norm(other.mention):
             notes.append(f"'{winner.mention}' and '{other.mention}' were both grounded to {a.curie}; it is listed once")

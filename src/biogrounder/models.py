@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field
 
 # Entity kinds are a small, fixed vocabulary of *categories*; which ontologies each kind is
 # searched in lives in knowledge/config.yaml so it can be edited without touching code.
@@ -139,6 +139,20 @@ class Adjudication(BaseModel):
 
 
 # ---------------------------------------------------------------- results
+class ListedPhrase(BaseModel):
+    """A phrase listed under another phrase's annotation because both were given the same ID, as it was
+    itself chosen: the annotation's own match type, confidence and support are those of the phrase it is
+    named for."""
+
+    mention: str
+    match_type: MatchType = "none"
+    implied: bool = False
+    confidence: float = 0.0
+    text_support: TextSupport | None = None
+    rationale: str = ""
+    evidence: str = ""
+
+
 class Annotation(BaseModel):
     mention: str
     other_mentions: list[str] = Field(
@@ -177,9 +191,11 @@ class Annotation(BaseModel):
         "evidence, an outside annotator that found the same ID, the mention only (the words it was chosen for "
         "are in the text, the term's own names are not), implied (not named, by design) or none.",
     )
-    # How each phrase in other_mentions was itself chosen (match type, implied, confidence), kept while the
-    # run is being made so each phrase is learned, or not, on its own merits. Not saved with the run.
-    _merged: list[dict] = PrivateAttr(default_factory=list)
+    other_mention_choices: list[ListedPhrase] = Field(
+        default_factory=list,
+        description="How each phrase in other_mentions was itself chosen. Each is learned, or not, by these "
+        "values, and a correction that gives one an annotation of its own shows it with them.",
+    )
     model_confidence: float | None = Field(
         default=None,
         description="The model's own confidence, kept here when a failed backward check lowered `confidence`.",

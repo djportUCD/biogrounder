@@ -51,6 +51,8 @@ category, and every ID in it has been checked against its source:
 | How the findings are **connected in published papers** | `find_literature_connections` | `POST /connections` | `connect ID ID …` or `connect --run RUN` |
 | **What one term leads to** in the literature (what treats this disease?) | `find_literature_neighbours` | `POST /connections/neighbours` | `neighbours ID` |
 | What **outside text annotators** see (PubTator3, BioPortal) | `scan_text_with_sources` | `POST /sources/scan` | – |
+| The same for **a whole batch of texts**, in one queued job instead of one per text | `scan_many_texts` | `POST /sources/scan-many` | `scan-many a.txt b.txt …` |
+| Bring **a saved run up to date** with a scan that finished after its answer went out (no model call) | `complete_run_from_scan` | `POST /runs/{id}/scan` | `complete RUN` |
 | The best ID for **one concept you already have** | `ground_terms` | `POST /ground` | `ground "…"` |
 | Details of **one ID** | `lookup_term` | `GET /terms/{curie}` | `lookup ID` |
 | The **equivalent ID** in another ontology (MONDO ⇄ DOID, …) | `crosswalk_term` | `GET /crosswalk/{curie}` | – |
@@ -646,6 +648,20 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `sources`, `ask` | The outside sources and which are on; ask one directly |
 | `status`, `llm`, `keys` | Configuration; model providers and their models; API keys |
 
+**A batch of texts.** The outside text scan waits in a queue once per job, so scan the whole batch
+first and analyze afterwards. Neither the first nor the last step asks a model:
+
+```bash
+biogrounder scan-many texts/*.txt        # one job for all of them; run it again while it says "running"
+biogrounder analyze - < texts/a.txt      # each analysis now finds its scan at once
+biogrounder complete RUN_ID              # for a run that went out before its scan was kept
+```
+
+`scan-many --json texts.json` takes a JSON list of texts (or of objects with a `text`) instead of
+files. A pattern such as `texts/*.txt` works in shells that do not expand it themselves (PowerShell,
+cmd). See [Literature connections](#literature-connections-pubtator3) for what is kept and for how
+long.
+
 ### A shared server (MCP over HTTP)
 
 `biogrounder api` serves MCP at `/mcp` as well as the REST API, so MCP clients can connect to
@@ -716,7 +732,11 @@ Pass API keys as environment variables, never inside the image. To use a model o
 
 `knowledge/config.yaml` holds the rest: learning, literature, code systems, ID patterns, the review
 threshold, and whether terms the text does not name are checked a second time (`check_unnamed_terms`)
-and how long that check may take (`check_timeout_seconds`, no limit of its own by default).
+and how long that check may take (`check_timeout_seconds`, no limit of its own by default). Under
+`literature` it also says how long an answer waits for the slow text scan (`scan_wait_seconds`) and
+whether an analysis queues that scan at all (`scan_in_analysis`; `false` leaves it to `scan-many`).
+The scan's own settings are with its source, `pubtator_text` in `knowledge/sources.yaml`:
+`bioconcept`, `max_wait_seconds`, `keep_days` and `batch_characters`.
 
 The outside sources are free public services. Each has a rate limit in `sources.yaml`, and the client
 caches results, limits concurrency and retries with backoff. A lookup that still fails is reported as
@@ -802,8 +822,8 @@ Nothing is merged automatically. To run the watch by hand:
   Reactome fill some of the gap. Some general concepts ("cardiac arrhythmia" as a disease) have no
   single MONDO term.
 - Literature connections come from text mining: two things can appear together for many reasons.
-  The PubTator3 text annotator is slow (one to three minutes: it is a queue) and sometimes picks an
-  unexpected species for a gene. Its disease and chemical taggers are not always running: on
+  The PubTator3 text annotator is slow (one to three minutes a job: it is a queue; `scan-many`
+  sends a batch of texts as one job) and sometimes picks an unexpected species for a gene. Its disease and chemical taggers are not always running: on
   2026-12-08 it returned genes and species only.
 - Outside sources are only as current as their services. If one fails, the failure is noted and the
   core search still runs.

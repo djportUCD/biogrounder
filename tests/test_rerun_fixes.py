@@ -775,6 +775,13 @@ def test_scan_many_on_the_command_line_refuses_what_is_not_a_text(knowledge_dir,
     cli_main(["scan-many", str(tmp_path / "marked.txt")])
     out = json.loads(capsys.readouterr().out)
     assert (out["kept_already"], out["sent"]) == (1, 0) and len(queue.submitted) == 1
+    # A pattern the shell did not expand (PowerShell, cmd) is expanded by the command.
+    (tmp_path / "other.txt").write_text(NO_GENE, encoding="utf-8")
+    cli_main(["scan-many", str(tmp_path / "*.txt")])
+    out = json.loads(capsys.readouterr().out)
+    assert (out["texts"], out["different_texts"], out["sent"]) == (3, 2, 1)
+    with pytest.raises(SystemExit, match="no file matches"):
+        cli_main(["scan-many", str(tmp_path / "*.csv")])
 
 
 def test_the_front_door_finds_a_kept_scan_and_queues_none_when_the_scan_is_a_step_of_its_own(

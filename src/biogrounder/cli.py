@@ -14,8 +14,16 @@ def _texts(files: list[str], listed: str | None) -> list[str]:
     """The texts to scan: each file is one text; a JSON file holds a list of texts, or of objects with a 'text'."""
     from pathlib import Path
 
+    named: list[str] = []
+    for f in files:  # a pattern in the file name that the shell left as it was (PowerShell, cmd) is expanded here
+        name = Path(f).name
+        pattern = any(c in name for c in "*?[") and not Path(f).exists()
+        found = sorted(str(x) for x in Path(f).parent.glob(name) if x.is_file()) if pattern else [f]
+        if not found:
+            raise ValueError(f"no file matches {f}")
+        named += found
     try:
-        texts = [Path(f).read_text(encoding="utf-8-sig") for f in files]  # without a byte-order mark
+        texts = [Path(f).read_text(encoding="utf-8-sig") for f in named]  # without a byte-order mark
         items = json.loads(Path(listed).read_text(encoding="utf-8-sig")) if listed else []
     except OSError as exc:
         raise ValueError(f"cannot read {exc.filename}: {exc.strerror}") from exc

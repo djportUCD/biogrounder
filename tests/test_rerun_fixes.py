@@ -12,6 +12,8 @@ import httpx
 import pytest
 from httpx import Response
 
+from biogrounder import pipeline
+from biogrounder.api import create_app
 from biogrounder.brain import BrainError, BrainTimeout, make_brain
 from biogrounder.cli import main as cli_main
 from biogrounder.config import Settings
@@ -19,9 +21,15 @@ from biogrounder.models import Reading
 from biogrounder.pipeline import Engine, _species_notes
 from biogrounder.validation import across_a_list, in_text, text_support
 
+from .conftest import FakeAnthropic
 from .test_confidence import CHOICE, READING, _analyze, _mention, checking  # noqa: F401  (a fixture)
+from .test_core import make_engine
 from .test_llm import env_keys_only, settings_for  # noqa: F401  (a fixture)
-from .test_trial_fixes import A549, _ann
+from .test_scan_and_merge import Queue
+from .test_trial_fixes import A549, HEPATOCYTE, _ann
+from .test_trial_fixes import CHOICE as TRIAL_CHOICE
+from .test_trial_fixes import READING as TRIAL_READING
+from .test_trial_fixes import TEXT as TRIAL_TEXT
 
 
 def run(coro):
@@ -278,3 +286,160 @@ def test_the_command_line_shows_that_a_hit_came_from_a_shorter_phrase(knowledge_
     assert hit["curie"] == "HP:0001324" and hit["matched_as"] == "muscle weakness"
     cli_main(["ground", "muscle weakness", "--kind", "phenotype"])
     assert all("matched_as" not in c for c in json.loads(capsys.readouterr().out))
+
+
+# ------------------------------------------------------------------ a saved run takes in its scan later
+def test_a_saved_run_takes_in_its_finished_scan_without_the_model(knowledge_dir, fake_services, monkeypatch):
+    from . import conftest
+
+    monkeypatch.setitem(conftest.TERMS, "CL:0000182", HEPATOCYTE)
+    monkeypatch.setattr(pipeline, "COLLECT_SECONDS", 0.3)
+    cfg = knowledge_dir / "config.yaml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace("scan_wait_seconds: 120", "scan_wait_seconds: 0.2"), encoding="utf-8"
+    )
+    queue = Queue(fake_services, ready=False)
+    fake = FakeAnthropic([TRIAL_READING, TRIAL_CHOICE])  # two answers: a third question would find none
+
+    async def go():
+        engine = make_engine(fake)
+        first = await engine.analyze(TRIAL_TEXT)
+        early = await engine.complete_run(first.run_id, wait_seconds=0)
+        unchanged = engine.store.get_run(first.run_id)
+        queue.ready = True
+        await asyncio.sleep(1.5)  # the job collects its result with nobody waiting
+        done = await engine.complete_run(first.run_id, wait_seconds=0)
+        again = await engine.complete_run(first.run_id, wait_seconds=0)
+        await engine.aclose()
+        later = Engine(Settings())  # another process: the kept result is enough, and no model is set up
+        elsewhere = await later.complete_run(first.run_id)
+        saved = later.store.get_run(first.run_id)
+        await later.aclose()
+        return first, early, unchanged, done, again, elsewhere, saved
+
+    first, early, unchanged, done, again, elsewhere, saved = run(go())
+    assert any(n.startswith("slow text scan: had not answered") for n in first.notes)
+    # Still running: the run is left as it was, and the answer says to ask again.
+    assert early["scan"] == "running" and "Ask again" in early["next"] and unchanged == first
+    # Finished: what the scan found is in the run, and the note that it was missing is replaced.
+    assert done["scan"] == "complete" and done["hints_added"] == 1 and done["annotators"] == ["pubtator_text"]
+    assert [h["curie"] for h in done["possibly_missed"]] == ["NCBIGene:1756"]  # found by the scan, not chosen
+    assert [h["curie"] for h in saved.outside_annotations] == ["NCBIGene:1756"] and saved.possibly_missed
+    assert [n for n in saved.notes if n.startswith("slow text scan")] == [
+        "slow text scan: taken in after the analysis (pubtator_text)"
+    ]
+    # Asked twice, or from another process, nothing more changes; the choices are the model's, untouched.
+    assert again["hints_added"] == 0 and elsewhere["hints_added"] == 0 and elsewhere["scan"] == "complete"
+    assert [(a.curie, a.confidence) for a in saved.annotations] == [(a.curie, a.confidence) for a in first.annotations]
+    assert queue.submitted == [TRIAL_TEXT] and len(fake.requests) == 2  # queued once; the model asked no more
+
+
+def test_a_term_the_scan_found_is_supported_and_one_it_alone_found_is_listed(checking, fake_services):  # noqa: F811
+    found = [
+        {"text": "weak legs", "curie": "HP:0001324", "label": "Muscle weakness", "source": "pubtator_text"},
+        {"text": "weak legs", "curie": "HP:0003701", "label": "Proximal muscle weakness", "source": "pubtator_text"},
+    ]
+
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.record_client_analysis(
+            "The boy had weak legs.",
+            "s",
+            "f",
+            "m",
+            "w",
+            [],
+            [{"mention": "loss of power", "kind": "phenotype", "curie": "HP:0001324", "confidence": 0.95}],
+        )
+        answers = [{"annotators": ["pubtator_text"], "hints": [], "warnings": ["pubtator_text: ReadTimeout"]}]
+        meanwhile = []
+
+        async def annotate(text, fast_only=False, slow_only=False):
+            if fast_only:
+                return {"annotators": [], "hints": []}
+            for change in meanwhile:
+                change()
+            return answers.pop(0) if answers else {"annotators": ["pubtator_text"], "hints": found}
+
+        engine.sources.annotate = annotate
+        failed = await engine.complete_run(res.run_id)
+        after_failure = engine.store.get_run(res.run_id)
+        done = await engine.complete_run(res.run_id)
+        saved = engine.store.get_run(res.run_id)
+
+        # While a later call waits for the annotators, a person confirms the run: that is not written over.
+        def confirmed():
+            now = engine.store.get_run(res.run_id)
+            now.status, now.summary = "reviewed", "seen by a person"
+            engine.store.save_run(now)
+
+        saved.status, saved.outside_annotations = "needs_review", []
+        engine.store.save_run(saved)
+        meanwhile.append(confirmed)
+        during = await engine.complete_run(res.run_id)
+        kept = engine.store.get_run(res.run_id)
+        meanwhile.clear()
+        assert during["status"] == "reviewed" and kept.status == "reviewed" and kept.summary == "seen by a person"
+        assert len(kept.outside_annotations) == 2
+
+        saved.status = "reviewed"  # a person has been through it since
+        saved.outside_annotations, saved.possibly_missed = [], []
+        engine.store.save_run(saved)
+        reviewed = await engine.complete_run(res.run_id)
+
+        engine.sources.annotators_active = lambda: False
+        none = await engine.complete_run(res.run_id)
+        with pytest.raises(KeyError, match="no run 'no-such-run'"):
+            await engine.complete_run("no-such-run")
+        await engine.aclose()
+        return res, failed, after_failure, done, saved, reviewed, none
+
+    res, failed, after_failure, done, saved, reviewed, none = run(go())
+    assert res.status == "needs_review" and res.annotations[0].text_support == "none"
+    # An annotator that failed is said to have failed, and the run still waits for it.
+    assert failed["scan"] == "incomplete" and failed["warnings"] == ["pubtator_text: ReadTimeout"]
+    assert (
+        after_failure.status == "needs_review" and "slow text scan: pubtator_text: ReadTimeout" in after_failure.notes
+    )
+    # The scan found the chosen term in the text: that is support, and the reason for review is gone.
+    assert done["newly_supported"] == [{"mention": "loss of power", "curie": "HP:0001324", "text_support_was": "none"}]
+    assert done["status_was"] == "needs_review" and done["status"] == "auto" and done["review_reasons"] == []
+    assert [h["curie"] for h in done["possibly_missed"]] == ["HP:0003701"]
+    assert not any("ReadTimeout" in n for n in saved.notes)
+    # What the recording said of unnamed terms is said as it is now: none is left.
+    assert any("chosen term(s) are not named" in n for n in after_failure.notes)
+    assert not any("chosen term(s) are not named" in n for n in saved.notes)
+    # An ID a person rejected for a phrase of this text is not offered again as possibly missed.
+    pipeline._take_in_scan(saved, found, rejected={"HP:0003701"})
+    assert saved.possibly_missed == []
+    # A person's review is not undone, and with no annotator there is nothing to take in.
+    assert reviewed["status"] == "reviewed" and reviewed["hints_added"] == 2
+    assert none["scan"] == "no annotator" and none["newly_supported"] == []
+
+
+def test_completing_a_run_is_offered_over_rest_and_the_command_line(knowledge_dir, fake_services, capsys):
+    from fastapi.testclient import TestClient
+
+    Queue(fake_services)
+    with TestClient(create_app(Settings())) as client:
+        made = client.post(
+            "/runs",
+            json={
+                "text": "DMD is mutated in these boys.",
+                "summary": "s",
+                "function": "f",
+                "mechanism": "m",
+                "why": "w",
+                "annotations": [{"mention": "boys", "kind": "phenotype", "curie": "HP:0001324", "confidence": 0.9}],
+            },
+        )
+        assert made.status_code == 200, made.text
+        rid = made.json()["run_id"]
+        done = client.post(f"/runs/{rid}/scan", params={"wait_seconds": 5})
+        assert done.status_code == 200 and done.json()["scan"] == "complete"
+        assert [h["curie"] for h in done.json()["possibly_missed"]] == ["NCBIGene:1756"]
+        assert client.post("/runs/no-such-run/scan").status_code == 404
+    cli_main(["complete", rid])
+    assert json.loads(capsys.readouterr().out)["hints_added"] == 0
+    with pytest.raises(SystemExit, match="no run 'no-such-run'"):
+        cli_main(["complete", "no-such-run"])

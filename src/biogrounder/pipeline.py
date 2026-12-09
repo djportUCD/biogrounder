@@ -7,6 +7,7 @@ import contextlib
 import itertools
 import re
 import time
+from collections.abc import Collection
 from typing import ClassVar
 
 from . import seeding
@@ -154,12 +155,90 @@ class Engine:
     async def scan_text(self, text: str, wait_seconds: float | None = None) -> dict:
         """Run the active text annotators (BioPortal, PubTator, ...) over a whole text in the background
         and wait up to `wait_seconds` for them; if they are still going, the answer carries a scan_id."""
+        text = text.strip()  # as a run stores it, so the run finds this scan's job
         if not self.sources.annotators_active():
             return await self.sources.annotate(text)  # explains which annotator needs a key
         if wait_seconds is None:
             wait_seconds = float((self.store.config.get("literature") or {}).get("scan_wait_seconds", 120))
         scan_id = self.sources.start_scan(text)
         return await self.sources.scan_result(scan_id, wait_seconds)
+
+    async def complete_run(self, run_id: str, wait_seconds: float = 30) -> dict:
+        """Bring a saved run up to date with what the outside text annotators found, without asking the model.
+
+        The slow text scan (PubTator, a queue) often answers after the analysis has gone out. Its job is
+        remembered, so this collects it: the terms it found that the run chose get the support 'annotator'
+        (and lose the review reason that nothing in the text supported them), the ones the run did not choose
+        are listed as possibly_missed, and the run's status follows its review reasons. The reading, the chosen
+        IDs, their confidence and the backward check stay as they were, and nothing is learned from it.
+
+        If the scan is still running after wait_seconds, the run is left untouched and the answer says so:
+        ask again a little later. Asking twice changes nothing more."""
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"no run '{run_id}'")
+        out: dict = {"run_id": run_id, "status": run.status, "newly_supported": []}
+        if not self.sources.annotators_active():
+            return out | {
+                "scan": "no annotator",
+                "note": "No text annotator is active, so there is no scan to take in.",
+            }
+        try:
+            # At least a few seconds: enough to collect a job that has finished, which is the usual case.
+            limit = max(COLLECT_SECONDS, float(wait_seconds))
+            asked = asyncio.gather(
+                self.sources.annotate(run.text, fast_only=True), self.sources.annotate(run.text, slow_only=True)
+            )
+            fast, slow = await asyncio.wait_for(asked, timeout=limit)
+        except TimeoutError:
+            return out | {
+                "scan": "running",
+                "next": "The scan has not answered yet and the run is unchanged. Ask again in a minute or two: the "
+                "job is remembered and is asked for before anything new is queued (PubTator often needs 1-3 "
+                "minutes).",
+            }
+        # Read the run again: what a person or another call saved to it during the wait is kept. From here
+        # to the save nothing is waited for.
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"no run '{run_id}'")
+        warnings = slow.get("warnings", [])  # a fast annotator that failed is not the scan the run waits for
+        before = {id(a): a.text_support for a in run.annotations}
+        known = {_hint_key(h) for h in run.outside_annotations}
+        found = {_hint_key(h): h for h in fast.get("hints", []) + slow.get("hints", [])}
+        new = [h for k, h in found.items() if k not in known]
+        rejected = {e.curie for e in self.store.entries_in_text(run.text) if e.status == "rejected"}
+        _take_in_scan(run, run.outside_annotations + new, rejected)
+        # What an earlier attempt said of the scan is replaced by what is true now.
+        waited = any(n.startswith(SCAN_NOTE) for n in run.notes)
+        run.notes = [n for n in run.notes if not n.startswith(SCAN_NOTE)]
+        if warnings:
+            run.notes += [f"{SCAN_NOTE} {w}" for w in warnings]
+        elif slow.get("annotators") and (waited or new):
+            run.notes.append(f"{SCAN_NOTE} taken in after the analysis ({', '.join(slow['annotators'])})")
+        if any(UNNAMED_NOTE in n for n in run.notes):  # said of a run the calling AI recorded: say it as it is now
+            run.notes = [n for n in run.notes if UNNAMED_NOTE not in n]
+            run.notes += [n for n in [_unnamed_note(run)] if n]
+        status_was = run.status
+        if run.status != "reviewed":  # a person's review is not undone by a scan
+            run.status = "needs_review" if run.review_reasons else "auto"
+        self.store.save_run(run)
+        every = [*fast.get("warnings", []), *warnings]
+        return out | {
+            "scan": "incomplete" if warnings else "complete",
+            "annotators": [*fast.get("annotators", []), *slow.get("annotators", [])],
+            "hints_added": len(new),
+            "newly_supported": [
+                {"mention": a.mention, "curie": a.curie, "text_support_was": before[id(a)]}
+                for a in run.annotations
+                if a.text_support == "annotator" and before[id(a)] != "annotator"
+            ],
+            "possibly_missed": run.possibly_missed,
+            "status_was": status_was,
+            "status": run.status,
+            "review_reasons": run.review_reasons,
+            **({"warnings": every} if every else {}),
+        }
 
     async def scan_result(self, scan_id: str, wait_seconds: float = 0) -> dict:
         """The result of a background scan started by scan_text or what_does_this_refer_to."""
@@ -286,7 +365,9 @@ class Engine:
                     "warnings": [
                         f"had not answered {limit:.0f} s into the analysis (literature.scan_wait_seconds in "
                         "config.yaml), so its terms are not in this answer. The job is remembered: analyzing "
-                        "the same text again within an hour asks for that job before queueing a new one"
+                        "the same text again within an hour asks for that job before queueing a new one. To "
+                        "take its result into this run without asking the model again, use "
+                        "complete_run_from_scan(run_id), or `biogrounder complete <run_id>`"
                     ],
                 }
             except Exception as exc:
@@ -312,20 +393,9 @@ class Engine:
             timed("check", self._check_unnamed(result, {h["curie"] for h in fast.get("hints", [])})),
         )
         result.literature_connections = connections
-        result.notes += [f"slow text scan: {w}" for w in late.get("warnings", [])]
-        result.outside_annotations = fast.get("hints", []) + late.get("hints", [])
-        grounded = {a.curie for a in result.annotations if a.curie}
-        missed = [h for h in result.outside_annotations if h["curie"] not in grounded and ":?" not in h["curie"]]
-        if missed:
-            result.possibly_missed = list({h["curie"]: h for h in missed}.values())[:30]
-        # An outside annotator that found the same ID in this text is support the term's own names did not give.
-        found_outside = {h["curie"] for h in result.outside_annotations}
-        for a in result.annotations:
-            if a.curie in found_outside and a.text_support in ("none", "mention"):
-                if a.text_support == "none":
-                    gone = unsupported_reason(a)
-                    result.review_reasons = [r for r in result.review_reasons if r != gone]
-                a.text_support = "annotator"
+        result.notes += [f"{SCAN_NOTE} {w}" for w in late.get("warnings", [])]
+        rejected = {e.curie for e in dictionary if e.status == "rejected"}
+        _take_in_scan(result, fast.get("hints", []) + late.get("hints", []), rejected)
         result.status = "needs_review" if result.review_reasons else "auto"
         steps = ("read", "retrieve", "choose", "verify")
         result.timings = {s: round(b - a, 1) for s, (a, b) in zip(steps, itertools.pairwise(clock), strict=True)}
@@ -361,13 +431,8 @@ class Engine:
             brain=brain,
             examples_used=[e.id for e in self.store.similar_examples(text)],
         )
-        unnamed = [a.curie for a in result.annotations if a.curie and a.text_support not in NAMED]
-        if unnamed and self.store.config.get("check_unnamed_terms", True):
-            shown = ", ".join(unnamed[:8]) + (", ..." if len(unnamed) > 8 else "")
-            result.notes.append(
-                f"{len(unnamed)} chosen term(s) are not named in the text ({shown}), so they rest on judgement "
-                "alone. check_support with this run_id reads each back from its definition: judge them again."
-            )
+        if self.store.config.get("check_unnamed_terms", True):
+            result.notes += [n for n in [_unnamed_note(result)] if n]
         result.learned = self.learn_from(result, source="ai")
         self.store.save_run(result)
         return result
@@ -1736,6 +1801,46 @@ CHECK_FLAGS = {
 _GENE_SPECIES = re.compile(r"\(([^)]+)\)")
 # A text's organism may be grounded to the genus ('Mus <genus>'), which is still that species for this purpose.
 _GENUS = {"homo": "human", "mus": "mouse", "rattus": "rat", "danio": "zebrafish", "drosophila": "fly"}
+
+
+SCAN_NOTE = "slow text scan:"  # how a run's notes speak of the outside scan
+COLLECT_SECONDS = 5.0  # the least time complete_run gives the annotators: enough to collect a finished job
+
+
+def _hint_key(h: dict) -> tuple:
+    return (h.get("source"), h.get("curie"), h.get("text"), h.get("start"), h.get("end"))
+
+
+UNNAMED_NOTE = "chosen term(s) are not named in the text"
+
+
+def _unnamed_note(result: AnalysisResult) -> str | None:
+    """What a run the calling AI recorded is told of the terms it chose that the text does not name."""
+    unnamed = [a.curie for a in result.annotations if a.curie and a.text_support not in NAMED]
+    if not unnamed:
+        return None
+    shown = ", ".join(unnamed[:8]) + (", ..." if len(unnamed) > 8 else "")
+    return (
+        f"{len(unnamed)} {UNNAMED_NOTE} ({shown}), so they rest on judgement "
+        "alone. check_support with this run_id reads each back from its definition: judge them again."
+    )
+
+
+def _take_in_scan(result: AnalysisResult, hints: list[dict], rejected: Collection[str] = ()) -> None:
+    """Set what the outside text annotators found beside what the run chose: the terms it did not choose are
+    possibly missed (unless a person rejected that ID for a phrase of this text), and a chosen term an
+    annotator found in this text has support its own names did not give."""
+    result.outside_annotations = hints
+    grounded = {a.curie for a in result.annotations if a.curie} | set(rejected)
+    missed = [h for h in hints if h["curie"] not in grounded and ":?" not in h["curie"]]
+    result.possibly_missed = list({h["curie"]: h for h in missed}.values())[:30]
+    found_outside = {h["curie"] for h in hints}
+    for a in result.annotations:
+        if a.curie in found_outside and a.text_support in ("none", "mention"):
+            if a.text_support == "none":
+                gone = unsupported_reason(a)
+                result.review_reasons = [r for r in result.review_reasons if r != gone]
+            a.text_support = "annotator"
 
 
 def _species_notes(annotations: list[Annotation], gene_species: str) -> list[str]:

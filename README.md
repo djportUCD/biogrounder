@@ -227,6 +227,15 @@ correlate, …), with the number of papers and example PMIDs.
   (`keep_days` in `sources.yaml`; one that found nothing, for a day) in `runs/scans/`, beside the
   saved runs. What is kept is the rows that came back (the tagged words and their IDs) under a hash
   of the text, not the whole text. Remove `runs/scans/` to have a text read anew.
+- **A run takes in its scan later.** When an answer went out without the scan, `biogrounder
+  complete <run_id>` (the `complete_run_from_scan` tool, `POST /runs/{id}/scan`) collects the
+  finished job and brings the saved run up to date: chosen terms the scan found get the support
+  `annotator`, terms only the scan found are listed as `possibly_missed`, and the status follows.
+  No model is asked: the chosen IDs, their confidence and the backward check stay as they were, and
+  nothing is learned from it. While the scan is still running the run is left unchanged. The files
+  NCBI offers for download (`ftp.ncbi.nlm.nih.gov/pub/lu/PubTator3/`) do not shorten the wait:
+  they hold the annotations of published PubMed and PMC articles, by PubMed ID, not a way to
+  annotate a new text.
 
 **One hop out (`find_literature_neighbours`).** From one ID, its strongest gene, disease or chemical
 neighbours:
@@ -410,6 +419,7 @@ client knows the shape of each answer in advance.
 | `ask_source` | `POST /sources/{id}/ask` | Ask one source directly |
 | `scan_text_with_sources` | `POST /sources/scan` | Run the text annotators over the whole text |
 | `get_scan_result` | `GET /sources/scan/{scan_id}` | Collect a background scan (PubTator3 often takes 1–3 minutes) |
+| `complete_run_from_scan` | `POST /runs/{id}/scan` | Take a scan that finished after the analysis into its saved run: support, possibly missed terms and status are updated. No model is asked |
 | `request_api_key` | `GET /sources/{id}/key-help` | How a person turns on a source that needs a key |
 | `learn_term` | `POST /learn` | Teach it: "*this phrase* means *this ID*" |
 | `lookup_dictionary` | `GET /dictionary/lookup?phrase=…` | What the dictionary knows about a phrase |
@@ -600,6 +610,7 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `ground`, `lookup` | Candidates for one concept; details of one ID |
 | `connect`, `neighbours` | Literature connections between IDs; one hop out from one ID |
 | `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
+| `complete` | Take the finished outside text scan into a saved run, without asking the model again |
 | `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
 | `validate`, `schemas` | Check the knowledge files; write their JSON Schemas |
 | `export` | A saved run as KGX, a GA4GH Phenopacket or OMOP rows |

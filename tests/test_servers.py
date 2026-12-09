@@ -42,6 +42,7 @@ def test_mcp_has_both_routes(knowledge_dir):
         "find_literature_connections",
         "find_literature_neighbours",
         "get_scan_result",
+        "complete_run_from_scan",
     } <= names
     instructions = build_server(Settings()).instructions or ""
     assert instructions.startswith("THE QUESTION THIS SERVER ANSWERS")

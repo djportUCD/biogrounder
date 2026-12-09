@@ -280,6 +280,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "run not found")
             return res
 
+        @r.post("/runs/{run_id}/scan")
+        async def complete_run(run_id: str, wait_seconds: float = 30) -> dict:
+            """Take the finished outside text scan into a saved run: support, possibly missed terms and
+            status are updated. No model is asked. scan 'running' means the run is unchanged: ask again."""
+            try:
+                return await engine().complete_run(run_id, min(max(wait_seconds, 0), 120))
+            except KeyError as exc:
+                raise HTTPException(404, "run not found") from exc
+
         @r.get("/runs/{run_id}/kgx")
         def run_kgx(run_id: str) -> dict:
             """The run as a KGX knowledge graph (Biolink nodes and edges, with provenance)."""

@@ -80,6 +80,9 @@ def main(argv: list[str] | None = None) -> None:
     bm.add_argument("--out", help="also write the report to this JSON file")
     va = sub.add_parser("validate", help="check the knowledge files; exits 1 on errors (CI runs this on pull requests)")
     va.add_argument("--offline", action="store_true", help="only check the files' format, not the IDs")
+    co = sub.add_parser("complete", help="take the finished outside text scan into a saved run (no model is asked)")
+    co.add_argument("run", help="a saved run_id")
+    co.add_argument("--wait", type=float, default=30, help="seconds to wait for a scan that is still running")
     ch = sub.add_parser(
         "check", help="the backward check: does the text support each chosen ID? (a run, or text + IDs)"
     )
@@ -295,6 +298,11 @@ async def _run_command(args, settings: Settings) -> None:
             )
             if res["errors"]:
                 sys.exit(1)
+        elif args.cmd == "complete":
+            try:
+                _print(await engine.complete_run(args.run, args.wait))
+            except KeyError as exc:
+                sys.exit(str(exc.args[0]))
         elif args.cmd == "check":
             text = sys.stdin.read() if args.text == "-" else args.text
             _print(await engine.check_support(args.run, text, args.ids))

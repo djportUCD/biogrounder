@@ -216,6 +216,25 @@ class ScanOut(Out, total=False):
 
 
 @_open
+class CompleteOut(Out, total=False):
+    """scan 'complete': the run now holds what the annotators found. 'running': unchanged, ask again later.
+    'incomplete': an annotator failed (see warnings); what the others found was taken in."""
+
+    run_id: str
+    scan: str
+    annotators: list[str]
+    hints_added: int
+    newly_supported: list[dict[str, Any]]
+    possibly_missed: list[ScanHint]
+    status_was: str
+    status: str
+    review_reasons: list[str]
+    warnings: list[str]
+    next: str
+    note: str
+
+
+@_open
 class LearningContextOut(Out, total=False):
     examples: list[Example]
     guidelines: list[Guideline]

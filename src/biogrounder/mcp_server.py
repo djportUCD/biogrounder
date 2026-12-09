@@ -35,6 +35,7 @@ from .outputs import (
     AskSourceOut,
     BenchmarkOut,
     CasesOut,
+    CompleteOut,
     ConfirmOut,
     ConnectionsOut,
     ConsistencyOut,
@@ -103,6 +104,7 @@ OUTSIDE HELP (a catalogue of outside APIs, knowledge/sources.yaml)
 - ask_source: ask one helper directly ("what does PubTator call this gene?", "which Reactome pathway?").
 - scan_text_with_sources: run the text annotators (PubTator, BioPortal) over the whole text as a cross-check. \
 PubTator is a queue and can take 1-3 minutes: if the answer says status=running, call get_scan_result(scan_id) later. A text is queued once; scanning it again collects the same job.
+- complete_run_from_scan(run_id): when a saved run's notes say the slow text scan had not answered, take the finished scan into that run. No model is asked and the text is not analyzed again.
 - identify_ids: identifiers already written in a text (OMIM 219700, ICD-10 E84.0, rs113993960, CAS 60-18-4, \
 ENSG..., HGNC:..., UniProt, MeSH, UMLS CUI, PMID) and what each refers to.
 - find_literature_neighbours(curie, target_kind, relation): one hop out from one term, both ways (what treats \
@@ -228,6 +230,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "find_literature_connections",
             "analyze_text",
             "record_analysis",
+            "complete_run_from_scan",
             "learn_term",
             "refine_feedback",
             "refine_evaluate",
@@ -375,6 +378,20 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             """Result of a background text scan (from scan_text_with_sources or what_does_this_refer_to):
             terms the outside annotators found, with positions. Waits up to wait_seconds if still running."""
             return await engine().scan_result(scan_id, min(max(wait_seconds, 0), 120))
+
+        @tool()
+        async def complete_run_from_scan(run_id: str, wait_seconds: float = 30) -> CompleteOut:
+            """Bring a saved run up to date with the outside text scan, without analyzing the text again (no
+            model is asked). Use it when a run's notes say the slow text scan had not answered: the job is
+            remembered and has usually finished since. Chosen terms the scan found get text_support
+            'annotator' (and lose the 'not in the text' review reason), terms it found that the run did not
+            choose are listed as possibly_missed, and the run's status follows. The chosen IDs, their
+            confidence and the backward check are not changed. scan 'running' means nothing changed: call
+            again in a minute or two."""
+            try:
+                return await engine().complete_run(run_id, min(max(wait_seconds, 0), 120))
+            except KeyError as exc:
+                return {"error": str(exc.args[0])}
 
         @tool()
         async def analyze_text(text: str, focus: str | None = None) -> RunOut:

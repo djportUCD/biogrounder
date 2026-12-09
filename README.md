@@ -246,10 +246,13 @@ correlate, …), with the number of papers and example PMIDs.
   each text's rows are filed exactly as a single scan files them. From then on an analysis or a
   scan of any of those texts finds its result at once, and `complete` takes it into a saved run.
   Texts already scanned or already queued are not sent again, and no model is asked. (A text that
-  was queued on its own longer ago than `max_wait_seconds`, with nothing waiting for it, joins the
-  job.) If the job is still running when the command returns, the status is `running`: run the same
-  command again. `failed` means some texts were not queued, or their job was refused or lost, and
-  each such text says why. A text with line ends is sent on one line, so the positions that come
+  was queued on its own longer ago than `max_wait_seconds`, with nothing waiting for it, is asked
+  for once: if its job has finished, the result is taken, and if not, the text joins the new job.)
+  Sending is always finished before the command returns; `--wait` is only how long it waits for
+  the answers. If a job is still out then, the status is `running`: run the same command again.
+  `failed` means some texts were not queued, or their job was refused or lost, and each such text
+  says why. A job the service still does not know after four times `max_wait_seconds` is given up,
+  and its texts go out again on the next call. A text with line ends is sent on one line, so the positions that come
   back are positions in your text. A result kept for such a text by an earlier version is not
   used: it is read anew.
 - **The scan as a step of its own.** With `literature.scan_in_analysis: false` an analysis never

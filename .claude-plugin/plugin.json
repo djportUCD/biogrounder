@@ -1,6 +1,6 @@
 {
   "name": "biogrounder",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Ground biomedical text to verified ontology IDs and medical codes, check answers in both directions, find literature connections, and propose improvements for review. Bundles the MCP server and the ontology-grounding skill.",
   "author": { "name": "djportUCD" },
   "homepage": "https://github.com/djportUCD/biogrounder",

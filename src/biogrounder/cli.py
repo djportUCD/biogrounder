@@ -22,11 +22,20 @@ def _texts(files: list[str], listed: str | None) -> list[str]:
         if not found:
             raise ValueError(f"no file matches {f}")
         named += found
+
+    def read(path: str) -> str:
+        try:
+            return Path(path).read_text(encoding="utf-8-sig")  # without a byte-order mark
+        except OSError as exc:
+            raise ValueError(f"cannot read {path}: {exc.strerror}") from exc
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path} is not a text file in UTF-8") from exc
+
+    texts = [read(f) for f in named]
     try:
-        texts = [Path(f).read_text(encoding="utf-8-sig") for f in named]  # without a byte-order mark
-        items = json.loads(Path(listed).read_text(encoding="utf-8-sig")) if listed else []
-    except OSError as exc:
-        raise ValueError(f"cannot read {exc.filename}: {exc.strerror}") from exc
+        items = json.loads(read(listed)) if listed else []
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--json: {listed} is not JSON ({exc.msg}, line {exc.lineno})") from exc
     if not isinstance(items, list):
         raise ValueError("--json: the file must hold a list")
     for n, item in enumerate(items, 1):

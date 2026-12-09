@@ -976,15 +976,6 @@ class PubTatorTextAdapter(Adapter):
                 mine.set_result(None)
             self._sending = {k: f for k, f in self._sending.items() if f is not mine}
 
-    async def sent(self) -> None:
-        """Wait until nothing is in the middle of being sent. A caller that is about to close (the command
-        line) would otherwise leave a job the service took and this side did not remember."""
-        loop = asyncio.get_running_loop()
-        for _ in range(2):  # once more after a turn of the loop: a call that waited for another may start now
-            while held := {f for f in self._sending.values() if not f.done() and f.get_loop() is loop}:
-                await asyncio.wait(held)
-            await asyncio.sleep(0)
-
     async def _send_alone(self, text: str, concept: str, key: str) -> str | None:
         """Send one text as a job of its own. None when another call was sending it meanwhile: then what is
         remembered is looked at again."""
@@ -1032,29 +1023,51 @@ class PubTatorTextAdapter(Adapter):
             raise
 
     # ---- many texts in one job
-    async def annotate_many(self, texts: list[str]) -> dict:
-        """Queue the texts that are not known yet in as few jobs as possible, wait for them, and file each
-        text's rows as a single scan files them. Says, text by text, how many terms were found."""
+    async def annotate_many(self, texts: list[str], wait_seconds: float = 30) -> dict:
+        """Queue the texts that are not known yet in as few jobs as possible, wait up to wait_seconds for the
+        answers, and file each text's rows as a single scan files them. Says, text by text, how many terms
+        were found, or that its job is still out, or why it was not sent.
+
+        Sending is done to its end whatever the wait: a caller that leaves in the middle (the command line)
+        would leave a job the service took and this side did not remember. What was refused is known then,
+        and is said at once."""
         concept = self._concept()
         cut = [t[:20000] for t in texts]
         keys = [self._key(t, concept) if t.strip() else "" for t in cut]
         wanted = {k: t for k, t in zip(keys, cut, strict=True) if k}
         name = "many:" + hashlib.sha256("".join(sorted(wanted)).encode()).hexdigest()[:32]
-        done = await self._shared(name, lambda: self._send_many(wanted, concept)) if wanted else {}
+        sent = await self._shared(name, lambda: self._send_many(wanted, concept)) if wanted else {}
+        found: dict[str, int | tuple[str, str]] = dict(sent.get("failed", {}))
+        asked = {k: asyncio.ensure_future(self._found(t)) for k, t in wanted.items() if k not in found}
+        try:
+            if asked:
+                await asyncio.wait(asked.values(), timeout=wait_seconds)
+            back = {key for key, answer in asked.items() if answer.done()}
+        finally:
+            for answer in asked.values():  # this caller stops waiting; the jobs go on
+                answer.cancel()
+        for key, answer in asked.items():
+            if key not in back or answer.cancelled():
+                found[key] = ("waiting", "its job has not come back yet")
+            elif isinstance(exc := answer.exception(), StillQueued):
+                found[key] = ("waiting", str(exc))
+            elif exc is not None:
+                found[key] = ("failed", str(exc) if isinstance(exc, SourceError) else type(exc).__name__)
+            else:
+                found[key] = len(answer.result().splitlines())
         results = []
         for i, key in enumerate(keys):
-            found = done.get("found", {}).get(key)
             if not key:
                 results.append({"index": i, "status": "empty text"})
-            elif isinstance(found, int):
-                results.append({"index": i, "status": "done", "terms": found})
+            elif isinstance(one := found[key], int):
+                results.append({"index": i, "status": "done", "terms": one})
             else:
-                status, why = found or ("failed", "not sent")
-                results.append({"index": i, "status": status, "why": why})
-        counts = {k: done.get(k, 0) for k in ("kept_already", "queued_already", "sent", "jobs")}
+                results.append({"index": i, "status": one[0], "why": one[1]})
+        counts = {k: sent.get(k, 0) for k in ("kept_already", "queued_already", "sent", "jobs")}
         return {"texts": len(texts), "different_texts": len(wanted), **counts, "results": results}
 
     async def _send_many(self, wanted: dict[str, str], concept: str) -> dict:
+        """Send what is not known yet, in as few jobs as possible. Says what could not be sent, and counts."""
         await self._others_sending(wanted)
         # From here to the reservation nothing is awaited: what is not known now is this call's to send.
         known = self._remembered()
@@ -1062,24 +1075,36 @@ class PubTatorTextAdapter(Adapter):
 
         def lost(key: str) -> bool:
             """Queued on its own, has had its time, and nothing here is asking for it. Asked for again on its
-            own it would be sent again on its own; it goes into the job instead."""
+            own it would be sent again on its own."""
             entry, task = known[key], self._jobs.get(key)
             alone = "rows" not in entry and "doc" not in entry
             return alone and now - entry["at"] > limit and (task is None or task.done())
 
-        new = [(k, t) for k, t in wanted.items() if k not in known or lost(k)]
-        most = max(1000.0, self._number("batch_characters", self.BATCH))
-        packs: list[list[tuple[str, str]]] = []
-        size = 0.0
-        for k, t in new:
-            if not packs or size + len(t) > most:
-                packs.append([])
-                size = 0.0
-            packs[-1].append((k, t))
-            size += len(t)
-        found: dict[str, int | tuple[str, str]] = {}
+        new = [(k, t) for k, t in wanted.items() if k not in known]
+        old = [(k, t) for k, t in wanted.items() if k in known and lost(k)]
+        failed: dict[str, tuple[str, str]] = {}
         sent = jobs = 0
-        with self._reserved([k for k, _ in new]):
+        with self._reserved([k for k, _ in new + old]):
+            # A job sent long ago may have finished since: each is asked for once. What it gives is kept, and
+            # only a text whose job is still not ready goes out again, in the job of many.
+            ready = await asyncio.gather(*(self._ask_once(known[k]["session"]) for k, _ in old))
+            got = {
+                k: {"rows": rows, "at": time.time()}
+                for (k, _), rows in zip(old, ready, strict=True)
+                if rows is not None
+            }
+            if got:
+                self._remember_all(got)
+            new += [(k, t) for k, t in old if k not in got]
+            most = max(1000.0, self._number("batch_characters", self.BATCH))
+            packs: list[list[tuple[str, str]]] = []
+            size = 0.0
+            for k, t in new:
+                if not packs or size + len(t) > most:
+                    packs.append([])
+                    size = 0.0
+                packs[-1].append((k, t))
+                size += len(t)
             for pack in packs:
                 # Each text is one document: its id, the text as the title line, and an empty abstract.
                 body = "".join(
@@ -1090,26 +1115,27 @@ class PubTatorTextAdapter(Adapter):
                     sent, jobs = sent + len(pack), jobs + 1
                 except SourceError as exc:
                     # Not sent one by one instead: that would put every text of the job in the queue on its own.
-                    found |= {k: ("failed", f"not sent: {exc}") for k, _ in pack}
-        waiting = [(k, t) for k, t in wanted.items() if k not in found]
-        answers = await asyncio.gather(*(self._found(t) for _, t in waiting), return_exceptions=True)
-        for (k, _), rows in zip(waiting, answers, strict=True):
-            if isinstance(rows, asyncio.CancelledError):
-                raise rows
-            if isinstance(rows, StillQueued):
-                found[k] = ("waiting", str(rows))
-            elif isinstance(rows, BaseException):
-                found[k] = ("failed", str(rows) if isinstance(rows, SourceError) else type(rows).__name__)
-            else:
-                found[k] = len(rows.splitlines())
+                    failed |= {k: ("failed", f"not sent: {exc}") for k, _ in pack}
         fresh = {k for k, _ in new}
         return {
-            "found": found,
+            "failed": failed,
             "kept_already": sum("rows" in known[k] for k in wanted if k in known),
             "queued_already": sum("rows" not in known[k] for k in wanted if k in known and k not in fresh),
             "sent": sent,
             "jobs": jobs,
         }
+
+    async def _ask_once(self, session: str) -> str | None:
+        """The rows of a job sent on its own earlier, if it is finished; None if it is not (or is not known)."""
+        try:
+            res = await self._raw_post("/retrieve.cgi", {"id": session})
+        except httpx.HTTPError:
+            return None
+        if res.status_code == 200:
+            rows = self._rows(res.text)
+            if rows or "|t|" in res.text:
+                return NL.join(rows)
+        return None
 
     async def _collect_many(self, session: str, at: float) -> dict:
         """Wait for a job of many texts, file each text's rows under that text's own key, and give what the
@@ -1130,6 +1156,18 @@ class PubTatorTextAdapter(Adapter):
             last = res.status_code
             if res.status_code in (401, 403):
                 raise SourceError(f"{self.spec.id}: retrieve refused ({res.status_code})")
+            age = time.time() - at
+            if res.status_code in (400, 404) and age > 4 * limit:
+                # It has had its time several times over and is still "not ready": the service no longer
+                # knows it (it answers an unknown id the same way). Its texts are forgotten, so they are sent
+                # again when next asked for. Said at the first such answer, as for a text sent alone: a
+                # caller that waits only briefly (the command line) must get this far too.
+                gone = [k for k, e in self._remembered().items() if e.get("session") == session and "rows" not in e]
+                self._remember_all({}, drop=gone)
+                raise SourceError(
+                    f"{self.spec.id}: the job sent {age / 60:.0f} minutes ago is not known to the service any "
+                    f"more (last answer {last}); its texts are sent again when they are next asked for"
+                )
             empty = empty + 1 if res.status_code == 200 and not res.text.strip() else 0
             if res.status_code == 200:
                 answer = self._read_many(res.text)
@@ -1138,16 +1176,6 @@ class PubTatorTextAdapter(Adapter):
                 if answer["read"] or answer["rows"] or empty >= 3:
                     self._file_many(session, answer)
                     return answer
-        age = time.time() - at
-        if last in (400, 404) and age > 4 * limit:
-            # It has had its time several times over and is still "not ready": the service no longer knows
-            # it (it answers an unknown id the same way). Its texts are forgotten, so the next call sends them.
-            gone = [k for k, e in self._remembered().items() if e.get("session") == session and "rows" not in e]
-            self._remember_all({}, drop=gone)
-            raise SourceError(
-                f"{self.spec.id}: the job sent {age / 60:.0f} minutes ago is not known to the service any more "
-                f"(last answer {last}); its texts are sent again when they are next asked for"
-            )
         raise StillQueued(
             f"{self.spec.id}: no result after {limit:.0f}s (last answer {last}); the job is remembered, so "
             "the same texts ask for it again before anything new is queued"

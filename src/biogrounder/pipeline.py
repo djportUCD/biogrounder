@@ -169,7 +169,7 @@ class Engine:
 
         PubTator's text service is a queue whose wait is per job, not per text: twenty texts sent one by one
         wait twenty times, and sent together they wait once. Texts already scanned or already queued are not
-        sent again (one queued on its own long ago, which nothing is waiting for, joins the job). Once a text's result is filed, a scan or an analysis of that text finds it at once, and
+        sent again (one queued on its own long ago, which nothing is waiting for, is asked for once and joins the job if it is still not ready). Once a text's result is filed, a scan or an analysis of that text finds it at once, and
         complete_run takes it into a run that went out without it. No model is asked.
 
         If the job is still running after wait_seconds the answer says so: ask again with the same texts."""
@@ -191,13 +191,8 @@ class Engine:
             "often needs 1-3 minutes for a job, sometimes far longer)."
         )
         try:
-            limit = max(COLLECT_SECONDS, float(wait_seconds))
-            res = await asyncio.wait_for(adapter.annotate_many(texts), timeout=limit)
-        except TimeoutError:
-            # The wait is for the answer. A job in the middle of being sent is sent to the end first, so that
-            # a caller that closes now (the command line) leaves nothing the service took and this side forgot.
-            await adapter.sent()
-            return {"status": "running", "annotator": sid, "texts": len(texts), "next": again}
+            # The wait is for the answers; sending is done to its end first (see annotate_many).
+            res = await adapter.annotate_many(texts, max(COLLECT_SECONDS, float(wait_seconds)))
         except SourceError as exc:
             return {"status": "failed", "annotator": sid, "texts": len(texts), "error": str(exc)}
         count = {s: sum(r["status"] == s for r in res["results"]) for s in ("done", "waiting", "failed")}

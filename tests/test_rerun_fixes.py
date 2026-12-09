@@ -453,8 +453,9 @@ class ManyQueue:
 
     BASE = r"https://www\.ncbi\.nlm\.nih\.gov/CBBresearch/Lu/Demo/RESTful/"
 
-    def __init__(self, router, ready: bool = True, refuse: int = 0, slow: float = 0):
+    def __init__(self, router, ready: bool = True, refuse: int = 0, slow: float = 0, refuse_from: int = 1):
         self.ready, self.refuse, self.slow, self.submitted, self.asked = ready, refuse, slow, [], []
+        self.refuse_from = refuse_from  # the first submission that is refused
         router.post(url__regex=self.BASE + r"request\.cgi").mock(side_effect=self.request)
         router.post(url__regex=self.BASE + r"retrieve\.cgi").mock(side_effect=self.retrieve)
 
@@ -462,10 +463,11 @@ class ManyQueue:
         from urllib.parse import parse_qs
 
         self.submitted.append(parse_qs(request.content.decode(), keep_blank_values=True)["text"][0])
+        number = len(self.submitted)  # before the wait: two submissions that overlap are two jobs
         await asyncio.sleep(self.slow)  # the service takes its time to take a job
-        if self.refuse:
+        if self.refuse and number >= self.refuse_from:
             return Response(self.refuse, text="no")
-        return Response(200, json={"id": f"JOB{len(self.submitted)}"})
+        return Response(200, json={"id": f"JOB{number}"})
 
     def retrieve(self, request):
         from urllib.parse import parse_qs
@@ -830,3 +832,79 @@ def test_a_text_with_line_ends_is_not_given_what_an_earlier_version_kept_for_it(
     res = run(go())
     # The text on one line keeps its result; the one with a line end is read anew.
     assert (res["kept_already"], res["sent"]) == (1, 1) and "DMD is named" in queue.submitted[0]
+
+
+def test_a_forgotten_job_of_many_is_given_up_by_a_caller_that_waits_only_briefly(
+    knowledge_dir, fake_services, monkeypatch
+):
+    monkeypatch.setattr(pipeline, "COLLECT_SECONDS", 0.3)  # as the command line: far less than max_wait_seconds
+    queue = ManyQueue(fake_services)
+
+    async def go():
+        engine = Engine(Settings())
+        _, adapter = engine.sources.batch_annotator()
+        out = {
+            adapter._key(t, "All"): {"session": "FORGOTTEN", "at": time.time() - 1800, "doc": str(i)}
+            for i, t in enumerate((BOYS, NO_GENE), 1)
+        }
+        scans_file(knowledge_dir).parent.mkdir(parents=True, exist_ok=True)
+        scans_file(knowledge_dir).write_text(json.dumps(out), encoding="utf-8")
+        first = await engine.scan_many([BOYS, NO_GENE], wait_seconds=0)
+        await engine.aclose()
+        again = Engine(Settings())  # the next run of the command
+        second = await again.scan_many([BOYS, NO_GENE], wait_seconds=5)
+        await again.aclose()
+        return first, second
+
+    first, second = run(go())
+    assert first["status"] == "failed" and all("not known to the service" in r["why"] for r in first["results"])
+    assert second["status"] == "done" and second["sent"] == 2 and len(queue.submitted) == 1
+
+
+def test_a_refused_job_is_said_at_once_though_another_is_still_out(knowledge_dir, fake_services, monkeypatch):
+    monkeypatch.setattr(pipeline, "COLLECT_SECONDS", 0.3)
+    src = knowledge_dir / "sources.yaml"
+    text = src.read_text(encoding="utf-8")
+    src.write_text(text.replace("batch_characters: 100000", "batch_characters: 1000"), encoding="utf-8")
+    long = [f"Text {i} names DMD. " + "It says no more than that. " * 22 for i in range(2)]  # two jobs
+    queue = ManyQueue(fake_services, ready=False, refuse=400, refuse_from=2)
+
+    async def go():
+        engine = Engine(Settings())
+        res = await engine.scan_many(long, wait_seconds=0)
+        await engine.aclose()
+        return res
+
+    res = run(go())
+    assert len(queue.submitted) == 2 and res["status"] == "failed"
+    assert [r["status"] for r in res["results"]] == ["waiting", "failed"] and "(400)" in res["results"][1]["why"]
+
+
+def test_a_text_queued_alone_whose_job_has_finished_is_collected_and_not_sent_again(knowledge_dir, fake_services):
+    queue = ManyQueue(fake_services)
+    queue.submitted.append(BOYS)  # JOB1: sent by an earlier run of an analysis, finished since, never collected
+
+    async def go():
+        engine = Engine(Settings())
+        _, adapter = engine.sources.batch_annotator()
+        old = {adapter._key(BOYS, "All"): {"session": "JOB1", "at": time.time() - 400}}
+        scans_file(knowledge_dir).parent.mkdir(parents=True, exist_ok=True)
+        scans_file(knowledge_dir).write_text(json.dumps(old), encoding="utf-8")
+        res = await engine.scan_many([BOYS, NO_GENE])
+        await engine.aclose()
+        return res
+
+    res = run(go())
+    assert res["status"] == "done" and [r["terms"] for r in res["results"]] == [1, 0]
+    assert len(queue.submitted) == 2 and BOYS not in queue.submitted[1]  # only the new text went out
+    assert (res["sent"], res["queued_already"]) == (1, 1)
+
+
+def test_scan_many_names_the_file_it_could_not_read_as_text(knowledge_dir, fake_services, tmp_path):
+    ManyQueue(fake_services)
+    (tmp_path / "picture.bin").write_bytes(bytes([255, 254, 0, 200]))
+    with pytest.raises(SystemExit, match=r"picture\.bin"):
+        cli_main(["scan-many", str(tmp_path / "picture.bin")])
+    (tmp_path / "broken.json").write_text("[1, 2", encoding="utf-8")
+    with pytest.raises(SystemExit, match=r"broken\.json"):
+        cli_main(["scan-many", "--json", str(tmp_path / "broken.json")])

@@ -341,10 +341,12 @@ sources:
     rate_limit: 2
     terms: Free, no key. NCBI usage policy; at most 3 requests/second; not for clinical decisions.
     params:
-      bioconcept: All
+      bioconcept: All      # one value per job: All, Gene, Disease, Chemical, Species or Mutation. One type
+                           # was no quicker when tried: the wait is the queue, not the tagging
       poll_seconds: 5
       max_wait_seconds: 240
       keep_days: 7         # how long a text's result is kept (runs/scans/), so it is not queued again
+      batch_characters: 100000   # scan-many: the most text in one job (NCBI suggests 100,000 to 200,000)
 
   - id: myvariant
     name: MyVariant.info (BioThings)

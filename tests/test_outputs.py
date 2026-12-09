@@ -85,6 +85,8 @@ def test_every_tool_answer_passes_through_its_schema_unchanged(knowledge_dir, fa
         await call("check_support", run_id=rid)
         await call("complete_run_from_scan", run_id=rid, wait_seconds=5)
         await call("complete_run_from_scan", run_id="no-such-run")
+        await call("scan_many_texts", texts=[TEXT, "Nothing here is a gene."], wait_seconds=5)
+        await call("scan_many_texts", texts=[" "])
         await call("check_consistency", run_id=rid)
         await call("get_test_cases")
         await call("score_answer", example_id="duchenne-dystrophin", run_id=rid)

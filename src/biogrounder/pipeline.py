@@ -29,7 +29,7 @@ from .models import (
     Relation,
 )
 from .ols import OLSClient, ontology_for_curie
-from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry, key_help
+from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help
 from .textsim import named_by_end, normalize
 from .validation import (
     NAMED,
@@ -163,6 +163,61 @@ class Engine:
         scan_id = self.sources.start_scan(text)
         return await self.sources.scan_result(scan_id, wait_seconds)
 
+    async def scan_many(self, texts: list[str], wait_seconds: float = 30) -> dict:
+        """Queue many texts for the slow text scan in one job, and file each text's result as a single scan
+        files it.
+
+        PubTator's text service is a queue whose wait is per job, not per text: twenty texts sent one by one
+        wait twenty times, and sent together they wait once. Texts already scanned or already queued are not
+        sent again (one queued on its own long ago, which nothing is waiting for, joins the job). Once a text's result is filed, a scan or an analysis of that text finds it at once, and
+        complete_run takes it into a run that went out without it. No model is asked.
+
+        If the job is still running after wait_seconds the answer says so: ask again with the same texts."""
+        texts = [t.strip() for t in texts]
+        if not any(texts):
+            raise ValueError("no text given")
+        if len(texts) > SCAN_MANY:
+            raise ValueError(f"at most {SCAN_MANY} texts in one call ({len(texts)} given)")
+        found = self.sources.batch_annotator()
+        if found is None:
+            return {
+                "status": "no annotator",
+                "texts": len(texts),
+                "note": "No active text annotator takes many texts in one job (pubtator_text does).",
+            }
+        sid, adapter = found
+        again = (
+            "Ask again with the same texts in a minute or two: what is queued is not queued again (PubTator "
+            "often needs 1-3 minutes for a job, sometimes far longer)."
+        )
+        try:
+            limit = max(COLLECT_SECONDS, float(wait_seconds))
+            res = await asyncio.wait_for(adapter.annotate_many(texts), timeout=limit)
+        except TimeoutError:
+            # The wait is for the answer. A job in the middle of being sent is sent to the end first, so that
+            # a caller that closes now (the command line) leaves nothing the service took and this side forgot.
+            await adapter.sent()
+            return {"status": "running", "annotator": sid, "texts": len(texts), "next": again}
+        except SourceError as exc:
+            return {"status": "failed", "annotator": sid, "texts": len(texts), "error": str(exc)}
+        count = {s: sum(r["status"] == s for r in res["results"]) for s in ("done", "waiting", "failed")}
+        out = {"annotator": sid, **res, **count}
+        if count["failed"]:
+            return {
+                "status": "failed",
+                **out,
+                "next": f"{count['failed']} text(s) were not queued, or their job was refused or lost: see 'why' "
+                "in results. Asking again sends those again; the others are kept or queued.",
+            }
+        if count["waiting"]:
+            return {"status": "running", **out, "next": again}
+        return {
+            "status": "done",
+            **out,
+            "next": "Each text's result is kept: analyze or scan a text and it is there at once, and "
+            "complete_run_from_scan(run_id) takes it into a run that went out without it.",
+        }
+
     async def complete_run(self, run_id: str, wait_seconds: float = 30) -> dict:
         """Bring a saved run up to date with what the outside text annotators found, without asking the model.
 
@@ -281,7 +336,9 @@ class Engine:
 
         # Slow annotators (PubTator, a queue) are sent first and run alongside everything else; fast ones
         # (e.g. BioPortal) inform the reading.
-        slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True))
+        # With scan_in_analysis off the slow scan is a step of its own: only a result already kept is used.
+        kept = {} if (self.store.config.get("literature") or {}).get("scan_in_analysis", True) else {"kept_only": True}
+        slow = None if light else asyncio.create_task(self.sources.annotate(text, slow_only=True, **kept))
         try:
             fast = await self.sources.annotate(text, fast_only=True)
         except BaseException:
@@ -981,7 +1038,9 @@ class Engine:
                 "review_reasons": res.review_reasons,
                 "notes": res.notes,
             }
-        scan_id = self.sources.start_scan(text) if self.sources.annotators_active() else None
+        text = text.strip()  # as a run stores it, and as scan_many keys it
+        kept_only = not (self.store.config.get("literature") or {}).get("scan_in_analysis", True)
+        scan_id = self.sources.start_scan(text, kept_only=kept_only) if self.sources.annotators_active() else None
         return {
             "mode": "client: you (the calling AI) do the reading; this server finds, checks and records",
             "identifiers_in_text": await self.identifiers.resolve(text),
@@ -1804,6 +1863,7 @@ _GENUS = {"homo": "human", "mus": "mouse", "rattus": "rat", "danio": "zebrafish"
 
 
 SCAN_NOTE = "slow text scan:"  # how a run's notes speak of the outside scan
+SCAN_MANY = 200  # texts in one scan_many call
 COLLECT_SECONDS = 5.0  # the least time complete_run gives the annotators: enough to collect a finished job
 
 

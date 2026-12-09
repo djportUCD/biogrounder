@@ -216,6 +216,27 @@ class ScanOut(Out, total=False):
 
 
 @_open
+class ScanManyOut(Out, total=False):
+    """status 'done': every text's result is filed. 'running': ask again with the same texts. 'failed':
+    some texts were not queued, or their job was refused or lost (see 'why' in results)."""
+
+    status: str
+    annotator: str
+    texts: int
+    different_texts: int
+    kept_already: int
+    queued_already: int
+    sent: int
+    jobs: int
+    done: int
+    waiting: int
+    failed: int
+    results: list[dict[str, Any]]
+    next: str
+    note: str
+
+
+@_open
 class CompleteOut(Out, total=False):
     """scan 'complete': the run now holds what the annotators found. 'running': unchanged, ask again later.
     'incomplete': an annotator failed (see warnings); what the others found was taken in."""

@@ -115,6 +115,11 @@ class ScanIn(BaseModel):
     wait_seconds: float = Field(default=45, ge=0, le=120)
 
 
+class ScanManyIn(BaseModel):
+    texts: list[Text] = Field(min_length=1, max_length=200)
+    wait_seconds: float = Field(default=30, ge=0, le=120)
+
+
 class TextIn(BaseModel):
     text: Text
 
@@ -339,6 +344,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @r.post("/sources/scan")
         async def scan(body: ScanIn) -> dict:
             return await engine().scan_text(body.text, body.wait_seconds)
+
+        @r.post("/sources/scan-many")
+        async def scan_many(body: ScanManyIn) -> dict:
+            """Queue many texts for the slow text scan in one job; each text's result is filed on its own."""
+            return await engine().scan_many(body.texts, body.wait_seconds)
 
         @r.get("/sources/scan/{scan_id}")
         async def scan_result(scan_id: str, wait_seconds: float = 0) -> dict:

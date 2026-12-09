@@ -182,6 +182,8 @@ literature:
   papers_per_connection: 3
   scan_wait_seconds: 120          # the slow text scan (PubTator, a queue) gets this long, counted from the
                                   # start of an analysis; after that the answer goes out without it and says so
+  scan_in_analysis: true          # false: an analysis never queues a text for the slow scan. It uses a scan
+                                  # that is already kept (from scan-many, say) and otherwise says there is none
 
 # Where proposals made with propose_change are sent for review (GitHub owner/name). Change it in a fork.
 contribute:

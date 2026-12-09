@@ -236,6 +236,30 @@ correlate, …), with the number of papers and example PMIDs.
   NCBI offers for download (`ftp.ncbi.nlm.nih.gov/pub/lu/PubTator3/`) do not shorten the wait:
   they hold the annotations of published PubMed and PMC articles, by PubMed ID, not a way to
   annotate a new text.
+- **Many texts wait once.** The wait is per job, not per text, so twenty texts sent one by one wait
+  twenty times. `biogrounder scan-many a.txt b.txt ...` (or `--json texts.json`; the
+  `scan_many_texts` tool, `POST /sources/scan-many`) packs up to 200 texts into one job, each as a
+  document with an ID of its own, as NCBI advises (about 100,000 characters to a job,
+  `batch_characters` in `sources.yaml`; more texts make more jobs). The job is collected once and
+  each text's rows are filed exactly as a single scan files them. From then on an analysis or a
+  scan of any of those texts finds its result at once, and `complete` takes it into a saved run.
+  Texts already scanned or already queued are not sent again, and no model is asked. (A text that
+  was queued on its own longer ago than `max_wait_seconds`, with nothing waiting for it, joins the
+  job.) If the job is still running when the command returns, the status is `running`: run the same
+  command again. `failed` means some texts were not queued, or their job was refused or lost, and
+  each such text says why. A text with line ends is sent on one line, so the positions that come
+  back are positions in your text. A result kept for such a text by an earlier version is not
+  used: it is read anew.
+- **The scan as a step of its own.** With `literature.scan_in_analysis: false` an analysis never
+  queues a text and never waits for the scan. It uses a result that is already kept and otherwise
+  says that there is none. A batch then runs in three steps, the first and last done by code alone:
+  `scan-many` for all texts, the analyses, and `complete` for any run that went out before its scan
+  was kept.
+- **Which concepts the scan asks for.** PubTator takes one value per job: `All`, or one of `Gene`,
+  `Disease`, `Chemical`, `Species`, `Mutation` (`bioconcept` in `sources.yaml`). Asking for one
+  type did not shorten the wait when tried (the time goes to the queue, not the tagging), so `All`
+  stays the default. For a single term the instant PubTator routes are used instead
+  (`ask_source`), with no queue.
 
 **One hop out (`find_literature_neighbours`).** From one ID, its strongest gene, disease or chemical
 neighbours:
@@ -419,6 +443,7 @@ client knows the shape of each answer in advance.
 | `ask_source` | `POST /sources/{id}/ask` | Ask one source directly |
 | `scan_text_with_sources` | `POST /sources/scan` | Run the text annotators over the whole text |
 | `get_scan_result` | `GET /sources/scan/{scan_id}` | Collect a background scan (PubTator3 often takes 1–3 minutes) |
+| `scan_many_texts` | `POST /sources/scan-many` | Queue many texts for the text scan in one job; each text's result is kept on its own. No model is asked |
 | `complete_run_from_scan` | `POST /runs/{id}/scan` | Take a scan that finished after the analysis into its saved run: support, possibly missed terms and status are updated. No model is asked |
 | `request_api_key` | `GET /sources/{id}/key-help` | How a person turns on a source that needs a key |
 | `learn_term` | `POST /learn` | Teach it: "*this phrase* means *this ID*" |
@@ -610,6 +635,7 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `ground`, `lookup` | Candidates for one concept; details of one ID |
 | `connect`, `neighbours` | Literature connections between IDs; one hop out from one ID |
 | `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
+| `scan-many` | Queue many texts (files, or `--json` with a list) for the outside text scan in one job; each text's result is kept |
 | `complete` | Take the finished outside text scan into a saved run, without asking the model again |
 | `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
 | `validate`, `schemas` | Check the knowledge files; write their JSON Schemas |

@@ -65,6 +65,7 @@ from .outputs import (
     RunOut,
     RunsOut,
     RunTestsOut,
+    ScanManyOut,
     ScanOut,
     ScoreOut,
     ShareOut,
@@ -104,6 +105,7 @@ OUTSIDE HELP (a catalogue of outside APIs, knowledge/sources.yaml)
 - ask_source: ask one helper directly ("what does PubTator call this gene?", "which Reactome pathway?").
 - scan_text_with_sources: run the text annotators (PubTator, BioPortal) over the whole text as a cross-check. \
 PubTator is a queue and can take 1-3 minutes: if the answer says status=running, call get_scan_result(scan_id) later. A text is queued once; scanning it again collects the same job.
+- scan_many_texts(texts): before analyzing a batch, queue all its texts for the slow scan in one job (the wait is per job, not per text). Each text's result is then kept and found at once.
 - complete_run_from_scan(run_id): when a saved run's notes say the slow text scan had not answered, take the finished scan into that run. No model is asked and the text is not analyzed again.
 - identify_ids: identifiers already written in a text (OMIM 219700, ICD-10 E84.0, rs113993960, CAS 60-18-4, \
 ENSG..., HGNC:..., UniProt, MeSH, UMLS CUI, PMID) and what each refers to.
@@ -231,6 +233,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "analyze_text",
             "record_analysis",
             "complete_run_from_scan",
+            "scan_many_texts",
             "learn_term",
             "refine_feedback",
             "refine_evaluate",
@@ -378,6 +381,19 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             """Result of a background text scan (from scan_text_with_sources or what_does_this_refer_to):
             terms the outside annotators found, with positions. Waits up to wait_seconds if still running."""
             return await engine().scan_result(scan_id, min(max(wait_seconds, 0), 120))
+
+        @tool()
+        async def scan_many_texts(texts: list[str], wait_seconds: float = 30) -> ScanManyOut:
+            """Queue many texts (up to 200) for the slow outside text scan in ONE job. PubTator's wait is per
+            job, not per text, so twenty texts sent together wait once instead of twenty times. Texts already
+            scanned or queued are not sent again, and no model is asked. Each text's result is filed as a
+            single scan files it: afterwards scan_text_with_sources or an analysis of that text finds it at
+            once, and complete_run_from_scan takes it into a saved run. status 'running': call again with the
+            same texts in a minute or two; 'failed': some were not queued (see 'why' in results). Use it before analyzing a batch of texts."""
+            try:
+                return await engine().scan_many(texts, min(max(wait_seconds, 0), 120))
+            except ValueError as exc:
+                return _err(exc)
 
         @tool()
         async def complete_run_from_scan(run_id: str, wait_seconds: float = 30) -> CompleteOut:

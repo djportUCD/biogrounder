@@ -10,6 +10,25 @@ import sys
 from .config import Settings
 
 
+def _texts(files: list[str], listed: str | None) -> list[str]:
+    """The texts to scan: each file is one text; a JSON file holds a list of texts, or of objects with a 'text'."""
+    from pathlib import Path
+
+    try:
+        texts = [Path(f).read_text(encoding="utf-8-sig") for f in files]  # without a byte-order mark
+        items = json.loads(Path(listed).read_text(encoding="utf-8-sig")) if listed else []
+    except OSError as exc:
+        raise ValueError(f"cannot read {exc.filename}: {exc.strerror}") from exc
+    if not isinstance(items, list):
+        raise ValueError("--json: the file must hold a list")
+    for n, item in enumerate(items, 1):
+        text = item.get("text") if isinstance(item, dict) else item
+        if not isinstance(text, str):
+            raise ValueError(f"--json: item {n} is not a text (a string, or an object with a 'text' string)")
+        texts.append(text)
+    return texts
+
+
 def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False, default=str))
 
@@ -80,6 +99,10 @@ def main(argv: list[str] | None = None) -> None:
     bm.add_argument("--out", help="also write the report to this JSON file")
     va = sub.add_parser("validate", help="check the knowledge files; exits 1 on errors (CI runs this on pull requests)")
     va.add_argument("--offline", action="store_true", help="only check the files' format, not the IDs")
+    sm = sub.add_parser("scan-many", help="queue many texts for the slow text scan in one job (no model is asked)")
+    sm.add_argument("files", nargs="*", help="text files, one text each")
+    sm.add_argument("--json", help="a JSON file holding a list of texts, or of objects with a 'text'")
+    sm.add_argument("--wait", type=float, default=30, help="seconds to wait for the job")
     co = sub.add_parser("complete", help="take the finished outside text scan into a saved run (no model is asked)")
     co.add_argument("run", help="a saved run_id")
     co.add_argument("--wait", type=float, default=30, help="seconds to wait for a scan that is still running")
@@ -298,6 +321,11 @@ async def _run_command(args, settings: Settings) -> None:
             )
             if res["errors"]:
                 sys.exit(1)
+        elif args.cmd == "scan-many":
+            try:
+                _print(await engine.scan_many(_texts(args.files, args.json), args.wait))
+            except ValueError as exc:
+                sys.exit(str(exc))
         elif args.cmd == "complete":
             try:
                 _print(await engine.complete_run(args.run, args.wait))

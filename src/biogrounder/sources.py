@@ -19,7 +19,7 @@ import io
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import quote
@@ -781,6 +781,13 @@ class PubTatorLiterature:
         }
 
 
+NL, TAB = chr(10), chr(9)
+
+
+class StillQueued(SourceError):
+    """A job is out and did not come back in the time given: asking again later may find it."""
+
+
 class PubTatorTextAdapter(Adapter):
     """PubTator's own taggers (GNorm2, tmVar3, NLM-Chem, ...) run over a free text.
 
@@ -789,10 +796,17 @@ class PubTatorTextAdapter(Adapter):
     a caller that stops waiting does not stop it, and what came back is kept (keep_days) so the text is not
     queued again. A job an earlier run sent is asked for before a new one is sent: the service keeps a
     finished result and gives it again. annotate() waits for the job, so call it through
-    SourceRegistry.start_scan / scan_result or an analysis, which run it in the background."""
+    SourceRegistry.start_scan / scan_result or an analysis, which run it in the background.
+
+    The wait is per job, not per text, so many texts go in one job (annotate_many): each as a document with
+    an id of its own, as NCBI advises. What comes back is filed text by text, exactly as a single scan files
+    it, so a later scan or analysis of any of those texts finds its result."""
 
     RESUME = 3600.0  # a job sent this long ago or less is asked for again before a new one is sent
-    MOST = 500  # texts remembered
+    MOST = 2000  # texts remembered
+    BATCH = 100_000  # characters in one job of many texts (NCBI suggests 100,000 to 200,000)
+    # What ends a line, and a tab: a text goes into a job of many as one line of a PubTator document.
+    _BREAKS = re.compile("[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 
     can_annotate = True
     slow = True
@@ -820,8 +834,11 @@ class PubTatorTextAdapter(Adapter):
         self.kept = kept  # a small file: the jobs sent and the rows that came back, by a hash of the text
         self._memory: dict[str, dict] = {}  # the same, for this process (all there is when no file can be kept)
         self._jobs: dict[str, asyncio.Task] = {}
+        self._sending: dict[str, asyncio.Future] = {}  # texts being sent right now, by the call sending them
         self._written = True  # False after a write that failed: then the memory counts too
         self._unread = False  # True when the file was there and could not be read
+        self._stamp: tuple | None = None  # the file as it was when last read, so it is read again only when changed
+        self._loaded: Any = {}
 
     async def aclose(self) -> None:
         for task in self._jobs.values():
@@ -865,6 +882,23 @@ class PubTatorTextAdapter(Adapter):
         # A time in the future (a clock that was wrong, an edited file) would never run out: not counted.
         return whole and -60 <= now - at < self._lasts(entry)
 
+    def _load(self, kept: Path) -> Any:
+        """What the file holds. It is read and parsed again only when it has changed: a scan of many texts
+        looks at it once or twice for each text."""
+        try:
+            st = kept.stat()
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if stamp != self._stamp:
+                self._loaded = json.loads(kept.read_text(encoding="utf-8"))
+                self._stamp = stamp
+            return self._loaded
+        except FileNotFoundError, ValueError:  # removed, or not what was written: nothing is remembered
+            self._stamp = None
+            return {}
+        except OSError:  # there, and could not be read just now (another process has it): not lost
+            self._stamp, self._unread = None, True
+            return {}
+
     def _remembered(self) -> dict[str, dict]:
         """What still counts. The file is what is believed: remove it and every text is asked anew, in a
         running server too. This process's own memory counts only when there is no file to write."""
@@ -872,12 +906,7 @@ class PubTatorTextAdapter(Adapter):
         jobs: dict[str, dict] = {}
         self._unread = False
         if self.kept is not None:
-            try:
-                loaded = json.loads(self.kept.read_text(encoding="utf-8"))
-            except FileNotFoundError, ValueError:  # removed, or not what was written: nothing is remembered
-                loaded = {}
-            except OSError:  # there, and could not be read just now (another process has it): not lost
-                loaded, self._unread = {}, True
+            loaded = self._load(self.kept)
             if isinstance(loaded, dict):
                 jobs = {k: v for k, v in loaded.items() if self._usable(v, now)}
         if self.kept is None or not self._written or self._unread:
@@ -887,29 +916,111 @@ class PubTatorTextAdapter(Adapter):
         return jobs
 
     def _remember(self, key: str, entry: dict) -> None:
-        jobs = self._remembered() | {key: entry}
-        jobs = dict(sorted(jobs.items(), key=lambda kv: kv[1]["at"])[-self.MOST :])
+        self._remember_all({key: entry})
+
+    def _remember_all(self, entries: dict[str, dict], drop: Collection[str] = ()) -> None:
+        jobs = self._remembered() | entries
+        for key in drop:
+            jobs.pop(key, None)
+        jobs = dict(sorted(jobs.items(), key=lambda kv: kv[1]["at"]))
+        if len(jobs) > self.MOST:
+            # Results go first, the oldest first. A job that is out is the last to be forgotten: forgetting
+            # it would send its text again.
+            order = [k for k, v in jobs.items() if "rows" in v] + [k for k, v in jobs.items() if "rows" not in v]
+            for key in order[: len(jobs) - self.MOST]:
+                del jobs[key]
         self._memory = jobs
-        if self.kept is not None and not self._unread:  # never written from less than the file holds
-            try:
-                _atomic_write(self.kept, json.dumps(jobs, indent=1) + "\n")
-                self._written = True
-            except OSError:  # a folder that cannot be written: remembered in this process only
-                self._written = False
+        if self.kept is None:
+            return
+        if self._unread:  # never written from less than the file holds: the memory counts until a write works
+            self._written = False
+            return
+        try:
+            _atomic_write(self.kept, json.dumps(jobs, indent=1) + "\n")
+            self._written = True
+        except OSError:  # a folder that cannot be written: remembered in this process only
+            self._written = False
 
     # ---- the job
+    def _concept(self) -> str:
+        return str(self.spec.params.get("bioconcept", "All"))
+
+    def _key(self, text: str, concept: str) -> str:
+        # A text with line ends is sent on one line (see _BREAKS). What was kept for it before that has
+        # positions that do not fit, so it has another key and is read anew.
+        mark = "|on one line" if self._BREAKS.search(text) else ""
+        return hashlib.sha256(f"{self.base}|{concept}|{text}{mark}".encode()).hexdigest()[:32]
+
+    # ---- one sender at a time for a text
+    async def _others_sending(self, keys: Collection[str]) -> bool:
+        """Wait while another call is sending any of these texts, so that what it sent is found and not sent
+        twice. True if there was something to wait for."""
+        loop = asyncio.get_running_loop()
+        waited = False
+        while held := {
+            f for k in keys if (f := self._sending.get(k)) is not None and not f.done() and f.get_loop() is loop
+        }:
+            waited = True
+            await asyncio.wait(held)
+        return waited
+
+    @contextlib.contextmanager
+    def _reserved(self, keys: Collection[str]):
+        """These texts are being sent by this call. Entered with nothing awaited since _others_sending."""
+        mine = asyncio.get_running_loop().create_future()
+        self._sending |= dict.fromkeys(keys, mine)
+        try:
+            yield
+        finally:
+            if not mine.done():
+                mine.set_result(None)
+            self._sending = {k: f for k, f in self._sending.items() if f is not mine}
+
+    async def sent(self) -> None:
+        """Wait until nothing is in the middle of being sent. A caller that is about to close (the command
+        line) would otherwise leave a job the service took and this side did not remember."""
+        loop = asyncio.get_running_loop()
+        for _ in range(2):  # once more after a turn of the loop: a call that waited for another may start now
+            while held := {f for f in self._sending.values() if not f.done() and f.get_loop() is loop}:
+                await asyncio.wait(held)
+            await asyncio.sleep(0)
+
+    async def _send_alone(self, text: str, concept: str, key: str) -> str | None:
+        """Send one text as a job of its own. None when another call was sending it meanwhile: then what is
+        remembered is looked at again."""
+        if await self._others_sending([key]):
+            return None
+        with self._reserved([key]):
+            return await self._submit(self._BREAKS.sub(" ", text), concept, key)
+
     async def annotate(self, text):
+        return await self._parse(await self._found(text))
+
+    async def annotate_kept(self, text: str) -> list[Hint] | None:
+        """What an earlier scan of this text found, if that is kept. None when the text has not been scanned,
+        or its job has not come back: nothing is queued and nothing is waited for."""
         text = text[:20000]
-        concept = str(self.spec.params.get("bioconcept", "All"))
-        key = hashlib.sha256(f"{self.base}|{concept}|{text}".encode()).hexdigest()[:32]
-        task = self._jobs.get(key)
+        known = self._remembered().get(self._key(text, self._concept())) or {}
+        return await self._parse(known["rows"]) if "rows" in known else None
+
+    async def _found(self, text: str) -> str:
+        """The rows for one text, from the one job all its callers share."""
+        text = text[:20000]
+        concept = self._concept()
+        key = self._key(text, concept)
+        return await self._shared(key, lambda: self._job(text, concept, key))
+
+    async def _shared(self, name: str, make: Callable[[], Any]) -> Any:
+        """Await the job of this name, starting it if it is not running. A caller that stops waiting does not
+        stop it."""
+        task = self._jobs.get(name)
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-            task = asyncio.get_running_loop().create_task(self._job(text, concept, key))
+            task = asyncio.get_running_loop().create_task(make())
             # Nobody may be waiting when it ends: read the outcome so a late failure is not logged as lost.
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            self._jobs = {k: t for k, t in self._jobs.items() if not t.done()} | {key: task}
+            self._jobs = {k: t for k, t in self._jobs.items() if not t.done()} | {name: task}
         try:
-            rows = await asyncio.shield(task)
+            return await asyncio.shield(task)
         except asyncio.CancelledError:
             me = asyncio.current_task()
             if task.cancelled() and not (me is not None and me.cancelling()):
@@ -919,9 +1030,155 @@ class PubTatorTextAdapter(Adapter):
                     "closing); scan the text again to ask for its job"
                 ) from None
             raise
-        return await self._parse(rows)
 
-    async def _submit(self, text: str, concept: str, key: str) -> str:
+    # ---- many texts in one job
+    async def annotate_many(self, texts: list[str]) -> dict:
+        """Queue the texts that are not known yet in as few jobs as possible, wait for them, and file each
+        text's rows as a single scan files them. Says, text by text, how many terms were found."""
+        concept = self._concept()
+        cut = [t[:20000] for t in texts]
+        keys = [self._key(t, concept) if t.strip() else "" for t in cut]
+        wanted = {k: t for k, t in zip(keys, cut, strict=True) if k}
+        name = "many:" + hashlib.sha256("".join(sorted(wanted)).encode()).hexdigest()[:32]
+        done = await self._shared(name, lambda: self._send_many(wanted, concept)) if wanted else {}
+        results = []
+        for i, key in enumerate(keys):
+            found = done.get("found", {}).get(key)
+            if not key:
+                results.append({"index": i, "status": "empty text"})
+            elif isinstance(found, int):
+                results.append({"index": i, "status": "done", "terms": found})
+            else:
+                status, why = found or ("failed", "not sent")
+                results.append({"index": i, "status": status, "why": why})
+        counts = {k: done.get(k, 0) for k in ("kept_already", "queued_already", "sent", "jobs")}
+        return {"texts": len(texts), "different_texts": len(wanted), **counts, "results": results}
+
+    async def _send_many(self, wanted: dict[str, str], concept: str) -> dict:
+        await self._others_sending(wanted)
+        # From here to the reservation nothing is awaited: what is not known now is this call's to send.
+        known = self._remembered()
+        limit, now = self._number("max_wait_seconds", 240), time.time()
+
+        def lost(key: str) -> bool:
+            """Queued on its own, has had its time, and nothing here is asking for it. Asked for again on its
+            own it would be sent again on its own; it goes into the job instead."""
+            entry, task = known[key], self._jobs.get(key)
+            alone = "rows" not in entry and "doc" not in entry
+            return alone and now - entry["at"] > limit and (task is None or task.done())
+
+        new = [(k, t) for k, t in wanted.items() if k not in known or lost(k)]
+        most = max(1000.0, self._number("batch_characters", self.BATCH))
+        packs: list[list[tuple[str, str]]] = []
+        size = 0.0
+        for k, t in new:
+            if not packs or size + len(t) > most:
+                packs.append([])
+                size = 0.0
+            packs[-1].append((k, t))
+            size += len(t)
+        found: dict[str, int | tuple[str, str]] = {}
+        sent = jobs = 0
+        with self._reserved([k for k, _ in new]):
+            for pack in packs:
+                # Each text is one document: its id, the text as the title line, and an empty abstract.
+                body = "".join(
+                    f"{i}|t|{self._BREAKS.sub(' ', t)}{NL}{i}|a|-{NL}{NL}" for i, (_, t) in enumerate(pack, 1)
+                )
+                try:
+                    await self._submit(body, concept, "", members=[k for k, _ in pack])
+                    sent, jobs = sent + len(pack), jobs + 1
+                except SourceError as exc:
+                    # Not sent one by one instead: that would put every text of the job in the queue on its own.
+                    found |= {k: ("failed", f"not sent: {exc}") for k, _ in pack}
+        waiting = [(k, t) for k, t in wanted.items() if k not in found]
+        answers = await asyncio.gather(*(self._found(t) for _, t in waiting), return_exceptions=True)
+        for (k, _), rows in zip(waiting, answers, strict=True):
+            if isinstance(rows, asyncio.CancelledError):
+                raise rows
+            if isinstance(rows, StillQueued):
+                found[k] = ("waiting", str(rows))
+            elif isinstance(rows, BaseException):
+                found[k] = ("failed", str(rows) if isinstance(rows, SourceError) else type(rows).__name__)
+            else:
+                found[k] = len(rows.splitlines())
+        fresh = {k for k, _ in new}
+        return {
+            "found": found,
+            "kept_already": sum("rows" in known[k] for k in wanted if k in known),
+            "queued_already": sum("rows" not in known[k] for k in wanted if k in known and k not in fresh),
+            "sent": sent,
+            "jobs": jobs,
+        }
+
+    async def _collect_many(self, session: str, at: float) -> dict:
+        """Wait for a job of many texts, file each text's rows under that text's own key, and give what the
+        answer held: the documents it read and the rows of each."""
+        poll, limit = self._number("poll_seconds", 5), self._number("max_wait_seconds", 240)
+        deadline = time.monotonic() + limit
+        last: int | str | None = None
+        empty, first = 0, True
+        while time.monotonic() < deadline:
+            if not first:
+                await asyncio.sleep(poll)
+            first = False  # asked at once: a job sent by an earlier call may be ready
+            try:
+                res = await self._raw_post("/retrieve.cgi", {"id": session})
+            except httpx.HTTPError as exc:  # one lost poll is not a lost job
+                last = type(exc).__name__
+                continue
+            last = res.status_code
+            if res.status_code in (401, 403):
+                raise SourceError(f"{self.spec.id}: retrieve refused ({res.status_code})")
+            empty = empty + 1 if res.status_code == 200 and not res.text.strip() else 0
+            if res.status_code == 200:
+                answer = self._read_many(res.text)
+                # Tagged, or read and nothing found, or empty for good (a job for one type of concept that
+                # found nothing answers 200 with no body).
+                if answer["read"] or answer["rows"] or empty >= 3:
+                    self._file_many(session, answer)
+                    return answer
+        age = time.time() - at
+        if last in (400, 404) and age > 4 * limit:
+            # It has had its time several times over and is still "not ready": the service no longer knows
+            # it (it answers an unknown id the same way). Its texts are forgotten, so the next call sends them.
+            gone = [k for k, e in self._remembered().items() if e.get("session") == session and "rows" not in e]
+            self._remember_all({}, drop=gone)
+            raise SourceError(
+                f"{self.spec.id}: the job sent {age / 60:.0f} minutes ago is not known to the service any more "
+                f"(last answer {last}); its texts are sent again when they are next asked for"
+            )
+        raise StillQueued(
+            f"{self.spec.id}: no result after {limit:.0f}s (last answer {last}); the job is remembered, so "
+            "the same texts ask for it again before anything new is queued"
+        )
+
+    @staticmethod
+    def _read_many(body: str) -> dict:
+        """An answer by document: the ids it read (those it repeats the text of) and each one's rows. With no
+        text repeated at all there is no telling which were read: then all count as read."""
+        lines = body.splitlines()
+        titles = {line.split("|t|", 1)[0] for line in lines if "|t|" in line}
+        rows: dict[str, list[str]] = {}
+        for line in lines:
+            cols = line.split(TAB)
+            if len(cols) >= 6 and cols[1].isdigit() and cols[2].isdigit() and "|" not in cols[0]:
+                rows.setdefault(cols[0], []).append(line)
+        return {"read": titles, "rows": {doc: NL.join(found) for doc, found in rows.items()}, "all": not titles}
+
+    def _file_many(self, session: str, answer: dict) -> None:
+        """Each document's rows to its text. A document the answer does not hold stays as it was."""
+        now = time.time()
+        filed = {}
+        for key, entry in self._remembered().items():
+            doc = entry.get("doc")
+            mine = entry.get("session") == session and "rows" not in entry and isinstance(doc, str)
+            if mine and (answer["all"] or doc in answer["read"]):
+                filed[key] = {"rows": answer["rows"].get(doc, ""), "at": now}  # the rows, not the text
+        if filed:
+            self._remember_all(filed)
+
+    async def _submit(self, text: str, concept: str, key: str, members: list[str] | None = None) -> str:
         """Send the text; the answer is the job's id. Sent a second time only after no connection, or a 502
         or 503 (the service says those of itself for a moment, before it takes a text). After anything else
         the text may have been taken, and sending it again could queue it twice."""
@@ -946,7 +1203,11 @@ class PubTatorTextAdapter(Adapter):
                 session = str(r.json()["id"])
             except (ValueError, KeyError, TypeError) as exc:
                 raise SourceError(f"{self.spec.id}: unexpected submit answer") from exc
-            self._remember(key, {"session": session, "at": time.time()})
+            at = time.time()
+            if members is None:
+                self._remember(key, {"session": session, "at": at})
+            else:  # a job of many texts: each text knows the job and which of its documents it is
+                self._remember_all({k: {"session": session, "at": at, "doc": str(i)} for i, k in enumerate(members, 1)})
             return session
         raise SourceError(f"{self.spec.id}: {problem}")
 
@@ -967,14 +1228,28 @@ class PubTatorTextAdapter(Adapter):
         """The rows PubTator found in the text: from what is remembered, from a job already sent, or from a
         new one."""
         poll, limit = self._number("poll_seconds", 5), self._number("max_wait_seconds", 240)
+        await self._others_sending([key])  # in a job of many that is going out now: found there, not sent again
         known = self._remembered().get(key) or {}
         if "rows" in known:
             return known["rows"]
         session = known.get("session")
+        doc = known.get("doc")
+        if session is not None and isinstance(doc, str):
+            # It went out in a job of many texts: that job is waited for once, by all of them.
+            out, at = session, known["at"]
+            answer = await self._shared(f"job:{out}", lambda: self._collect_many(out, at))
+            if answer["all"] or doc in answer["read"]:
+                rows = answer["rows"].get(doc, "")
+                if "rows" not in (self._remembered().get(key) or {}):  # not filed with the others: kept here
+                    self._remember(key, {"rows": rows, "at": time.time()})
+                return rows
+            session = None  # the answer was read and did not hold this text: it is sent on its own
         resumed = session is not None
         age = time.time() - known["at"] if resumed else 0.0
         if session is None:
-            session = await self._submit(text, concept, key)
+            session = await self._send_alone(text, concept, key)
+            if session is None:
+                return await self._job(text, concept, key)
         deadline = time.monotonic() + limit
         last: int | str | None = None
         empty = 0
@@ -1008,8 +1283,11 @@ class PubTatorTextAdapter(Adapter):
                 if age > limit:
                     # It has had its time and is still "not ready": the service no longer knows it (it answers
                     # an unknown id the same way). Send the text again.
-                    session = await self._submit(text, concept, key)
-        raise SourceError(
+                    again = await self._send_alone(text, concept, key)
+                    if again is None:
+                        return await self._job(text, concept, key)
+                    session = again
+        raise StillQueued(
             f"{self.spec.id}: no result after {limit:.0f}s (last answer {last}); the job is remembered, so "
             "the same text asks for it once more before queueing a new one"
         )
@@ -1720,18 +1998,37 @@ class SourceRegistry:
     def annotators_active(self) -> bool:
         return bool(self._annotators())
 
-    async def annotate(self, text: str, fast_only: bool = False, slow_only: bool = False) -> dict:
-        """Run the active text annotators over the text, in parallel, and wait for them."""
+    def batch_annotator(self) -> tuple[str, Adapter] | None:
+        """The active annotator that takes many texts in one job (PubTator's text queue), if there is one."""
+        return next(((sid, a) for sid, a in self._annotators() if hasattr(a, "annotate_many")), None)
+
+    async def annotate(
+        self, text: str, fast_only: bool = False, slow_only: bool = False, kept_only: bool = False
+    ) -> dict:
+        """Run the active text annotators over the text, in parallel, and wait for them. With kept_only a slow
+        annotator is not asked: only what it found for this text earlier, and kept, is given."""
         hints: list[Hint] = []
         notes: list[str] = []
         annotators = [
             (sid, a) for sid, a in self._annotators() if not (fast_only and a.slow) and not (slow_only and not a.slow)
         ]
         used = [sid for sid, _ in annotators]
-        results = await asyncio.gather(*(a.annotate(text) for _, a in annotators), return_exceptions=True)
+
+        async def ask(a: Adapter) -> list[Hint] | None:
+            if kept_only and a.slow:
+                return await a.annotate_kept(text) if hasattr(a, "annotate_kept") else None
+            return await a.annotate(text)
+
+        results = await asyncio.gather(*(ask(a) for _, a in annotators), return_exceptions=True)
         for (sid, _), res in zip(annotators, results, strict=False):
             if isinstance(res, BaseException):
                 notes.append(str(res) if isinstance(res, SourceError) else f"{sid}: {type(res).__name__}")
+            elif res is None:
+                notes.append(
+                    f"{sid}: this text has no kept scan, and an analysis does not queue one "
+                    "(literature.scan_in_analysis is false in config.yaml). Scan it (scan_many_texts, or "
+                    "`biogrounder scan-many`), then take the result into the run with complete_run_from_scan"
+                )
             else:
                 hints += res
         inactive = [s.id for s in self.specs() if s.key and s.key.required and not self.state(s)["active"]]
@@ -1748,7 +2045,7 @@ class SourceRegistry:
         return out
 
     # ------------------------------------------------------------ background scans (slow annotators)
-    def start_scan(self, text: str) -> str:
+    def start_scan(self, text: str, kept_only: bool = False) -> str:
         import uuid
 
         now = time.monotonic()
@@ -1757,7 +2054,8 @@ class SourceRegistry:
                 task.cancel()
                 del self._scans[sid]
         scan_id = uuid.uuid4().hex[:12]
-        self._scans[scan_id] = (now, asyncio.get_running_loop().create_task(self.annotate(text)))
+        asked = self.annotate(text, kept_only=True) if kept_only else self.annotate(text)
+        self._scans[scan_id] = (now, asyncio.get_running_loop().create_task(asked))
         return scan_id
 
     async def scan_result(self, scan_id: str, wait_seconds: float = 0) -> dict:

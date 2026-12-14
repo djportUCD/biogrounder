@@ -1,0 +1,136 @@
+# Changelog
+
+What changed in each version, newest first. Runs and knowledge folders from earlier versions load in
+every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
+in [docs/METHODS.md](docs/METHODS.md).
+
+## Unreleased
+
+- Documentation split up: the README is for getting started, with the details in
+  [docs/REFERENCE.md](docs/REFERENCE.md), the methods and reasons in
+  [docs/METHODS.md](docs/METHODS.md), the citations in [docs/SOURCES.md](docs/SOURCES.md) and the
+  history here.
+- The README says what is sent to outside services and how to stop it. It used to say that with a local
+  model only lookups leave your computer; the text also goes to NCBI's text scan.
+
+## 0.3.6 (2026-12-14)
+
+### Fixed
+
+- An answer in which no term got an ID goes to the review queue with a reason. It used to be saved as
+  `auto`, with no warning.
+- A correction for a phrase the run does not have adds the term to the run. It used to reach only the
+  dictionary, and the run was marked reviewed while still empty.
+- A correction that fails leaves a run without IDs in the queue.
+- `check_support` on a run without terms says there is nothing to read back, and asks no model.
+
+### Upgrading
+
+- Empty runs saved as `auto` before are not changed by themselves. `biogrounder complete RUN_ID` flags
+  one when it takes in the text scan.
+
+## 0.3.5 (2026-12-14)
+
+### Added
+
+- Variants written as rs numbers take part in literature connections.
+- `variant_links`: the diseases and chemicals most papers link each variant to, marked as background.
+  Settings: `max_variants` and `links_per_variant`.
+- `find_literature_neighbours` takes a variant, such as `dbSNP:rs334`.
+
+### Fixed
+
+- Some linked chemicals got another compound's ChEBI ID (Lipids became "lipid kinase inhibitor",
+  Cisplatin became transplatin).
+- A term PubTator3 did not answer for is named in `warnings` instead of being listed as `not_mapped`.
+
+## 0.3.4 (2026-12-14)
+
+### Added
+
+- `counterpart_of`: when a text is about an animal whose genes are not searched (rat, pig, dog, ...), the
+  human or mouse gene is labelled as the counterpart of the animal's own. New source: `ncbi_orthologs`.
+
+### Changed
+
+- A phrase that means another species' gene is no longer learned for the human or mouse one.
+
+### Upgrading
+
+- A knowledge folder you set with `BIOGROUNDER_KNOWLEDGE_DIR` needs `biogrounder update-knowledge` once,
+  or no counterparts are labelled.
+
+## 0.3.3 (2026-12-08)
+
+### Added
+
+- `scan-many`: many texts in one job for the outside text scan.
+- `complete`: take a finished text scan into a saved run, without asking a model.
+- `literature.scan_in_analysis: false`, for running the scan as a step of its own.
+- `BIOGROUNDER_LLM_TIMEOUT` and `check_timeout_seconds`, for slow models.
+- A cell line's `derived from` site carries its type, such as a metastatic site.
+- `biogrounder ground` prints how each candidate matched.
+
+### Fixed
+
+- A slow model is reported as slow, and no longer fails the whole answer.
+- A phrase said across a list counts as said ("Th17 differentiation and response" supports "Th17
+  response").
+- Positions returned by the text scan fit texts that have line ends.
+- An ID a person rejected for a phrase is not offered again as possibly missed.
+
+## 0.3.2 (2026-12-08)
+
+### Added
+
+- `other_mention_choices`: a saved run keeps how each phrase that shares an ID was itself chosen.
+
+### Fixed
+
+- A phrase that a correction splits off shows its own values, not those of the phrase it was listed
+  under.
+
+## 0.3.1 (2026-12-08)
+
+### Added
+
+- `backward_check`: a term the text does not name is read back from its definition and judged a second
+  time. Turn it off with `check_unnamed_terms: false`.
+- A confidence report in `evaluate` and `benchmark --mode full`.
+- A knowledge folder takes in what a newer release adds, without losing its owner's changes
+  (`biogrounder update-knowledge` for a folder outside the home directory).
+
+### Changed
+
+- A text is sent to PubTator3's queue once, a late job is collected, and results are kept for 7 days.
+- Each phrase that shares an ID is learned, confirmed and corrected on its own.
+
+### Fixed
+
+- A server that refuses one request in every output form is no longer left in a simpler form for later
+  requests.
+
+## 0.3.0 (2026-12-08)
+
+### Added
+
+- Cell lines are a kind of their own (`cell_line`), grounded to Cellosaurus and then CLO.
+- `share_improvements` (`biogrounder share`): one proposal from what you improved locally.
+- `BIOGROUNDER_LLM_EXTRA_BODY`, for model-specific request fields.
+- Two levels of text support, `annotator` and `mention`.
+- A run records the model that answered, its output mode and the time each step took.
+- Six guidelines and one worked example.
+
+### Changed
+
+- When a whole phrase names no term, its leading words are dropped ("primary rat hepatocytes" →
+  "hepatocytes").
+- Two phrases with the same ID give one annotation, with the other phrase in `other_mentions`.
+- A phrase left without an ID is a note, not a reason for review (`review_ungrounded: true` restores
+  that).
+- An answer waits a limited time for the text scan (`literature.scan_wait_seconds`).
+- Licence 1.1 adds a share-back condition for modified versions that are shared or used over a network.
+
+## 0.2.0 (2026-12-04)
+
+First public release.

@@ -1,0 +1,221 @@
+# Methods: how BioGrounder works, and why
+
+For readers who want to judge, cite or change the method. To use BioGrounder, start with the
+[README](../README.md). Every tool, field and setting is in [REFERENCE.md](REFERENCE.md).
+
+- [Principles](#principles)
+- [The steps of an analysis](#the-steps-of-an-analysis)
+- [Finding the right term](#finding-the-right-term)
+- [Genes of species that are not searched](#genes-of-species-that-are-not-searched)
+- [Confidence, checks and review](#confidence-checks-and-review)
+- [Literature connections](#literature-connections)
+- [The outside text scan](#the-outside-text-scan)
+- [Learning](#learning)
+- [Knowledge folders and new releases](#knowledge-folders-and-new-releases)
+- [Benchmarks](#benchmarks)
+- [Related tools](#related-tools)
+
+## Principles
+
+1. **A model never supplies an ID.** Language models invent plausible ones. The model reads the text and
+   chooses; the IDs come from live searches and are checked at their source.
+2. **No biology in the code.** Terms come live from the ontologies, so a new ontology release is picked
+   up by itself. What the service knows how to do (examples, rules, settings, sources) is in plain files
+   in [`knowledge/`](../knowledge/) that anyone can read and correct.
+3. **A failure is said, not hidden.** A service that did not answer should never look like "no such term"
+   or "no connection". Known gap: an analysis reports failures of the main searches, the ID checks and the
+   text scan, but not yet those of PubTator3's connections, the helper sources or the Monarch links. Asking
+   `find_literature_connections` for the run shows PubTator3's.
+4. **A person's verdict wins.** Nothing learned automatically overrides a confirmed or rejected entry.
+5. **Evidence is shown.** Each term says whether the text names it, how it matched and why it was chosen,
+   so a reader can disagree.
+
+## The steps of an analysis
+
+```mermaid
+flowchart TD
+    T([Text]) --> S[0 · Spot IDs already in the text]
+    S --> R[1 · Read: meaning and concepts]
+    R --> G[2 · Retrieve candidates from live sources]
+    G --> C[3 · Choose one ID per concept]
+    C --> V[4 · Verify IDs, add medical codes]
+    V --> L[5 · Connect through the literature]
+    L --> F[6 · Save, flag what needs review]
+    F --> D[7 · Learn confident mappings]
+    K[(Knowledge files)] -.-> R
+    D -.-> K
+```
+
+0. **Spot IDs.** Identifiers already in the text (OMIM, ICD, rsID, CAS, …) are resolved. Fast outside
+   annotators run, and the PubTator3 text scan starts in the background.
+1. **Read** (the model). What the text is about, its function, mechanism and purpose, and the concepts it
+   names or implies, with search queries for each. The most similar worked examples, the guidelines and
+   matching dictionary entries are shown to it first.
+2. **Retrieve.** A live search of EBI OLS (MyGene.info for genes), plus the outside helpers for that kind
+   of concept. An ID several sources agree on ranks higher. Confirmed dictionary entries are boosted and
+   rejected ones pushed down.
+3. **Choose** (the model). One ID per concept, only from the retrieved candidates.
+4. **Verify.** Every ID is checked again at its source. One that does not exist is dropped; an obsolete one
+   is replaced by its successor, or flagged where there is no single one. Equivalents (MONDO ⇄ DOID) and
+   medical codes are added.
+5. **Connect.** PubTator3 reports how the concepts are related in PubMed.
+6. **Save.** The run is saved with the model that answered and the time each step took. Doubtful answers
+   go to a review queue.
+7. **Learn.** Confident, exact, unflagged mappings go into the dictionary.
+
+Reading and choosing are separate calls so that the choice is made among real candidates. They can be
+done by a server-side model or by the AI app you already use (`client` mode). In client mode
+`record_analysis` accepts any ID that exists at its source and drops the rest.
+
+## Finding the right term
+
+- **Describing words are dropped when they hide a term.** OLS needs every word of a query to match, so
+  "primary rat hepatocytes" finds nothing. If no term is named by the whole phrase, its leading words are
+  dropped ("hepatocytes"), and the match is marked as broader than the phrase, because it is. A negated
+  phrase ("no seizures", "non-ciliated cells") is never shortened: that would reverse its meaning.
+- **A cell line is a cell line.** "A549 cells" means that line, not "lung epithelial cell" or
+  "adenocarcinoma". It is grounded to Cellosaurus, and its species, tissue and the donor's disease are
+  given as its origin, not as findings of the text.
+- **One ID is listed once.** When two phrases of a text get the same ID, the better supported one carries
+  it and lists the other. Each phrase keeps how it was itself chosen, so learning, confirming or
+  correcting one does not change the other.
+- **Helpers stay in their field.** An outside source can only add IDs from ontologies allowed for that kind
+  of concept, or IDs it is the authority for (Reactome pathways, say).
+- **A MeSH code becomes a ChEBI ID only on good evidence.** MyChem.info files some compounds under a MeSH
+  code by a loose name match, so "lipid kinase inhibitor" carries the code of Lipids. A match needs the
+  same name, or a curated source with the same code in a record that is not filed under another substance.
+  Otherwise the MeSH ID is shown, since no ChEBI ID is better than another compound's.
+
+## Genes of species that are not searched
+
+Genes are searched in human and mouse by default (`gene_species`). For a text about rats, "Bsep" finds the
+human and mouse genes, and a model may rightly hesitate to give either, since neither is a rat gene.
+
+So when a text is only about animals that are not searched, the candidates that NCBI's ortholog data
+pairs with a gene of that animal are marked as counterparts, and the model is told that the species alone
+is no reason to decline. The chosen gene carries `counterpart_of` with the animal and its own gene: mouse
+Abcb11, the counterpart of rat Abcb11. The answer stays a gene that was searched for, labelled as what it
+is.
+
+What limits the label, and why:
+
+- **The species is read from organisms, cell types, tissues, genotypes and gene phrases** ("rat
+  hepatocytes"), for common laboratory and farm animals. Antibodies, serum and viruses do not count: a
+  "rabbit anti-Bsep antibody" does not make a text about rabbits.
+- **A sign of human or mouse rules that species' genes out as counterparts.** With "patients" or HepG2
+  cells in the text, the human gene may be the text's own.
+- **The organism must be part of the answer.** In `client` mode your AI must include it (or "rat hepatocytes") in
+  `record_analysis`, not only in `ground_terms`, or the gene is not labelled.
+- **The phrase is not learned** for the counterpart, since it means the other gene.
+- **NCBI's data has gaps.** It pairs vertebrate genes, not those of flies or worms with ours, and lacks
+  some pairs (none for human IL1B in the pig). The label is then missing, and a note says why.
+- **A gene known by that name only in the text's own species is not found.** To search a species' own
+  genes, add it to `gene_species`.
+
+## Confidence, checks and review
+
+**Confidence alone is not enough.** In a trial of 20 method descriptions with an open model, wrong and
+right IDs had about the same confidence. So an answer also rests on two signals that are not the model's
+opinion of its own choice:
+
+- **Text support.** Is the term's label, a synonym or the quoted evidence in the text, word for word? No
+  model is involved, so it cannot be talked round.
+- **The backward check.** A term the text does not name rests on judgement alone. It is read back from its
+  ontology definition and judged again, in a new call that does not see the reasoning that chose it. A
+  verdict of narrower, related or unsupported sends the run to review and caps the confidence. This second
+  look is a model's judgement too: it catches many wrong terms, not all. It runs by itself when the server has
+  a model. In `client` mode the saved run's notes tell your AI which terms to judge again with `check_support`.
+
+**Why per term?** Writing the whole text back from its IDs and comparing would mostly measure writing
+style. Reading one definition against the text catches the classic error: a term whose label looks right
+and whose definition does not fit.
+
+**What goes to review.** An ID that is dropped, obsolete, below the confidence threshold, unsupported by
+the text or failed by the backward check; and an answer in which no term got an ID, because a model that
+read nothing looks the same as a text with nothing in it. A single phrase left without an ID is only
+noted: it is usually a correct decision, and flagging each one would bury the doubtful IDs.
+
+**To see how far confidence can be trusted for your model,** read `confidence` in the output of `evaluate`
+or `benchmark --mode full` ([how to read it](REFERENCE.md#reading-the-confidence-report)).
+
+## Literature connections
+
+Connections come from [PubTator3](https://www.ncbi.nlm.nih.gov/research/pubtator3/), whose relations were
+mined from PubMed by machine. They show that papers discuss two things together, not that a relation is
+true.
+
+- **Matching.** Diseases and chemicals are matched by MeSH code, or else by name (which
+  the answer says); genes by NCBI Gene ID or symbol. PubTator3 keys genes by symbol, so mouse *Lep* and human *LEP*
+  share evidence.
+- **Variants are matched by rs number only.** A name such as "F508del" exists in many genes, and
+  PubTator3's first matches for it were in the wrong ones.
+- **Direction.** PubTator3 lists a pair in a fixed order that does not say which acts on which. Only a
+  chemical acting on a gene, variant or disease is marked `directed`.
+- **The word can be wrong.** A drug that restores a mutant protein is often listed as *inhibit*
+  (ivacaftor and F508del). The relation is shown as PubTator3 gives it.
+- **A floor on evidence.** Relations in fewer than three papers are left out and counted, since many are
+  mining noise. Example papers are for that relation, not for the pair in general.
+- **What a variant is linked to is background.** `variant_links` also names diseases and drugs the text
+  does not. They are kept apart from the text's own connections and out of the knowledge-graph export, so
+  that they are not taken for findings of the text.
+- **One hop at a time.** Chains (chemical → gene → disease) run through hubs such as TNF or
+  "inflammation" and give spurious paths. Chain hops yourself, and check each one.
+
+## The outside text scan
+
+PubTator3 can also tag a text of your own. The scan is a second reader: it supports terms the model chose
+and lists terms it missed (`possibly_missed`).
+
+- **It is a queue.** A short text takes one to three minutes, and NCBI offers no quicker route. Its
+  [downloads](https://ftp.ncbi.nlm.nih.gov/pub/lu/PubTator3/) hold annotations of published articles, not
+  a way to annotate a new text. So an answer waits a limited time, then goes out and says the scan is
+  missing; the scan can be taken in later without asking a model again.
+- **A text is sent once.** Its job is remembered and asked for again before a new one is queued, and the
+  result is kept. What is kept is the tagged words and their IDs under a hash of the text, not the text.
+- **The wait is per job, not per text.** Twenty texts sent one by one wait twenty times; sent as one job
+  they wait once. That is why a batch is best scanned first.
+- **All concept types are asked for.** Asking for one type did not shorten the wait when tried: the time
+  goes to the queue, not to the tagging.
+- **The taggers vary.** It sometimes picks an unexpected species for a gene, and its disease and chemical
+  taggers are not always running: on 2026-12-08 it returned genes and species only.
+
+## Learning
+
+The dictionary records "this phrase means this ID". It is a nudge to the ranking and a precedent shown to
+the model, not a lookup table, because the same phrase can mean different things in different texts.
+
+Only exact, named matches with high confidence that were not flagged for review are learned, and only when
+the phrase differs from the term's label (otherwise there is nothing to learn). Every ID is verified first.
+Learned entries grow stronger as they recur, and a curator can confirm or reject them. A rejection is never
+overwritten by learning.
+
+## Knowledge folders and new releases
+
+Your knowledge folder is yours, but a release also adds things worth having. A guideline,
+example or source the folder never had arrives. A setting you never changed follows the release. What you
+changed or removed stays as you left it, and so does a guideline, example or source the folder already has:
+a release that corrects one does not change your copy. Your home folder follows releases by itself. A folder you
+keep elsewhere is not touched until you run `biogrounder update-knowledge` in it.
+
+## Benchmarks
+
+[`TESTING.md`](../TESTING.md) explains how answers are scored. Grounding is also measured on two public
+corpora annotated by experts: BC5CDR (1,500 PubMed abstracts; chemicals and diseases, MeSH) and CRAFT (97
+full-text articles; ChEBI, CL, GO, MONDO, NCBITaxon, UBERON).
+
+On samples of 60 BC5CDR and 63 CRAFT phrases, accuracy at 1 is 0.58 and 0.54 (0.53 and 0.49 before the
+first runs exposed three ranking problems). Each phrase is grounded on its own there, without a model or
+its context, so abbreviations such as "SRC" are expected misses, and a right concept still counts as a miss
+when no cross-reference links it to the curators' MeSH ID. The samples are small: use `--mentions` and
+`--docs` for larger ones.
+
+## Related tools
+
+| Tool | What it does | What it doesn't do |
+|---|---|---|
+| [OLS](https://www.ebi.ac.uk/ols4), [ols-mcp-server](https://github.com/seandavi/ols-mcp-server), [OntoMCP](https://github.com/jeanlouishoneine-tech/OntoMCP), [mondo-link](https://github.com/berntpopp/mondo-link) | Look up a **term you already have** | Read a description and work out function, mechanism or implied concepts |
+| [OntoGPT / SPIRES](https://github.com/monarch-initiative/ontogpt) | LLM extraction grounded to ontologies | Isn't an MCP server; doesn't learn from curator corrections |
+| [CurateGPT](https://github.com/monarch-initiative/curategpt) | AI-assisted curation workbench | Isn't a "what does this refer to?" service |
+| [PubTator3](https://www.ncbi.nlm.nih.gov/research/pubtator3/), [BioPortal Annotator](https://bioportal.bioontology.org/annotator) | Tag entities in text | Don't reason about meaning, implied concepts or medical codes |
+
+The standards and prior work BioGrounder builds on are cited in [SOURCES.md](SOURCES.md).

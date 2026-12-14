@@ -30,6 +30,8 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/djportUCD/biogrounder"
+Documentation = "https://github.com/djportUCD/biogrounder/blob/main/docs/REFERENCE.md"
+Changelog = "https://github.com/djportUCD/biogrounder/blob/main/CHANGELOG.md"
 Issues = "https://github.com/djportUCD/biogrounder/issues"
 
 # PEP 735: development tools are not part of the package. uv sync installs them;

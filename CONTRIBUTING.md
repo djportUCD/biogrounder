@@ -99,8 +99,7 @@ about weaknesses.
 - **A source that needs a key:** give it a `key:` block (`env`, `required`, `how_to_get`). Never put
   a key in the YAML, a test or a commit.
 - Note its terms of use in `terms`, and keep `rate_limit` at or below what the service allows.
-- Add its citation and licence to the "Sources and citations" section of the README. Every source
-  used must be cited there.
+- Add its citation and licence to [docs/SOURCES.md](docs/SOURCES.md). Every source used must be cited there.
 
 ## Add a medical code system or an identifier pattern
 
@@ -135,6 +134,37 @@ After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lo
 
 Keep biology out of the code. Anything domain-specific belongs in `knowledge/`.
 
+## Where to document it
+
+| Document | What belongs there |
+|---|---|
+| `README.md` | What a new user needs: what it is, how to start, what an answer looks like, the main limits. Short, with no history and no inner workings |
+| `docs/REFERENCE.md` | Every tool, command, field and setting, to look things up in |
+| `docs/METHODS.md` | How it works and why it was built that way, as it is now |
+| `CHANGELOG.md` | What changed, one line each, under "Unreleased" until the next release |
+| `docs/SOURCES.md` | Citations and data licences |
+
+The README is also the project page on PyPI, where relative links do not work: link to other files with their
+full GitHub address.
+
+## Keeping up with outside sources
+
+BioGrounder depends on services, files and links it doesn't control. Downloaded files (MAxO
+annotations, DisMech, NAMO) are refreshed daily, and the last good copy is kept if a download fails.
+For the rest, the repository watches itself:
+
+| What changes | How it is noticed | What happens |
+|---|---|---|
+| A Python package or GitHub Action has a new release | Dependabot, weekly | A pull request |
+| A link moved, or the CRAFT corpus or uv image has a new release | Upstream watch, weekly ([`check_upstream.py`](scripts/check_upstream.py)) | A fix offered as a pull request |
+| A link is gone, or a source changed its answers or file format | Upstream watch: the live tests and the link check | An issue labelled `upstream` naming the source or link |
+| An ID in the knowledge files was retired or relabelled | Knowledge check, weekly | The check fails, naming the ID |
+
+Nothing is merged automatically. To run the watch by hand:
+`uv run python scripts/check_upstream.py` (add `--fix` to apply the fixes) and `uv run pytest -m live`.
+The same watch lists public forks with changes that aren't in `main`, so the maintainers can invite their
+authors to open a pull request.
+
 ## Releasing (maintainers)
 
 A release publishes the package to [PyPI](https://pypi.org/project/biogrounder/) and the server to the
@@ -142,7 +172,8 @@ A release publishes the package to [PyPI](https://pypi.org/project/biogrounder/)
 are stored: PyPI and the registry both trust this repository's GitHub Actions identity (OIDC).
 
 1. Set the new version in `src/biogrounder/__init__.py`, `server.json` (both `version` fields) and
-   `.claude-plugin/plugin.json`. The workflow refuses a tag that does not match all of them.
+   `.claude-plugin/plugin.json`. The workflow refuses a tag that does not match all of them. In
+   `CHANGELOG.md`, give what is under "Unreleased" the version and the date.
 2. Merge to `main`, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
 3. The workflow runs the offline tests, builds the package, checks it installs and starts, publishes to
    PyPI, creates a GitHub release, and registers the version in the MCP Registry.

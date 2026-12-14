@@ -173,7 +173,7 @@ identifier_patterns:
     resolve: [{via: none}]
 
 # Connections in the literature (PubTator3 relations mined from PubMed) between the grounded genes,
-# diseases and chemicals: treat, cause, associate, inhibit, stimulate, interact, ...
+# diseases and chemicals, and variants written as rs numbers: treat, cause, associate, inhibit, stimulate, ...
 literature:
   connections_in_analysis: true   # add them to every server-side analysis
   max_entities: 8                 # pairs grow fast; PubTator asks for at most 3 requests/second
@@ -181,6 +181,8 @@ literature:
   min_publications: 3             # leave out relations seen in fewer papers (often mining noise)
   parallel_requests: 4            # PubTator calls in flight at once (their starts are still paced)
   papers_per_connection: 3
+  max_variants: 3                 # rs numbers of a text whose linked diseases and chemicals are looked up
+  links_per_variant: 3            # how many diseases, and how many chemicals, for each (0 in either: no links)
   scan_wait_seconds: 120          # the slow text scan (PubTator, a queue) gets this long, counted from the
                                   # start of an analysis; after that the answer goes out without it and says so
   scan_in_analysis: true          # false: an analysis never queues a text for the slow scan. It uses a scan

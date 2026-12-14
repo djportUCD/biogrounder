@@ -507,6 +507,16 @@ def pubtator(request):
         return Response(
             200, json=[{"_id": "@DISEASE_Obesity", "db": "ncbi_mesh", "db_id": "D009765", "name": "Obesity"}]
         )
+    if concept == "VARIANT" and q in ("rs113993960", "rs1139"):  # a longer number that begins with it comes too
+        return Response(
+            200,
+            json=[
+                {"_id": "@VARIANT_rs1139939601", "db": "litvar", "db_id": "rs1139939601##", "name": "rs1139939601"},
+                {"_id": VARIANT, "db": "litvar", "db_id": "rs113993960##", "name": "c.508del"},
+            ],
+        )
+    if concept == "VARIANT" and q.startswith("rs50"):  # variants it has an entry for, and no relations
+        return Response(200, json=[{"_id": f"@VARIANT_{q}", "db": "litvar", "db_id": f"{q}##", "name": "p.X1Y"}])
     if concept == "CHEMICAL" and q == "metformin":
         return Response(
             200, json=[{"_id": "@CHEMICAL_Metformin", "db": "ncbi_mesh", "db_id": "D008687", "name": "Metformin"}]
@@ -578,6 +588,7 @@ def myvariant(request):
 
 
 RELATION_CALLS: list[tuple] = []
+VARIANT = "@VARIANT_p.F508del_CFTR_human"
 
 
 def pubtator_relations(request):
@@ -605,6 +616,20 @@ def pubtator_relations(request):
                 {"type": "associate", "source": e1, "target": "@GENE_UTRN", "publications": 1},
             ],
         )
+    duchenne = "@DISEASE_Muscular_Dystrophy_Duchenne"
+    if VARIANT in (e1, e2) and {e1, e2} & {"disease", duchenne}:  # some rows have an older name, the other way round
+        return Response(
+            200,
+            json=[
+                {"type": "associate", "source": duchenne, "target": VARIANT, "publications": 786},
+                {"type": "cause", "source": duchenne, "target": VARIANT, "publications": 677},
+                {"type": "association", "source": VARIANT, "target": duchenne, "publications": 45},
+                {"type": "positive_correlation", "source": VARIANT, "target": duchenne, "publications": 35},
+                {"type": "negative_correlation", "source": VARIANT, "target": duchenne, "publications": 2},
+            ],
+        )
+    if VARIANT in (e1, e2) and {e1, e2} & {"chemical", metformin}:
+        return Response(200, json=[{"type": "inhibit", "source": metformin, "target": VARIANT, "publications": 159}])
     if {e1, e2} == {"@GENE_DMD", "@DISEASE_Muscular_Dystrophy_Duchenne"}:
         return Response(
             200,

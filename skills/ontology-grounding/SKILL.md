@@ -73,7 +73,8 @@ Group the answer by kind (diseases, phenotypes, genes, functions, anatomy, chemi
 term give the mention, ID, label and the codes that matter to them. Say plainly which terms are
 implied, which were flagged, and what could not be grounded. Literature connections
 (`find_literature_connections`, `find_literature_neighbours`) are text-mined co-occurrence from
-PubTator3, not curated facts: say so, and cite the example papers.
+PubTator3, not curated facts: say so, and cite the example papers. `variant_links` (what PubMed links an
+rs number in the text to) is background the text does not state: report it apart from the findings.
 
 ## Improving the service
 

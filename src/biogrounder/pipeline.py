@@ -30,7 +30,7 @@ from .models import (
     Relation,
 )
 from .ols import OLSClient, ontology_for_curie
-from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help
+from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help, rs_number
 from .species import Concept, TextSpecies, gene_species_of, not_searched, species_of
 from .textsim import named_by_end, normalize
 from .validation import (
@@ -430,15 +430,13 @@ class Engine:
                     "warnings": [f"failed ({type(exc).__name__}), so its terms are not in this answer"],
                 }
 
-        async def connect() -> list[dict]:
+        async def connect() -> dict:
             if light or not lit_cfg.get("connections_in_analysis", True):
-                return []
+                return {}
             try:
-                return (await self.literature_connections([a.model_dump() for a in result.annotations if a.curie]))[
-                    "connections"
-                ]
+                return await self.literature_connections(self._literature_terms(result))
             except Exception:
-                return []
+                return {}
 
         late, connections, _ = await asyncio.gather(  # independent: run together
             timed("scan_wait", wait_for_scan()),
@@ -446,7 +444,8 @@ class Engine:
             # Terms a fast annotator already found in the text have support of their own and are not checked.
             timed("check", self._check_unnamed(result, {h["curie"] for h in fast.get("hints", [])})),
         )
-        result.literature_connections = connections
+        result.literature_connections = connections.get("connections", [])
+        result.variant_links = connections.get("variant_links", [])
         result.notes += [f"{SCAN_NOTE} {w}" for w in late.get("warnings", [])]
         rejected = {e.curie for e in dictionary if e.status == "rejected"}
         _take_in_scan(result, fast.get("hints", []) + late.get("hints", []), rejected)
@@ -496,9 +495,9 @@ class Engine:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run {run_id} not found")
-        terms = [a.model_dump() for a in run.annotations if a.curie]
-        res = await self.literature_connections(terms)
+        res = await self.literature_connections(self._literature_terms(run))
         run.literature_connections = res["connections"]
+        run.variant_links = res["variant_links"]
         self.store.save_run(run)
         return {"run_id": run_id, **res}
 
@@ -726,18 +725,24 @@ class Engine:
         }
     )
     DIRECTED = frozenset({"treat", "cause", "prevent", "inhibit", "stimulate"})
+    # Which terms are connected first when a text has more than max_entities.
     KIND_ORDER: ClassVar[dict[str, int]] = {"gene": 0, "chemical": 1, "disease": 2, "phenotype": 3, "variant": 4}
+    # Which of two terms is written first, where the relation does not say: 'rs334 cause sickle cell disease'.
+    WRITTEN_ORDER: ClassVar[dict[str, int]] = {"gene": 0, "chemical": 1, "variant": 2, "disease": 3, "phenotype": 4}
     LITERATURE_NOTE = (
         "Relations PubTator3 mined automatically from PubMed abstracts and articles, not curated facts. "
-        "'directed' is true only for a chemical acting on a gene or disease; other relations are "
+        "'directed' is true only for a chemical acting on a gene, variant or disease; other relations are "
         "listed gene first and do not say which acts on which. Gene evidence is pooled across species "
         "(PubTator keys genes by symbol), and phenotypes are matched to MeSH disease terms by name. "
+        "The word for a relation can be wrong, above all for variants: a drug that restores a mutant "
+        "protein is often listed as 'inhibit'. "
         "Read the example papers before relying on a connection."
     )
 
     def _connection(self, typ: str, n: int, src: dict, dst: dict) -> dict:
         directed = typ in self.DIRECTED and src.get("kind") == "chemical"
-        if not directed and self.KIND_ORDER.get(dst.get("kind"), 9) < self.KIND_ORDER.get(src.get("kind"), 9):
+        order = self.WRITTEN_ORDER
+        if not directed and order.get(dst.get("kind"), 9) < order.get(src.get("kind"), 9):
             src, dst = dst, src
         return {
             "subject": src["labels"][0] if src.get("labels") else src["name"],
@@ -751,12 +756,89 @@ class Engine:
             **({"object_ids": dst["curies"]} if len(dst.get("curies") or []) > 1 else {}),
         }
 
+    async def _variant_links(self, lit, variants: list[dict], known: dict[str, dict | Exception | None]) -> list[dict]:
+        """For each variant, the diseases and chemicals the literature links it to most, whether or not the
+        text names them. A variant with none gets a note that says why, so silence is never read as 'none'."""
+        cfg = self.store.config.get("literature") or {}
+        min_pubs, per_kind = int(cfg.get("min_publications", 3)), int(cfg.get("links_per_variant", 3))
+
+        async def linked(pid: str, kind: str) -> list[dict]:
+            found: dict[str, dict[str, int]] = {}
+            for r in await lit.relations(pid, kind):
+                other = r.get("target") if r.get("source") == pid else r.get("source")
+                n = int(r.get("publications") or 0)
+                if other and other != pid and n >= min_pubs:
+                    rels = found.setdefault(other, {})
+                    rels[r["type"]] = max(n, rels.get(r["type"], 0))
+            top = sorted(found.items(), key=lambda x: -max(x[1].values()))[:per_kind]
+            refs = await asyncio.gather(*(self._from_pubtator(lit, other) for other, _ in top))
+            return [
+                {
+                    "kind": kind,
+                    "pubtator_id": ref["pubtator_id"],
+                    "id": ref.get("curie") or (f"MESH:{ref['mesh']}" if ref.get("mesh") else None),
+                    "label": ref.get("label") or ref["name"],
+                    "relations": [
+                        {"relation": t, "publications": n} for t, n in sorted(rels.items(), key=lambda x: -x[1])
+                    ],
+                }
+                for ref, (_, rels) in zip(refs, top, strict=True)
+            ]
+
+        async def one(t: dict) -> dict:
+            out = {
+                "id": t["curie"],
+                "label": t.get("label") or rs_number(t["curie"]),
+                "about": "background mined from PubMed (PubTator3), not stated by the text",
+                "links": [],
+            }
+            try:
+                e = known[t["curie"]] if t["curie"] in known else await lit.entity_id(t)
+            except Exception as exc:
+                e = exc
+            if isinstance(e, Exception):
+                return {**out, "note": f"PubTator3 did not answer: {e}"}
+            if not e:
+                return {**out, "note": "PubTator3 has no entry for this rs number"}
+            kinds = ("disease", "chemical")
+            answers = await asyncio.gather(*(linked(e["pubtator_id"], k) for k in kinds), return_exceptions=True)
+            failed = []
+            for kind, got in zip(kinds, answers, strict=True):
+                if isinstance(got, BaseException):
+                    failed.append(f"PubTator3 did not answer for its {kind}s: {got}")
+                else:
+                    out["links"] += got
+            if failed:
+                out["note"] = "; ".join(failed)
+            elif not out["links"]:
+                out["note"] = f"PubTator3 lists no disease or chemical for it in {min_pubs} or more papers"
+            return out
+
+        return list(await asyncio.gather(*(one(t) for t in variants)))
+
+    @staticmethod
+    def _literature_terms(run: AnalysisResult) -> list[dict]:
+        """What of a run can be connected: its grounded terms, and the rs numbers written in its text."""
+        written = [
+            {"curie": i["id"], "label": (i.get("refers_to") or {}).get("label")}
+            for i in run.identifiers_in_text
+            if rs_number(i.get("id"))
+        ]
+        return [a.model_dump() for a in run.annotations if a.curie] + written
+
     async def literature_connections(self, terms: list[dict], with_papers: bool = True) -> dict:
-        """How grounded genes, diseases and chemicals are connected in PubMed, from PubTator3's mined
-        relations (treat, cause, associate, inhibit, ...), with paper counts and example papers."""
+        """How grounded genes, diseases, chemicals and variants (rs numbers) are connected in PubMed, from
+        PubTator3's mined relations (treat, cause, associate, inhibit, ...), with paper counts and example
+        papers. `variant_links` adds what each variant is linked to beyond the terms given."""
         lit = self.sources.literature()
         if lit is None:
-            return {"connections": [], "note": "the pubtator source is not active"}
+            return {"connections": [], "variant_links": [], "note": "the pubtator source is not active"}
+        terms = [
+            {**t, "curie": f"dbSNP:{rs}", "kind": "variant", "label": t.get("label") or rs}
+            if (rs := rs_number(t.get("curie")))
+            else t
+            for t in terms
+        ]
         cfg = self.store.config.get("literature") or {}
         max_entities = int(cfg.get("max_entities", 8))
         min_pubs = int(cfg.get("min_publications", 3))
@@ -764,15 +846,19 @@ class Engine:
         covered = [t for t in uniq if (t.get("kind") or "") in lit.CONCEPTS]
         covered.sort(key=lambda t: self.KIND_ORDER.get(t.get("kind") or "", 9))  # genes, chemicals, diseases first
         entities: dict[str, dict] = {}  # one per PubTator entity; several of our IDs can share one
+        known: dict[str, dict | Exception | None] = {}  # what PubTator said of each ID it was asked for
         not_mapped, skipped = [], []
+        warnings: list[str] = []
         for t in covered:
             if len(entities) >= max_entities:
                 skipped.append(t["curie"])
                 continue
             try:
-                e = await lit.entity_id(t)
-            except Exception:
-                e = None
+                e = known[t["curie"]] = await lit.entity_id(t)
+            except Exception as exc:  # not the same as having no entry for it
+                known[t["curie"]] = exc
+                warnings.append(f"PubTator3 did not answer for {t['curie']}: {exc}")
+                continue
             if not e:
                 not_mapped.append(t["curie"])
                 continue
@@ -782,8 +868,6 @@ class Engine:
         rows: dict[tuple, dict] = {}
         ids = list(entities)
         sem = asyncio.Semaphore(int(cfg.get("parallel_requests", 4)))  # PubTator still paces request starts
-
-        warnings: list[str] = []
 
         async def pair(a: str, b: str) -> tuple[str, str, list[dict]]:
             async with sem:
@@ -804,14 +888,14 @@ class Engine:
                 dst = b if src == a else a
                 key = (frozenset((a, b)), typ) if typ in self.SYMMETRIC else (src, dst, typ)
                 if key not in rows or n > rows[key]["n"]:  # the two directions overlap: keep the larger
-                    rows[key] = {"typ": typ, "n": n, "src": src, "dst": dst}
+                    rows[key] = {"typ": typ, "n": n, "src": src, "dst": dst, "listed_as": r.get("listed_as") or typ}
         connections, weak = [], 0
         for r in rows.values():
             if r["n"] < min_pubs:
                 weak += 1
                 continue
             c = self._connection(r["typ"], r["n"], entities[r["src"]], entities[r["dst"]])
-            c["_q"] = (r["src"], r["dst"], r["typ"], frozenset((r["src"], r["dst"])))
+            c["_q"] = (r["src"], r["dst"], r["listed_as"], frozenset((r["src"], r["dst"])))
             connections.append(c)
         pair_total: dict = {}
         for c in connections:
@@ -829,9 +913,12 @@ class Engine:
             await asyncio.gather(*(papers(c) for c in connections[: int(cfg.get("papers_for_top", 5))]))
         for c in connections:
             c.pop("_q", None)
+        max_variants = int(cfg.get("max_variants", 3)) if int(cfg.get("links_per_variant", 3)) > 0 else 0
+        variants = [t for t in covered if t.get("kind") == "variant"][: max(0, max_variants)]
         return {
             "entities": list(entities.values()),
             "connections": connections,
+            "variant_links": await self._variant_links(lit, variants, known),
             "not_mapped": not_mapped,
             "skipped_over_limit": skipped,
             "not_covered": [t["curie"] for t in uniq if t not in covered],
@@ -855,6 +942,7 @@ class Engine:
         if target_kind not in ("gene", "disease", "chemical"):
             return {"curie": curie, "error": "target_kind must be gene, disease or chemical"}
         [term] = await self._terms_for_ids([curie])
+        curie = term["curie"]  # 'rs334' is dbSNP:rs334
         e = await lit.entity_id(term) if term.get("kind") else None
         if not e:
             return {"curie": curie, "neighbours": [], "error": "no PubTator3 entity found for this term"}
@@ -900,7 +988,7 @@ class Engine:
         try:
             ref = await lit.resolve(pubtator_id)
         except Exception:
-            return {"pubtator_id": pubtator_id, "kind": "", "name": pubtator_id}
+            return {"pubtator_id": pubtator_id, "kind": "", "name": pubtator_id.split("_", 1)[-1].replace("_", " ")}
         db, db_id, kind = ref.get("db"), ref.get("db_id") or "", ref["kind"]
         try:
             if kind == "gene":  # symbol-keyed: the human gene of that symbol, else the mouse one
@@ -922,7 +1010,7 @@ class Engine:
                 db == "ncbi_mesh"
                 and kind == "chemical"
                 and isinstance(mc := self.sources.adapter("mychem"), MyChemAdapter)
-                and (c := await mc.chebi_for_mesh(db_id)) is not None
+                and (c := await mc.chebi_for_mesh(db_id, ref["name"])) is not None
             ):
                 ref.update(curie=c.curie, label=c.label)
         except Exception:
@@ -1014,6 +1102,12 @@ class Engine:
         systems = self.store.config.get("code_systems") or {}
 
         async def one(c: str) -> dict:
+            if rs := rs_number(c):  # its gene is for the label only: PubTator is asked by the rs number
+                label = rs
+                with contextlib.suppress(Exception):
+                    hits = await self.sources.adapter("myvariant").search(rs, "other", 1)
+                    label = next((h.label for h in hits if rs_number(h.curie) == rs), rs)
+                return {"curie": f"dbSNP:{rs}", "label": label, "ontology": "dbsnp", "kind": "variant"}
             try:
                 t = await self.sources.resolve(c)
             except Exception:
@@ -1052,6 +1146,7 @@ class Engine:
                 "why": res.why,
                 "connections": [r.model_dump() for r in res.relations],
                 "literature_connections": res.literature_connections,
+                "variant_links": res.variant_links,
                 "run_id": res.run_id,
                 "status": res.status,
                 "review_reasons": res.review_reasons,

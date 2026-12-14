@@ -282,7 +282,13 @@ class AnalysisResult(BaseModel):
     )
     literature_connections: list[dict] = Field(
         default_factory=list,
-        description="How the grounded genes/diseases/chemicals are connected in PubMed (PubTator3), with paper counts.",
+        description="How the grounded genes/diseases/chemicals, and rs numbers written in the text, are connected "
+        "in PubMed (PubTator3), with paper counts.",
+    )
+    variant_links: list[dict] = Field(
+        default_factory=list,
+        description="For each rs number written in the text, the diseases and chemicals PubMed links it to most "
+        "(PubTator3). The text need not name them: they are background, not findings of the text.",
     )
 
     def references(self) -> dict[str, list[dict]]:

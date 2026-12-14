@@ -33,6 +33,7 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_outputs.py` | Calls every MCP tool (and the model-only paths with a fake model) and checks each answer passes through the tool's published output schema unchanged; fails if a tool is not covered. |
 | `test_exports.py` | Phenopacket and OMOP exports, including filling OMOP concept IDs from an Athena download. |
 | `test_namo.py` | The NAMO source: model systems found, abstract classes not offered, answers verified. |
+| `test_variant_links.py` | Variants in literature connections: matched by the exact rs number only, two names of one relation merged, what is listed first, links beyond the text kept apart, variants never pushing out other terms, and PubTator3 or MyVariant.info failing. |
 | `test_benchmarks.py` | Reading BC5CDR and CRAFT (both annotation formats) and scoring against the experts' IDs, from miniature copies; spelling variants and exact-synonym search. |
 | `test_check_upstream.py` | The upstream watch's link check: which links count (not code, not API bases), that only a chain of permanent redirects counts as moved, and that `--fix` rewrites exactly the links it checked, keeping punctuation and leaving longer URLs and code alone. |
 | `test_share.py` | Giving back: local improvements (person-confirmed entries, learned ones seen twice, new examples and guidelines) become one proposal with no local paths in it; the repository folder itself points to a pull request; teaching tools add `share_hint`. |

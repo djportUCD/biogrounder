@@ -39,6 +39,7 @@ PREFIX_CATEGORY = {
     "NCBIGENE": "biolink:Gene",
     "MAXO": "biolink:Procedure",
     "CHEBI": "biolink:ChemicalEntity",
+    "DBSNP": "biolink:SequenceVariant",
 }
 
 # PubTator3 relation types -> Biolink predicates (the original type is kept as original_predicate).

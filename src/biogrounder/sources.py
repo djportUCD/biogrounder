@@ -462,12 +462,37 @@ class MyChemAdapter(Adapter):
                 out += [str(x) for x in _as_list(v) if x]
         return list(dict.fromkeys(out))
 
-    async def chebi_for_mesh(self, mesh: str) -> Candidate | None:
-        """The ChEBI compound for a MeSH chemical ID (the reverse of mesh_for_chebi)."""
-        q = " OR ".join(f"{p}:{mesh}" for p in self.MESH_FIELDS)
-        data = await self._get("/query", {"q": q, "fields": self.FIELDS, "size": 1})
-        hits = self._hits(data, "")
-        return hits[0] if hits else None
+    async def chebi_for_mesh(self, mesh: str, name: str = "") -> Candidate | None:
+        """The ChEBI compound for a MeSH chemical ID (the reverse of mesh_for_chebi).
+
+        MyChem files a compound under a UMLS concept (and so its MeSH code) by a loose name match: 'lipid
+        kinase inhibitor' has the code of Lipids. And a curated source may give a derivative its parent's
+        code: estradiol enanthate has that of estradiol. So a record counts when its ChEBI name is the name
+        asked for or that of the concept with the code; or when a curated source has the code and the record
+        is not filed under another one. None is better than another compound's ID."""
+        curated = ("pharmgkb.xrefs.mesh", "drugcentral.xrefs.mesh_descriptor_ui", "ginas.xrefs.MESH")
+        fields = dict.fromkeys((*self.MESH_FIELDS, *curated))
+        data = await self._get(
+            "/query",
+            {
+                "q": "(" + " OR ".join(f"{p}:{mesh}" for p in fields) + ") AND _exists_:chebi",
+                "fields": ",".join((self.FIELDS, *fields, "umls.name")),
+                "size": 20,
+            },
+        )
+
+        def trust(hit: dict) -> tuple[bool, int]:
+            umls = [u for u in _as_list(hit.get("umls")) if isinstance(u, dict)]
+            ours = [u for u in umls if mesh in map(str, _as_list(u.get("mesh")))]
+            names = {normalize(str(n)) for n in (name, *(n for u in ours for n in _as_list(u.get("name")))) if n}
+            called = {normalize(c.get("name", "")) for c in _as_list(hit.get("chebi")) if isinstance(c, dict)}
+            elsewhere = not ours and any(u.get("mesh") for u in umls)
+            agree = sum(mesh in map(str, _as_list(_dig(hit, p))) for p in curated)
+            return bool(called & names), 0 if elsewhere else agree
+
+        hits = [h for h in (data or {}).get("hits", []) if any(trust(h))]
+        found = self._hits({"hits": sorted(hits, key=trust, reverse=True)}, name)
+        return found[0] if found else None
 
 
 class ReactomeAdapter(Adapter):
@@ -665,6 +690,15 @@ class MyVariantAdapter(Adapter):
         return out
 
 
+_RS = re.compile(r"(?:dbsnp:)?(rs\d+)", re.IGNORECASE)
+
+
+def rs_number(curie: str | None) -> str | None:
+    """'rs334' for 'dbSNP:rs334' (or 'rs334' itself); None for any other ID."""
+    m = _RS.fullmatch((curie or "").strip())
+    return m.group(1).lower() if m else None
+
+
 class PubTatorLiterature:
     """What the literature connects: PubTator3 relations mined from PubMed.
 
@@ -675,13 +709,24 @@ class PubTatorLiterature:
     - /relations?e1=A&e2=B is order-independent: one call returns the rows in both directions.
       e2 may also be a type (gene, disease, chemical): all of A's neighbours of that type.
     - Direction is canonical by entity type, not meaning: gene-disease rows always run disease -> gene.
+    - A variant is keyed by a name ('@VARIANT_p.F508del_CFTR_human') and carries its rs number in db_id
+      ('rs113993960##'). Autocomplete also returns longer rs numbers that begin with the one asked for.
+    - Some variant rows carry an older name of a relation ('association' beside 'associate'). They are one
+      relation here, but the paper search knows each row's papers only under the name the row has.
     """
+
+    OLDER_NAMES: ClassVar[dict[str, str]] = {
+        "association": "associate",
+        "positive_correlation": "positive_correlate",
+        "negative_correlation": "negative_correlate",
+    }
 
     CONCEPTS: ClassVar[dict[str, str]] = {
         "gene": "GENE",
         "disease": "DISEASE",
         "chemical": "CHEMICAL",
         "phenotype": "DISEASE",
+        "variant": "VARIANT",
     }
     PREFIX_KIND: ClassVar[dict[str, str]] = {
         "@GENE_": "gene",
@@ -714,6 +759,12 @@ class PubTatorLiterature:
         if not concept or not label:
             return None
         curie = str(term.get("curie") or "")
+        if concept == "VARIANT":  # by rs number only: a name like F508del exists in many genes
+            rs = rs_number(curie)
+            for h in await self._autocomplete(rs, concept, 10) if rs else []:
+                if str(h.get("db_id") or "").split("#")[0].lower() == rs:
+                    return {"pubtator_id": h["_id"], "name": rs, "matched_by": "rs number"}
+            return None
         if term.get("ontology") == "ncbigene" or curie.startswith("NCBIGene:"):
             gene_id = curie.split(":", 1)[-1]
             symbol = label.split(" (")[0].split(":")[0].strip()
@@ -762,8 +813,15 @@ class PubTatorLiterature:
         return out
 
     async def relations(self, e1: str, e2: str, rel_type: str | None = None) -> list[dict]:
-        params = {"e1": e1, "e2": e2, **({"type": rel_type} if rel_type else {})}
-        return list(await self.a._get("/relations", params) or [])
+        """The rows between two entities (or one and a type). `type` is the relation's current name, and
+        `listed_as` the name this row has at PubTator, which papers() must be asked with."""
+        older = rel_type in self.OLDER_NAMES.values() and e1.startswith("@VARIANT_")
+        params = {"e1": e1, "e2": e2, **({"type": rel_type} if rel_type and not older else {})}
+        rows = []
+        for r in await self.a._get("/relations", params) or []:
+            name = r.get("type") or "associate"
+            rows.append({**r, "type": self.OLDER_NAMES.get(name, name), "listed_as": name})
+        return [r for r in rows if r["type"] == rel_type] if older else rows
 
     async def papers(self, e1: str, e2: str, rel_type: str = "ANY", n: int = 3) -> dict:
         data = await self.a._get("/search/", {"text": f"relations:{rel_type}|{e1}|{e2}"}) or {}

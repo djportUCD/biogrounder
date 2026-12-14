@@ -70,6 +70,18 @@ class Connection(TypedDict, total=False):
 
 
 @_open
+class VariantLinks(TypedDict, total=False):
+    """The diseases and chemicals PubMed links a variant to most (PubTator3). Background the text need not name.
+    `note` says why there are none, or which could not be asked for."""
+
+    id: str
+    label: str
+    about: str
+    links: list[dict[str, Any]]
+    note: str
+
+
+@_open
 class ScanHint(TypedDict, total=False):
     """A term an outside text annotator found, with its character span in the text."""
 
@@ -163,6 +175,7 @@ class ReferToOut(Out, total=False):
     why: str
     connections: list[Relation]
     literature_connections: list[Connection]
+    variant_links: list[VariantLinks]
     run_id: str
     status: str
     review_reasons: list[str]
@@ -184,6 +197,7 @@ class ConnectionsOut(Out, total=False):
     run_id: str | None
     entities: list[LiteratureEntity]
     connections: list[Connection]
+    variant_links: list[VariantLinks]
     not_mapped: list[str]
     skipped_over_limit: list[Any]
     not_covered: list[Any]

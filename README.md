@@ -207,21 +207,29 @@ systems (SNOMED CT, UMLS, ICD, MedDRA) have licence terms for some uses; see
 
 ## Literature connections (PubTator3)
 
-After an analysis, the genes, diseases and chemicals it found are matched to
+After an analysis, the genes, diseases and chemicals it found, and the variants written in the text
+as rs numbers, are matched to
 [PubTator3](https://www.ncbi.nlm.nih.gov/research/pubtator3/), which reports the **relations it has
 mined from PubMed** between each pair (treat, cause, associate, inhibit, stimulate, interact,
 correlate, …), with the number of papers and example PMIDs.
 
 - **Matching.** Diseases and chemicals are matched by MeSH code, or else by name (flagged
   `matched_by: name`); genes by NCBI Gene ID or symbol. PubTator3 keys genes by symbol, so mouse
-  *Lep* and human *LEP* share evidence. IDs that are the same PubTator3 entity are merged.
-- **Direction.** Only a chemical acting on a gene or disease is `directed: true` ("metformin *treat*
-  type 2 diabetes"). Symmetric relations, and gene–disease relations, are listed gene first.
+  *Lep* and human *LEP* share evidence. IDs that are the same PubTator3 entity are merged. Variants are
+  matched by rs number only: a name such as "F508del" exists in many genes.
+- **Variants.** `variant_links` lists, for each rs number in the text (the first `max_variants`, default
+  3), the diseases and chemicals most papers link it to (`links_per_variant` of each, default 3), also
+  ones the text does not name. They are background, not findings of the text, so they are kept apart
+  from the connections and left out of the KGX export. A variant with none has a `note` saying why.
+- **Direction.** Only a chemical acting on a gene, variant or disease is `directed: true` ("metformin
+  *treat* type 2 diabetes"). Other relations are listed gene first, and a variant before a disease. The
+  word itself can be wrong: PubTator3 often lists a drug that restores a mutant protein as *inhibit*.
 - **Evidence.** Relations seen in fewer than `min_publications` papers (default 3) are left out and
   counted. Example papers are for the relation itself (the "cause" papers, not every paper on the
   pair). Terms PubTator3 doesn't cover (GO processes, anatomy) are listed as `not_covered`. Only the
-  first `max_entities` terms (default 8; genes, chemicals and diseases first) are connected; the rest
-  are listed as `skipped_over_limit`.
+  first `max_entities` terms (default 8; genes, chemicals and diseases first, variants last) are
+  connected; the rest are listed as `skipped_over_limit`. A term PubTator3 has no entry for is listed
+  as `not_mapped`; one it did not answer for is named in `warnings`.
 - **Missed concepts.** The PubTator3 text annotator also reads your text in the background; concepts
   it finds that the reading missed come back as `possibly_missed`.
 - **The text annotator is a queue.** NCBI offers no quicker route for a text of your own: a short
@@ -333,7 +341,7 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 | `cellosaurus` (SIB Cellosaurus) | Named cell lines (A549, HepG2, HeLa) → `Cellosaurus:CVCL_…`, with species, tissue and the donor's disease | none |
 | `ncbi_taxonomy` (NCBI E-utilities) | Organisms by common name ("bovine", "zebrafish") → NCBITaxon | optional |
 | `ncbi_orthologs` (NCBI Datasets) | Which human or mouse gene is the counterpart of a rat, pig, dog or zebrafish gene; labels a gene as the counterpart when the text's species is not searched | none |
-| `pubtator` (NCBI PubTator3) | How papers name genes, diseases and chemicals; **literature connections** | none |
+| `pubtator` (NCBI PubTator3) | How papers name genes, diseases and chemicals; **literature connections**, also of variants (rsIDs) | none |
 | `pubtator_text` (PubTator3 annotator) | Tags genes, diseases, chemicals, species and variants in your text (slow; runs in the background) | none |
 | `bioportal` (NCBO BioPortal) | 1,000+ ontologies, and a fast **text annotator** | **required** (free) |
 | `uniprot` | Proteins by name. Off by default; a template for adding any JSON API | none |

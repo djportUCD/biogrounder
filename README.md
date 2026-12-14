@@ -20,7 +20,7 @@ category, and every ID in it has been checked against its source:
 | "cinnamaldehyde", "CAS 60-18-4" | **chemical** CHEBI:16731 (E)-cinnamaldehyde · CHEBI:17895 L-tyrosine |
 | "a cell viability assay", "genotoxicity testing" | **assay / method** BAO:0003009 · BAO:0002167 |
 | "enzyme replacement therapy", "homozygous", "22q11.2" | **medical action** MAXO:0000933 · **genotype** GENO:0000136 · **chromosome region** CHR:9606-chr22q11.2 |
-| "OMIM 219700", "ICD-10 E84.0", "ORPHA:586", "rs113993960" | **IDs already in the text, resolved**: cystic fibrosis (MONDO:0009061); rs113993960 is in CFTR |
+| "OMIM 219700", "ICD-10 E84.0", "ORPHA:586", "rs113993960" | **IDs already in the text, resolved**: cystic fibrosis (MONDO:0009061); rs113993960 is in CFTR, and papers link it to cystic fibrosis and ivacaftor |
 | any disease it finds | its **medical codes** (OMIM, ICD-10, ICD-11, MeSH, UMLS, SNOMED CT, Orphanet and more), the genes that cause it, curated treatments and its mechanism page |
 | any gene it finds | NCBI Gene, HGNC / MGI, OMIM, Ensembl and UniProt IDs, and the **diseases it causes** |
 | all of them together | **how they connect in the literature**: "cinnamaldehyde *cause* allergic contact dermatitis (12 papers)", with example PubMed IDs |
@@ -159,7 +159,8 @@ flowchart TD
    its label nor a synonym is in the text, and no fast outside annotator found it) rests on the model's
    judgement alone, so it is read back from its definition and judged a second time, in a new call
    that does not see the reasoning that chose it.
-5. **Connect.** PubTator3 reports how the genes, diseases and chemicals are related in PubMed, and
+5. **Connect.** PubTator3 reports how the genes, diseases, chemicals and variants (rs numbers)
+   are related in PubMed, and
    which concepts the annotators found that the reading missed.
 6. **Save.** The run is saved with a `run_id`, the time each step took and the model that
    answered. Doubtful IDs send it to a review queue; phrases left without an ID are listed in its

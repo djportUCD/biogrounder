@@ -8,12 +8,14 @@ add IDs from ontologies the kind allows (or that they are the authority for, lik
 from __future__ import annotations
 
 import asyncio
+import re
 
 from .genes import GeneClient
 from .knowledge import KnowledgeStore
 from .models import Candidate, Grounding, Mention
 from .ols import OLSClient
 from .sources import SourceRegistry
+from .species import Concept, gene_species_of, is_searched, not_searched, species_of, taxon_called
 from .textsim import jaccard, normalize, shorter_forms
 
 CONFIRMED_BOOST = 2.0  # always above any learned boost: a person's word beats usage
@@ -52,6 +54,21 @@ SHORTER_FIT = 0.35  # a term that names only the end of the phrase: below a good
 NO_SHORTER = frozenset({"gene", "cell_line", "chromosome", "genotype"})
 
 
+_LINE_SPECIES = re.compile(r"\bspecies: ([^;]+)")
+
+
+def offered_concept(g: Grounding) -> Concept:
+    """What a phrase and the best candidate for it say of the text's species."""
+    top = g.candidates[0] if g.candidates else None
+    origin: tuple[int, ...] = ()
+    if top is not None and g.mention.kind == "cell_line":  # 'Cancer cell line; species: Homo sapiens (Human); ...'
+        m = _LINE_SPECIES.search(top.definition)
+        taxon = taxon_called(m.group(1)) if m else None
+        origin = (taxon,) if taxon else ()
+    phrases = [g.mention.text, g.mention.query]
+    return Concept(g.mention.kind, phrases, top.curie if top else None, top.label if top else None, origin)
+
+
 class Grounder:
     def __init__(self, store: KnowledgeStore, ols: OLSClient, genes: GeneClient, sources: SourceRegistry):
         self.store = store
@@ -59,8 +76,46 @@ class Grounder:
         self.genes = genes
         self.sources = sources
 
-    async def ground_many(self, mentions: list[Mention], ontologies: list[str] | None = None) -> list[Grounding]:
-        return list(await asyncio.gather(*(self.ground(m, ontologies) for m in mentions)))
+    async def ground_many(
+        self, mentions: list[Mention], ontologies: list[str] | None = None, text: str = ""
+    ) -> list[Grounding]:
+        groundings = list(await asyncio.gather(*(self.ground(m, ontologies) for m in mentions)))
+        await self._mark_counterparts(groundings, text)
+        return groundings
+
+    async def _mark_counterparts(self, groundings: list[Grounding], text: str) -> None:
+        """When the only species these concepts are about are ones genes are not searched in, mark the genes
+        offered that the orthology source pairs with a gene of that species. Beside a searched species (rats and
+        mice, or rat hepatocytes and HepG2 cells) nothing is marked: the gene may then be the text's own."""
+        gene_species = str(self.store.config.get("gene_species", "human,mouse"))
+        about = species_of((offered_concept(g) for g in groundings), text)
+        lines = {t for g in groundings for t in offered_concept(g).origin}
+        missing = not_searched(about.named, gene_species)
+        if not missing or any(is_searched(t, gene_species) for t in {*about.named, *lines}):
+            return
+        marked: list[tuple[Grounding, Candidate]] = []
+        for g in groundings:
+            m = g.mention
+            genes = [
+                c
+                for c in g.candidates
+                if c.ontology == "ncbigene"
+                and c.prior != "rejected"
+                and (species := gene_species_of(c.label))
+                and not about.shows(species)
+            ]
+            # The genes the phrase names, all of them: which one the text means is the model's to judge.
+            queries = {normalize(q) for q in (m.query, m.text, *m.alt_queries) if q}
+            by_name = [c for c in genes if self._lexical(c, queries) >= NAMED]
+            first_of_each = {gene_species_of(c.label): c for c in reversed(genes)}
+            marked += [(g, c) for c in (by_name or list(first_of_each.values()))[:6]]
+        found, why = await self.sources.counterparts([c.curie for _, c in marked], [s.taxon for s in missing])
+        for g, c in marked:
+            c.counterpart_of = found.get(c.curie, [])
+            if why and c.curie not in found:
+                g.helper_notes.append(
+                    f"whether {c.curie} is the counterpart of the text's gene was not checked ({why})"
+                )
 
     async def ground(self, mention: Mention, ontologies: list[str] | None = None) -> Grounding:
         cfg = self.store.config

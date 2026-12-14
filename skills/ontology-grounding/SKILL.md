@@ -55,6 +55,10 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    nothing in the text supports it: look again.
    Read `notes` too: phrases left without an ID, two phrases given one ID, a gene shown for another
    species than the text's. They are told to you, and are not by themselves reasons for review.
+   A gene with `counterpart_of` is not the text's own gene but its recorded counterpart in a species
+   that is searched (mouse Abcb11 for rat Bsep): choose it when it is the gene the text means, and say
+   so when you report it. Send the organism to `ground_terms` in the same call as the genes, and
+   include it in `record_analysis` too, or the gene is not labelled.
    One note names the terms the text does not name: those rest on your judgement alone, and your
    confidence in them is not evidence. Judge exactly those again in the next step. (When the
    server's own model did the analysis it has already done so: see `backward_check` on each term.)

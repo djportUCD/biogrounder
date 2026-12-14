@@ -149,7 +149,10 @@ flowchart TD
    entries are boosted; rejected ones are pushed down. If no term is named by the whole phrase,
    its leading words are dropped ("primary rat hepatocytes" → "hepatocytes"); a term found that
    way is marked as broader than the phrase, whether the server's model or your own AI chose it.
-   A negated phrase ("no seizures", "non-ciliated cells") is never shortened.
+   A negated phrase ("no seizures", "non-ciliated cells") is never shortened. When the text's
+   species is not one genes are searched in, the genes of searched species that NCBI pairs with one
+   of the text's species are marked as counterparts ("Bsep" in rat hepatocytes → mouse Abcb11, the
+   counterpart of rat Abcb11).
 3. **Choose** (the model). One ID per concept, *only from the retrieved candidates*.
 4. **Verify.** Every ID is re-checked at its source, and invented or obsolete IDs are dropped.
    Equivalents (MONDO ⇄ DOID) and medical codes are added. A term the text does not name (neither
@@ -329,6 +332,7 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 | `reactome` | Signalling and metabolic pathways → `Reactome:R-HSA-…` | none |
 | `cellosaurus` (SIB Cellosaurus) | Named cell lines (A549, HepG2, HeLa) → `Cellosaurus:CVCL_…`, with species, tissue and the donor's disease | none |
 | `ncbi_taxonomy` (NCBI E-utilities) | Organisms by common name ("bovine", "zebrafish") → NCBITaxon | optional |
+| `ncbi_orthologs` (NCBI Datasets) | Which human or mouse gene is the counterpart of a rat, pig, dog or zebrafish gene; labels a gene as the counterpart when the text's species is not searched | none |
 | `pubtator` (NCBI PubTator3) | How papers name genes, diseases and chemicals; **literature connections** | none |
 | `pubtator_text` (PubTator3 annotator) | Tags genes, diseases, chemicals, species and variants in your text (slow; runs in the background) | none |
 | `bioportal` (NCBO BioPortal) | 1,000+ ontologies, and a fast **text annotator** | **required** (free) |
@@ -808,11 +812,26 @@ Nothing is merged automatically. To run the watch by hand:
   Without a server-side model the calling AI is told which terms to judge again with
   `check_support`. To see how far confidence can be trusted for your model, read `confidence` in
   the output of `evaluate` or `benchmark --mode full`.
-- Genes are searched in the species listed under `gene_species` (human and mouse by default). A
-  gene from a text about another species comes back as the nearest of those. A note says so when
-  the text's species is rat, zebrafish, fly or worm; for other species, check the gene's label.
-  Some models leave such a gene without an ID instead, because only other species' genes were
-  offered; a note says that too. Add the species to `gene_species` to search its genes.
+- Genes are searched in the species listed under `gene_species` (human and mouse by default). For a
+  text about another animal the answer is a searched species' gene, labelled as what it is:
+  `counterpart_of` holds the text's species and its own gene, as paired by NCBI's ortholog data, and
+  the rationale and a note say it in words. The phrase is not learned for that gene, since it means
+  the other one. If NCBI lists no such pair (it pairs vertebrate genes, not those of flies or worms
+  with ours, and has gaps: none for human IL1B in the pig) or cannot be reached, the label is
+  missing and the note says why. Limits:
+  - The text's species is taken from its organisms and from the wording of its cell types, tissues,
+    genotypes and genes ("rat hepatocytes"), for the common laboratory and farm animals. Antibodies,
+    serum and viruses do not count.
+  - Where the text also shows a sign of human or mouse (the word, "patients", or a cell line from that
+    species), that species' gene may be the text's own and is not called a counterpart.
+  - A gene whose name is used only in the text's own species is not found.
+  - A model may still leave the gene without an ID; a note then names the counterpart it was offered.
+  - An AI that records its own analysis must include the organism (or "rat hepatocytes") in
+    `record_analysis`, not only in `ground_terms`.
+  - A knowledge folder of your own (`BIOGROUNDER_KNOWLEDGE_DIR`) made before this release has no
+    `ncbi_orthologs` source and gives no labels: run `biogrounder update-knowledge` once.
+
+  To get a species' own genes instead, add it to `gene_species`.
 - A cell line's origin is what Cellosaurus records. A site it was `derived from` carries the
   record's `site_type`: `Metastatic` means the line grew from a metastasis found there (BeWo, a
   placental line, from a metastasis in the brain), not from that tissue.
@@ -879,6 +898,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **Cellosaurus** (SIB) | named cell lines and their origin | Bairoch A (2018) *J Biomol Tech* 29(2):25–38. [doi:10.7171/jbt.18-2902-002](https://doi.org/10.7171/jbt.18-2902-002) | CC BY 4.0 |
 | **Reactome** | pathways | Ragueneau E et al. (2026) *Nucleic Acids Res* 54(D1):D673–D681. [doi:10.1093/nar/gkaf1223](https://doi.org/10.1093/nar/gkaf1223) | CC0 |
 | **NCBI E-utilities** | NCBI Taxonomy queries | Entrez Programming Utilities Help, NCBI, [ncbi.nlm.nih.gov/books/NBK25497](https://www.ncbi.nlm.nih.gov/books/NBK25497/); Sayers EW et al. (2026) Database resources of the NCBI, *Nucleic Acids Res* 54(D1):D20–D27. [doi:10.1093/nar/gkaf1060](https://doi.org/10.1093/nar/gkaf1060) | Public domain; [NCBI usage policies](https://www.ncbi.nlm.nih.gov/home/about/policies/) |
+| **NCBI Datasets** (ortholog data) | which gene is the counterpart of another species' gene | O'Leary NA et al. (2024) *Sci Data* 11:732. [doi:10.1038/s41597-024-03571-y](https://doi.org/10.1038/s41597-024-03571-y) | Public domain; NCBI usage policies |
 | **PubTator3** | entity names, literature relations, example papers, text annotation | Wei CH et al. (2024) *Nucleic Acids Res* 52(W1):W540–W546. [doi:10.1093/nar/gkae235](https://doi.org/10.1093/nar/gkae235) | Public domain; at most 3 requests/second |
 | **PubMed** | the papers PubTator3 links to (PMIDs) | National Library of Medicine, [pubmed.ncbi.nlm.nih.gov](https://pubmed.ncbi.nlm.nih.gov/) | Citations are public; article text keeps its publisher's copyright |
 | **NCBO BioPortal** and its Annotator (optional, needs a key) | 1,000+ ontologies, text annotation | Vendetti J et al. (2025) *Nucleic Acids Res* 53(W1):W84–W94. [doi:10.1093/nar/gkaf402](https://doi.org/10.1093/nar/gkaf402); Whetzel PL et al. (2011) *Nucleic Acids Res* 39:W541–W545. [doi:10.1093/nar/gkr469](https://doi.org/10.1093/nar/gkr469); Jonquet C, Shah NH, Musen MA (2009) *Summit Transl Bioinform* 2009:56–60 ([PMID 21347171](https://pubmed.ncbi.nlm.nih.gov/21347171/)) | [BioPortal terms](https://bioportal.bioontology.org/); each ontology keeps its own licence |

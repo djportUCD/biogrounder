@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import re
 import time
 from collections.abc import Collection
 from typing import ClassVar
@@ -13,14 +12,16 @@ from typing import ClassVar
 from . import seeding
 from .brain import Brain, BrainError, BrainTimeout, make_brain
 from .config import Settings
-from .genes import _TAXA, GeneClient
-from .grounding import NO_SHORTER, Grounder
+from .genes import GeneClient
+from .grounding import NO_SHORTER, Grounder, offered_concept
 from .identifiers import IdentifierFinder, codes_from_xrefs
 from .knowledge import KnowledgeStore, now
 from .models import (
     AnalysisResult,
     Annotation,
+    Candidate,
     Correction,
+    Counterpart,
     Example,
     ExpectedAnnotation,
     Grounding,
@@ -30,6 +31,7 @@ from .models import (
 )
 from .ols import OLSClient, ontology_for_curie
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help
+from .species import Concept, TextSpecies, gene_species_of, not_searched, species_of
 from .textsim import named_by_end, normalize
 from .validation import (
     NAMED,
@@ -345,7 +347,7 @@ class Engine:
             reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
             clock.append(time.perf_counter())
             mentions = _dedupe_mentions(reading.mentions)
-            groundings = await self.grounder.ground_many(mentions)
+            groundings = await self.grounder.ground_many(mentions, text=text)
             clock.append(time.perf_counter())
             ontologies = [self.store.ontologies_for(m.kind) for m in mentions]
             adjudication = await self.brain.choose(text, reading, groundings, ontologies, examples, guidelines)
@@ -653,7 +655,7 @@ class Engine:
             asyncio.gather(*(build(i, p) for i, p in enumerate(picks))), self.identifiers.resolve(text)
         )
         annotations = _merge_same_id(list(annotations), notes, threshold)
-        notes += _species_notes(annotations, str(cfg.get("gene_species", "human,mouse")))
+        notes += await self._label_counterparts(annotations, groundings or [], text)
         # A phrase left without an ID is reported, but is not by itself a reason for a person to look:
         # a doubtful ID is. Set review_ungrounded: true in config.yaml to send those runs to review too.
         ungrounded = reasons if cfg.get("review_ungrounded", False) else notes
@@ -684,6 +686,28 @@ class Engine:
             examples_used=examples_used,
             identifiers_in_text=identifiers,
         )
+
+    async def _label_counterparts(
+        self, annotations: list[Annotation], groundings: list[Grounding], text: str
+    ) -> list[str]:
+        """Label each gene that is the counterpart of the text's own (counterpart_of), and say in a note what
+        is known of every gene shown for another species than the text's."""
+        gene_species = str(self.store.config.get("gene_species", "human,mouse"))
+        # What the search went by counts too: 'hepatocytes' looked up as 'rat hepatocyte'. An organism's ID is
+        # the one chosen for it, and the best one offered only where none was chosen.
+        with_id = {a.mention for a in annotations if a.kind == "organism" and a.curie}
+        offers = [offered_concept(g) for g in groundings if g.mention.text not in with_id]
+        about = species_of([*map(_concept, annotations), *offers], text)
+        missing = not_searched(about.named, gene_species)
+        if not missing:
+            return []
+        foreign = _foreign_genes(annotations, about)
+        found, why = await self.sources.counterparts([a.curie or "" for a in foreign], [s.taxon for s in missing])
+        for a in foreign:
+            a.counterpart_of = found.get(a.curie or "", [])
+            a._of_another_species = True
+        offered = {c.curie: c for g in groundings for c in g.candidates if c.counterpart_of}
+        return _species_notes(annotations, gene_species, set(found), why, offered, about)
 
     # ================================================================ connections in the literature
     # PubTator relation types. Symmetric ones read the same both ways; for the directed ones the
@@ -1075,6 +1099,10 @@ class Engine:
         for a in result.annotations:
             if not a.curie or f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
+            if a.counterpart_of or a._of_another_species:
+                # The phrase means the text's species' gene. Learned for another species', it would come back
+                # without the words that say so.
+                continue
             # The phrase must be in the text to be learned from it. An outside annotator's agreement says the
             # term is in the text, not that these words are; and a phrase said across a list ('Th17
             # differentiation and response' for 'Th17 response') is supported, but is not the text's wording.
@@ -1186,7 +1214,15 @@ class Engine:
                         self.store.upsert_entry(c.mention, ann.curie, "rejected", "curator", kind, note=c.note)
                     if ann.curie != c.correct_curie:
                         _leave_the_others(run, ann, threshold)
+                    old, pairs = ann.curie, ann.counterpart_of
                     ann.curie, ann.label, ann.match_type, ann.confidence = c.correct_curie, label, "exact", 1.0
+                    if pairs and old != ann.curie:  # what was said of the ID it had; the new one may be one too
+                        _drop_counterpart(run, ann, old)
+                        taxa = {int(p.taxon.split(":")[1]) for p in pairs}
+                        ann.counterpart_of = (await self.sources.counterparts([ann.curie], taxa))[0].get(ann.curie, [])
+                        if ann.counterpart_of:
+                            searched = str(self.store.config.get("gene_species", "human,mouse"))
+                            run.notes.append(_counterpart_note(ann, searched))
                     ann.rationale = f"[curator] {c.note}".strip()
             elif c.wrong_curie and (ann is not None or host is not None):
                 if host is not None:
@@ -1195,6 +1231,7 @@ class Engine:
                     continue
                 _leave_the_others(run, ann, threshold)
                 ann.curie, ann.label, ann.match_type, ann.confidence = None, None, "none", 0.0
+                _drop_counterpart(run, ann, c.wrong_curie)
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
             run.status = "reviewed"
@@ -1595,6 +1632,7 @@ class Engine:
                 "mention": a.mention,
                 "other_mentions": a.other_mentions,
                 "implied": a.implied,
+                **({"counterpart_of": _pairs(a.counterpart_of)} if a.counterpart_of else {}),
                 "label": term.label if term else a.label,
                 "definition": term.definition if term else "",
                 "synonyms": term.synonyms[:8] if term else [],
@@ -1782,6 +1820,12 @@ def _leave_the_others(run: AnalysisResult, ann: Annotation, threshold: float = 0
     ann.other_mentions, ann.other_mention_choices = [], []
 
 
+def _drop_counterpart(run: AnalysisResult, ann: Annotation, curie: str | None) -> None:
+    """The gene that was the counterpart of the text's own is no longer the annotation's: nor is what was said of it."""
+    ann.counterpart_of = []
+    run.notes = [n for n in run.notes if not n.startswith(f"'{ann.mention}' -> {curie} is the ")]
+
+
 def _own_annotation(run: AnalysisResult, host: Annotation, mention: str) -> Annotation:
     """Give a phrase that was listed under another phrase's annotation (same ID) one of its own, so a
     correction for it changes it alone."""
@@ -1852,9 +1896,6 @@ CHECK_FLAGS = {
     "related": ("is a related but different concept", 0.3),
     "unsupported": ("is not what the text says", 0.3),
 }  # the rationale of a mention the model's answer did not cover
-_GENE_SPECIES = re.compile(r"\(([^)]+)\)")
-# A text's organism may be grounded to the genus ('Mus <genus>'), which is still that species for this purpose.
-_GENUS = {"homo": "human", "mus": "mouse", "rattus": "rat", "danio": "zebrafish", "drosophila": "fly"}
 
 
 SCAN_NOTE = "slow text scan:"  # how a run's notes speak of the outside scan
@@ -1898,46 +1939,82 @@ def _take_in_scan(result: AnalysisResult, hints: list[dict], rejected: Collectio
             a.text_support = "annotator"
 
 
-def _species_notes(annotations: list[Annotation], gene_species: str) -> list[str]:
+def _concept(a: Annotation) -> Concept:
+    origin = [str(r.get("id") or "") for r in a.related if r.get("relation") == "species of origin"]
+    taxa = tuple(int(t) for i in origin if (t := i.removeprefix("NCBITaxon:")).isdigit())
+    return Concept(a.kind, [a.mention, *a.other_mentions], a.curie, a.label, taxa)
+
+
+def _foreign_genes(annotations: list[Annotation], about: TextSpecies) -> list[Annotation]:
+    """The genes shown for a species there is no sign of in the text."""
+    return [
+        a
+        for a in annotations
+        if a.kind == "gene" and a.curie and (species := gene_species_of(a.label)) and not about.shows(species)
+    ]
+
+
+def _pairs(counterparts: list[Counterpart]) -> str:
+    return ", ".join(f"{c.species} {c.symbol} ({c.gene})" for c in counterparts)
+
+
+def _counterpart_note(a: Annotation, gene_species: str) -> str:
+    return (
+        f"'{a.mention}' -> {a.curie} is the {gene_species_of(a.label)} counterpart of the text's own gene, "
+        f"{_pairs(a.counterpart_of)} (NCBI ortholog data): genes are searched only in {gene_species} "
+        "(gene_species in config.yaml)."
+    )
+
+
+def _species_notes(
+    annotations: list[Annotation],
+    gene_species: str,
+    checked: Collection[str] = (),
+    why: str = "",
+    offered: dict[str, Candidate] | None = None,
+    about: TextSpecies | None = None,
+) -> list[str]:
     """Say so when a gene is shown for another species than the text's, because the text's species is not
     among those genes are searched in (config.yaml gene_species): 'Bsep' in rat hepatocytes comes back as the
-    mouse gene. The nearest searched species' gene is still useful; passing it off as the text's is not."""
-    searched = {s.strip().lower() for s in gene_species.split(",") if s.strip()}
-    in_text: set[str] = set()  # species the text names, by the short names gene labels use
-    unsearched: dict[str, str] = {}
-    for a in annotations:
-        if a.kind != "organism" or not a.curie or not a.curie.startswith("NCBITaxon:"):
-            continue
-        taxon = a.curie.split(":", 1)[1]
-        in_text.add(f"taxon {taxon}")  # how a gene label names a species that has no short name
-        genus = (a.label or "").split(" ")[0].lower()
-        name = (_TAXA.get(int(taxon)) if taxon.isdigit() else None) or _GENUS.get(genus)
-        if name is None:
-            # A virus, a bacterium, a plant, or an animal gene search has no name for. A text that names one
-            # is usually about a host's genes ('ACE2' beside SARS-CoV-2), so nothing is said about it.
-            continue
-        in_text.add(name)
-        if name not in searched and taxon not in searched:
-            unsearched[name] = a.label or a.curie
-    if not unsearched:
+    mouse gene. The searched species' gene is still useful; passing it off as the text's is not.
+
+    `checked`: the genes the orthology source was asked about; `why`: the reason it was not asked about others;
+    `offered`: the candidates it paired with the text's own gene."""
+    about = about or species_of(map(_concept, annotations))
+    missing = not_searched(about.named, gene_species)
+    if not missing:
         return []
+    which = ", ".join(sorted(s.label for s in missing))
+    only = f"genes are searched only in {gene_species} (gene_species in config.yaml)"
     notes = []
-    which = ", ".join(sorted(unsearched.values()))
     for a in annotations:
         if a.kind == "gene" and not a.curie and not a.implied and a.rationale != NO_DECISION:
             # Nothing was chosen, perhaps because only other species' genes were offered. Say why that is.
-            notes.append(
-                f"'{a.mention}' was left without an ID. The text names {which}, and genes are searched only in "
-                f"{gene_species} (gene_species in config.yaml): only those species' genes were offered for it."
-            )
-        m = _GENE_SPECIES.search((a.label or "").split(":")[0]) if a.kind == "gene" and a.curie else None
-        if m is None or m.group(1) in in_text:
-            continue
-        a.rationale = f"[the {m.group(1)} gene: genes are not searched in {which}] {a.rationale}"
-        notes.append(
-            f"'{a.mention}' -> {a.curie} is the {m.group(1)} gene. The text names {which}, and genes are searched "
-            f"only in {gene_species} (gene_species in config.yaml)."
-        )
+            theirs = [c for i in a.alternatives if (c := (offered or {}).get(i)) is not None]
+            if theirs:
+                notes.append(
+                    f"'{a.mention}' was left without an ID, though the counterpart of the text's own gene was "
+                    f"offered: {'; '.join(f'{c.curie} {c.label}, counterpart of {_pairs(c.counterpart_of)}' for c in theirs)}. "
+                    f"The text's species is not searched: {only}."
+                )
+            else:
+                notes.append(
+                    f"'{a.mention}' was left without an ID. The text names {which}, and {only}: only those "
+                    "species' genes were offered for it."
+                )
+    for a in _foreign_genes(annotations, about):
+        shown = gene_species_of(a.label)
+        if a.counterpart_of:
+            a.rationale = f"[the {shown} counterpart of {_pairs(a.counterpart_of)}] {a.rationale}"
+            notes.append(_counterpart_note(a, gene_species))
+        else:
+            said = ""
+            if a.curie in checked:
+                said = f" NCBI's ortholog data does not list it as the counterpart of a gene of {which}."
+            elif why:
+                said = f" Whether it is the counterpart of the text's own gene could not be checked ({why})."
+            a.rationale = f"[the {shown} gene: genes are not searched in {which}] {a.rationale}"
+            notes.append(f"'{a.mention}' -> {a.curie} is the {shown} gene. The text names {which}, and {only}.{said}")
     return notes
 
 

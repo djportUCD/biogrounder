@@ -431,7 +431,11 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         async def ground_terms(terms: list[TermQuery], ontologies: list[str] | None = None) -> GroundOut:
             """Search live ontologies for each concept and return ranked candidates (ID, label, synonyms,
             definition, curator prior). `ontologies` overrides the per-kind defaults, e.g. ['mondo'] or ['mp'].
-            A candidate with `matched_as` was found by a shorter form of the phrase and is broader than it."""
+            A candidate with `matched_as` was found by a shorter form of the phrase and is broader than it.
+            Send all the text's concepts in one call, its organism included: when the text's species is not
+            one genes are searched in, a gene that is the recorded orthologue of one of its genes carries
+            `counterpart_of`. If that is the gene the text means, choose it although the species differs, and
+            include the organism in record_analysis too: the saved run then labels it as the counterpart."""
             mentions = [
                 Mention(text=t.text, kind=t.kind, query=t.query or t.text, alt_queries=t.alt_queries) for t in terms
             ]

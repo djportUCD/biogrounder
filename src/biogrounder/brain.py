@@ -77,6 +77,11 @@ left without an ID is better than a wrong ID.
 - A candidate marked `found by the shorter phrase` matches only the end of the concept's wording, so it \
 is broader than the concept. Pick it, with match_type broader, when the broader term is still true of \
 the text; otherwise pick null.
+- A gene candidate marked `counterpart of` is the recorded orthologue of a gene of the text's own \
+species, which genes are not searched in. First judge, as always, which gene the text means. When that gene \
+is one of the marked candidates, pick it: do not pick null only because the species differs, also when a \
+guideline asks for the gene of the text's species. If it is offered for several species, take the one \
+closest to the text's (for a rat gene the mouse one). The answer is labelled as the counterpart.
 - Candidates marked `dictionary: confirmed` were confirmed by a person for this phrase; prefer them \
 unless the text clearly means something else. `dictionary: learned` means the system picked this \
 mapping up from earlier use without a person checking it: treat it as a hint and weigh it against the \
@@ -112,6 +117,12 @@ def check_prompt(text: str, terms: list[dict]) -> tuple[str, str]:
             + (f"    definition: {t['definition']}\n" if t.get("definition") else "")
             + (f"    synonyms: {'; '.join(t['synonyms'][:8])}\n" if t.get("synonyms") else "")
             + (f"    is a / part of: {'; '.join(t['parents'][:6])}\n" if t.get("parents") else "")
+            + (
+                f"    chosen as the counterpart of the text's own gene ({t['counterpart_of']}): the species differs "
+                "by design, so judge the gene and not the species\n"
+                if t.get("counterpart_of")
+                else ""
+            )
         )
     return "", f"<text>\n{text}\n</text>\n\n<terms>\n{''.join(lines)}</terms>"
 
@@ -177,7 +188,9 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
             prior = f" | dictionary: {c.prior} ({c.prior_note})" if c.prior else ""
             definition = f" | def: {c.definition[:280]}" if c.definition else ""
             shorter = f' | found by the shorter phrase "{c.matched_as}"' if c.matched_as else ""
-            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}{shorter}')
+            pairs = ", ".join(f"{p.species} {p.symbol} ({p.gene})" for p in c.counterpart_of)
+            counterpart = f" | counterpart of {pairs}" if pairs else ""
+            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}{shorter}{counterpart}')
     return "\n".join(lines)
 
 

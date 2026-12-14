@@ -227,6 +227,24 @@ sources:
       how_to_get: Optional. A free NCBI account key (https://www.ncbi.nlm.nih.gov/account/settings/) raises the limit from 3 to 10 requests/second.
     terms: Free. NCBI usage policy applies; taxonomy data are public domain.
 
+  - id: ncbi_orthologs
+    name: NCBI orthologs (NCBI Datasets)
+    adapter: ncbi_orthologs
+    enabled: true
+    url: https://api.ncbi.nlm.nih.gov/datasets/v2
+    docs: https://www.ncbi.nlm.nih.gov/datasets/docs/v2/
+    helps_with: >-
+      Which gene of one species is the counterpart (orthologue) of a gene of another. Used when a text
+      names a species genes are not searched in (gene_species in config.yaml): the searched species'
+      gene is then offered and labelled as the counterpart of the text's own gene, e.g. mouse Abcb11
+      for rat Abcb11 (Bsep). Not used for searching terms.
+    good_for: [pairing human or mouse genes with those of rat, pig, dog, cow, zebrafish and other vertebrates]
+    not_for: [finding genes by name, flies and worms (NCBI does not pair them with human or mouse genes)]
+    kinds: []
+    returns: [NCBIGene]
+    rate_limit: 4
+    terms: Free, no key. NCBI usage policy applies; gene data are public domain.
+
   - id: cellosaurus
     name: Cellosaurus (SIB Swiss Institute of Bioinformatics)
     adapter: cellosaurus

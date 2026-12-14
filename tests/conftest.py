@@ -180,8 +180,28 @@ def ols_term(request):
     return Response(200, json=_term_payload(curie))
 
 
+ABCB11 = [
+    {"entrezgene": "27413", "symbol": "Abcb11", "name": "ATP-binding cassette B11", "taxid": 10090, "alias": ["Bsep"]},
+    {"entrezgene": "8647", "symbol": "ABCB11", "name": "ATP binding cassette B11", "taxid": 9606, "alias": ["BSEP"]},
+]
+# What NCBI pairs: (gene, taxon asked for) -> the gene of that taxon.
+ORTHOLOGS = {
+    ("27413", "10116"): {"gene_id": "83569", "symbol": "Abcb11", "tax_id": "10116", "taxname": "Rattus norvegicus"},
+    ("8647", "10116"): {"gene_id": "83569", "symbol": "Abcb11", "tax_id": "10116", "taxname": "Rattus norvegicus"},
+    ("27413", "9823"): {"gene_id": "100518154", "symbol": "ABCB11", "tax_id": "9823", "taxname": "Sus scrofa"},
+}
+
+
+def ncbi_orthologs(request):
+    gene = request.url.path.split("/")[-2]
+    found = [ORTHOLOGS[gene, t] for t in request.url.params.get_list("taxon_filter") if (gene, t) in ORTHOLOGS]
+    return Response(200, json={"reports": [{"gene": g, "query": [gene]} for g in found]} if found else {})
+
+
 def mygene(request):
     q = request.url.params.get("q", "")
+    if "BSEP" in q.upper():
+        return Response(200, json={"hits": ABCB11})
     if "DMD" in q.upper() or "HGNC:2928" in q or "ENSG00000198947" in q:
         hits = [
             {"_id": "1756", "entrezgene": "1756", "symbol": "DMD", "name": "dystrophin", "taxid": 9606, "HGNC": "2928"}
@@ -205,6 +225,9 @@ def mygene_by_id(request):
                 "uniprot": {"Swiss-Prot": "P11532"},
             },
         )
+    for gene in ABCB11:
+        if request.url.path.endswith("/" + gene["entrezgene"]):
+            return Response(200, json=gene)
     return Response(404, json={"success": False})
 
 
@@ -683,6 +706,9 @@ def fake_services():
         )
         router.get(url__regex=r"https://mygene\.info/v3/query.*").mock(side_effect=mygene)
         router.get(url__regex=r"https://mygene\.info/v3/gene/.*").mock(side_effect=mygene_by_id)
+        router.get(url__regex=r"https://api\.ncbi\.nlm\.nih\.gov/datasets/v2/gene/id/.*").mock(
+            side_effect=ncbi_orthologs
+        )
         router.get(url__regex=r"https://mydisease\.info/v1/query.*").mock(side_effect=mydisease)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/search.*").mock(side_effect=monarch)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(

@@ -85,6 +85,18 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
             continue
         node(a.curie, a.label, CATEGORY.get(a.kind), xref=a.xrefs or None, ai_inferred=a.implied or None)
         by_mention[norm(a.mention)] = a.curie
+        for c in a.counterpart_of:  # the text's own gene, which the chosen one is the counterpart of
+            node(c.gene, f"{c.symbol} ({c.species})", "biolink:Gene", in_taxon=[c.taxon])
+            edges.append(
+                _edge(
+                    a.curie,
+                    "biolink:orthologous_to",
+                    c.gene,
+                    knowledge_level="knowledge_assertion",
+                    agent_type="automated_agent",
+                    primary_knowledge_source="infores:ncbi-gene",
+                )
+            )
         for other in a.other_mentions:  # a second phrase of the text that was given the same ID
             by_mention.setdefault(norm(other), a.curie)
         for r in a.related:

@@ -19,7 +19,8 @@ guidelines:
     the cell or organism achieves with it is a biological_process. Ground both when the text supports both.
   kinds: [molecular_function, biological_process]
 - id: gene-species
-  text: Ground a gene to the species the text is about (mouse symbol and mouse gene for mouse studies).
+  text: Ground a gene to the species the text is about (mouse symbol and mouse gene for mouse studies). When
+    that species is not searched, the right gene marked as a counterpart is the answer.
   kinds: [gene]
 - id: test-methods
   text: For a test method or assay description (including new approach methodologies, NAMs), ground the method

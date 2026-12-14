@@ -119,6 +119,10 @@ def run_to_phenopacket(run: AnalysisResult) -> dict[str, Any]:
             features.append({"type": _term(a), "evidence": _evidence(a, run)})
         elif a.kind == "disease":
             diseases.append({"term": _term(a)})
+        elif a.kind == "gene" and a.counterpart_of:  # a gene of another species than the subject's
+            own = ", ".join(f"{c.species} {c.symbol} ({c.gene})" for c in a.counterpart_of)
+            left_out.append({"id": a.curie, "mention": a.mention, "why": f"the counterpart of the subject's own {own}"})
+            continue
         elif a.kind == "gene":
             genes.append({"valueId": a.curie, "symbol": a.label or a.mention})
         elif a.kind == "medical_action":

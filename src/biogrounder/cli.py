@@ -284,7 +284,8 @@ async def _run_command(args, settings: Settings) -> None:
             [g] = await engine.ground([Mention(text=args.text, kind=args.kind, query=args.text)], onts)
             shown = {"curie", "label", "ontology", "score", "prior"}
             # matched_as: the shorter form of the phrase that found the term, which is then broader than it.
-            _print([c.model_dump(include=shown | ({"matched_as"} if c.matched_as else set())) for c in g.candidates])
+            extra = ("matched_as", "counterpart_of")
+            _print([c.model_dump(include=shown | {x for x in extra if getattr(c, x)}) for c in g.candidates])
         elif args.cmd == "lookup":
             t = await engine.resolve(args.curie)
             _print(t.model_dump() if t else {"error": "not found"})

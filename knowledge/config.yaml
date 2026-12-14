@@ -46,7 +46,8 @@ check_timeout_seconds: 0
 examples_per_request: 3
 # How many ontology candidates per concept are shown to the brain.
 candidates_per_mention: 8
-# Species searched for genes (MyGene.info names or taxon ids).
+# Species searched for genes (MyGene.info names or taxon ids). For a text about another species the answer is
+# one of these species' genes, labelled as the counterpart of the text's own (ncbi_orthologs in sources.yaml).
 gene_species: human,mouse
 
 # The "plus": the learning dictionary (knowledge/dictionary.yaml).

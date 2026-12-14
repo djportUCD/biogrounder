@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 # Entity kinds are a small, fixed vocabulary of *categories*; which ontologies each kind is
 # searched in lives in knowledge/config.yaml so it can be edited without touching code.
@@ -81,6 +81,16 @@ class Reading(BaseModel):
 
 
 # ---------------------------------------------------------------- grounding
+class Counterpart(BaseModel):
+    """The gene of the text's own species that a gene of a searched species is the recorded orthologue of."""
+
+    species: str = Field(description="The text's species, e.g. 'Rattus norvegicus'.")
+    taxon: str = Field(description="Its NCBITaxon ID.")
+    gene: str = Field(description="The text's species' own gene, as an NCBIGene ID.")
+    symbol: str = ""
+    source: str = Field(default="ncbi_orthologs", description="The published orthology source that pairs the two.")
+
+
 class Candidate(BaseModel):
     curie: str
     label: str
@@ -96,6 +106,11 @@ class Candidate(BaseModel):
         default="",
         description="Set when the whole phrase found nothing and a shorter form of it found this term "
         "('hepatocytes' for 'primary rat hepatocytes'): the shorter form. The term is then broader than the phrase.",
+    )
+    counterpart_of: list[Counterpart] = Field(
+        default_factory=list,
+        description="Set on a gene when the text names a species genes are not searched in: the gene of that "
+        "species this one is the recorded orthologue of. When this is the gene the text means, choose it.",
     )
 
 
@@ -183,6 +198,13 @@ class Annotation(BaseModel):
         "`site_type`: 'Metastatic' means the line grew from a metastasis found there, not from that tissue) "
         "and disease of the donor.",
     )
+    counterpart_of: list[Counterpart] = Field(
+        default_factory=list,
+        description="Set when the chosen gene is not the text's own gene but its counterpart in another species: "
+        "the text names a species genes are not searched in (gene_species in config.yaml), and this is that "
+        "species' gene, paired with the chosen one by a published orthology source. Empty: not a counterpart, or "
+        "not confirmed as one (a note then says so).",
+    )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
     id_check: IdCheck | None = Field(
@@ -210,6 +232,9 @@ class Annotation(BaseModel):
         "narrower, related or unsupported send the run to review. Empty when the term is named in the text "
         "(nothing to check) or no server-side model ran the check.",
     )
+
+    # Set while a run is made, not saved: the gene is not of the text's species, so the phrase is not learned.
+    _of_another_species: bool = PrivateAttr(default=False)
 
 
 class AnalysisResult(BaseModel):
@@ -298,6 +323,8 @@ class AnalysisResult(BaseModel):
                 entry["other_mentions"] = a.other_mentions
             if a.related:
                 entry["related"] = a.related
+            if a.counterpart_of:  # not the text's own gene: its counterpart in a species that is searched
+                entry["counterpart_of"] = [c.model_dump() for c in a.counterpart_of]
             out.setdefault(cat, []).append(entry)
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [

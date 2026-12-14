@@ -32,7 +32,7 @@ from . import credentials
 from .genes import GeneClient
 from .httpcache import RequestCache, client_limits
 from .knowledge import KnowledgeStore, _atomic_write
-from .models import Candidate, Hint
+from .models import Candidate, Counterpart, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
 from .textsim import fold, jaccard, normalize
 
@@ -1850,8 +1850,37 @@ class NamoAdapter(CuratedTableAdapter):
         return self._detail(rows[0]) if rows else None
 
 
+class NCBIOrthologsAdapter(Adapter):
+    """NCBI's ortholog data (NCBI Datasets): which gene of one species is the recorded orthologue of a gene of
+    another. Not a term search: used to label a gene as the counterpart of the text's own."""
+
+    async def orthologs(self, gene: str, taxa: Collection[int]) -> list[Counterpart]:
+        """The genes of these taxa NCBI pairs with this one. None recorded is an empty list, as it is for a
+        taxon that has no such genes at all (a virus)."""
+        ident = gene.split(":", 1)[-1]
+        if not ident.isdigit() or not taxa:
+            return []
+        asked = "&".join(f"taxon_filter={t}" for t in sorted(taxa))
+        data = await self._get(f"/gene/id/{ident}/orthologs?{asked}")
+        out = []
+        for report in (data or {}).get("reports") or []:
+            g = report.get("gene") or {}
+            if str(g.get("gene_id") or "").isdigit() and str(g["gene_id"]) != ident:
+                out.append(
+                    Counterpart(
+                        species=g.get("taxname") or f"taxon {g.get('tax_id')}",
+                        taxon=f"NCBITaxon:{g.get('tax_id')}",
+                        gene=f"NCBIGene:{g['gene_id']}",
+                        symbol=g.get("symbol") or "",
+                        source=self.spec.id,
+                    )
+                )
+        return out[:5]
+
+
 ADAPTERS = {
     "namo": NamoAdapter,
+    "ncbi_orthologs": NCBIOrthologsAdapter,
     "quickgo": QuickGOAdapter,
     "maxo_annotations": MaxoAnnotationsAdapter,
     "dismech": DisMechAdapter,
@@ -1865,6 +1894,8 @@ ADAPTERS = {
     "myvariant": MyVariantAdapter,
     "rest_json": RestJsonAdapter,
 }
+ORTHOLOG_SECONDS = 8.0  # the most time an answer waits for its genes' counterpart labels
+ORTHOLOG_REST = 300.0  # after a failure it is not asked again for this long: an outage is waited for once
 CORE = {"ols", "mygene"}  # always searched through kind_ontologies; listed so the AI sees them
 
 
@@ -1875,6 +1906,7 @@ class SourceRegistry:
         self._adapters: dict[str, tuple[str, Adapter]] = {}
         self._scans: dict[str, tuple[float, asyncio.Task]] = {}
         self._specs: tuple[list, list[SourceSpec]] | None = None
+        self._orthologs_failed: tuple[float, str] | None = None  # when, and why
 
     async def aclose(self) -> None:
         await asyncio.gather(*(a.aclose() for _, a in self._adapters.values()), return_exceptions=True)
@@ -1960,6 +1992,36 @@ class SourceRegistry:
                 task.add_done_callback(_CLOSING.discard)
         self._adapters[spec.id] = (fingerprint, a)
         return a
+
+    async def counterparts(
+        self, genes: Collection[str], taxa: Collection[int]
+    ) -> tuple[dict[str, list[Counterpart]], str]:
+        """For each gene, the genes of these taxa it is the recorded orthologue of. A gene that could not be
+        looked up is not in the answer, and the second value says why. It never fails and never takes long: a
+        label that is missing is said to be missing, and the answer goes out."""
+        genes = list(dict.fromkeys(genes))
+        adapter = self.adapter("ncbi_orthologs")
+        if not genes or not taxa or not isinstance(adapter, NCBIOrthologsAdapter):
+            return {}, ""
+        if self._orthologs_failed and time.monotonic() - self._orthologs_failed[0] < ORTHOLOG_REST:
+            return {}, self._orthologs_failed[1]
+        tasks = {g: asyncio.ensure_future(adapter.orthologs(g, taxa)) for g in genes}
+        try:
+            done, _ = await asyncio.wait(tasks.values(), timeout=ORTHOLOG_SECONDS)
+        finally:
+            for t in tasks.values():
+                t.cancel()
+        out: dict[str, list[Counterpart]] = {}
+        why = ""
+        for g, t in tasks.items():
+            if t not in done:
+                why = why or f"ncbi_orthologs did not answer within {ORTHOLOG_SECONDS:g} s"
+            elif (exc := t.exception()) is not None:
+                why = why or (str(exc) if isinstance(exc, SourceError) else f"ncbi_orthologs: {type(exc).__name__}")
+            else:
+                out[g] = t.result()
+        self._orthologs_failed = (time.monotonic(), why) if why and not out else None
+        return out, why
 
     def helpers_for(self, kind: str) -> list[SourceSpec]:
         """Active outside helpers (not the core OLS/MyGene search) that cover this kind."""

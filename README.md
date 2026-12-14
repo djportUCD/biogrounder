@@ -160,11 +160,11 @@ flowchart TD
    judgement alone, so it is read back from its definition and judged a second time, in a new call
    that does not see the reasoning that chose it.
 5. **Connect.** PubTator3 reports how the genes, diseases, chemicals and variants (rs numbers)
-   are related in PubMed, and
-   which concepts the annotators found that the reading missed.
+   are related in PubMed, and which concepts the annotators found that the reading missed.
 6. **Save.** The run is saved with a `run_id`, the time each step took and the model that
-   answered. Doubtful IDs send it to a review queue; phrases left without an ID are listed in its
-   `notes`.
+   answered. Doubtful IDs send it to a review queue, and so does an answer in which no term got an ID
+   (once the text annotators have answered, the reason names what they found). Other phrases left without an ID are listed in
+   its `notes`.
 7. **Learn.** Confident, exact, unflagged mappings go into the dictionary.
 
 **No hard-coded terms.** Ontology content always comes live from the sources, so new releases are

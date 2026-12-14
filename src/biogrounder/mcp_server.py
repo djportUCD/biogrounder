@@ -651,7 +651,8 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         async def refine_feedback(corrections: list[Correction], run_id: str | None = None) -> FeedbackOut:
             """Teach it from a mistake. For each mention give correct_curie and/or wrong_curie (+ a note on why).
             Correct IDs are verified, then stored as confirmed/rejected entries in the learning dictionary (knowledge/dictionary.yaml) and
-            shown as precedent in future analyses. If run_id is given, the run is corrected and marked reviewed."""
+            shown as precedent in future analyses. If run_id is given, the run is corrected and marked reviewed;
+            a phrase the run does not have is added to it (give its kind)."""
             try:
                 return _hinted(engine().store.root, await engine().feedback(run_id, corrections))
             except KeyError as exc:
@@ -889,6 +890,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         return (
             "Help me review what the BioGrounder service is unsure about.\n"
             "1. list_runs(status='needs_review'): for each run, read its review_reasons, then check_support(run_id). "
+            "If no term was given an ID, read the text yourself and propose the terms that were missed. "
             "Propose a verdict per flagged term; after I agree, call refine_feedback or refine_confirm_run.\n"
             "2. refine_list_dictionary(status='learned'): for each entry, lookup_term the ID and say whether the "
             "phrase really means it. After I agree, call refine_review_entry with confirmed or rejected and a note.\n"

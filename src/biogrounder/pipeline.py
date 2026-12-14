@@ -273,6 +273,7 @@ class Engine:
             run.notes += [n for n in [_unnamed_note(run)] if n]
         status_was = run.status
         if run.status != "reviewed":  # a person's review is not undone by a scan
+            _flag_no_ids(run)
             run.status = "needs_review" if run.review_reasons else "auto"
         self.store.save_run(run)
         every = [*fast.get("warnings", []), *warnings]
@@ -449,6 +450,7 @@ class Engine:
         result.notes += [f"{SCAN_NOTE} {w}" for w in late.get("warnings", [])]
         rejected = {e.curie for e in dictionary if e.status == "rejected"}
         _take_in_scan(result, fast.get("hints", []) + late.get("hints", []), rejected)
+        _flag_no_ids(result)
         result.status = "needs_review" if result.review_reasons else "auto"
         steps = ("read", "retrieve", "choose", "verify")
         result.timings = {s: round(b - a, 1) for s, (a, b) in zip(steps, itertools.pairwise(clock), strict=True)}
@@ -668,7 +670,7 @@ class Engine:
                 reasons.append(f"'{a.mention}': the model returned no decision for it")
             elif not a.curie and not a.implied:
                 ungrounded.append(f"'{a.mention}' could not be grounded")
-        return AnalysisResult(
+        result = AnalysisResult(
             run_id=self.store.new_run_id(),
             created=now(),
             text=text,
@@ -685,6 +687,8 @@ class Engine:
             examples_used=examples_used,
             identifiers_in_text=identifiers,
         )
+        _flag_no_ids(result)
+        return result
 
     async def _label_counterparts(
         self, annotations: list[Annotation], groundings: list[Grounding], text: str
@@ -1319,6 +1323,8 @@ class Engine:
                             searched = str(self.store.config.get("gene_species", "human,mouse"))
                             run.notes.append(_counterpart_note(ann, searched))
                     ann.rationale = f"[curator] {c.note}".strip()
+                elif run:
+                    await self._add_missed(run, c, kind)
             elif c.wrong_curie and (ann is not None or host is not None):
                 if host is not None:
                     ann = _own_annotation(run, host, c.mention)
@@ -1329,10 +1335,35 @@ class Engine:
                 _drop_counterpart(run, ann, c.wrong_curie)
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
-            run.status = "reviewed"
-            run.review_reasons = []
-            self.store.save_run(run)
+            if not problems or any(a.curie for a in run.annotations):
+                run.status = "reviewed"
+                run.review_reasons = []
+            self.store.save_run(run)  # still without any ID, and the correction failed: it stays in the queue
         return {"recorded": recorded, "problems": problems, "run_status": run.status if run else None}
+
+    async def _add_missed(self, run: AnalysisResult, c: Correction, kind: str | None) -> None:
+        """A person named a phrase the run does not have: add it, with the codes and checks any term gets. If
+        the run has the term under other words, the phrase is listed with them."""
+        curie, said = c.correct_curie or "", c.mention.lower()
+        same = next((a for a in run.annotations if a.curie == curie), None)
+        if same is not None:
+            if said != same.mention.lower() and said not in map(str.lower, same.other_mentions):
+                same.other_mentions.append(c.mention)
+            return
+        pick = {"mention": c.mention, "kind": kind or _kind_of_id(curie), "curie": curie, "confidence": 1.0}
+        built = await self._finalize(
+            text=run.text,
+            summary="",
+            function="",
+            mechanism="",
+            why="",
+            relations=[],
+            picks=[pick | {"match_type": "exact", "rationale": f"[curator] {c.note}".strip()}],
+            groundings=None,
+            brain=run.brain,
+            examples_used=[],
+        )
+        run.annotations += [a for a in built.annotations if a.curie]
 
     def confirm_run(self, run_id: str, note: str = "") -> dict:
         """A person says the whole run is right: every phrase that was given an ID becomes a confirmed entry,
@@ -1484,16 +1515,7 @@ class Engine:
                 for t in terms
             ]
             for a in anns:  # the kind follows from the ID
-                p = (a.curie or "").split(":")[0].upper()
-                a.kind = {
-                    "MONDO": "disease",
-                    "DOID": "disease",
-                    "HP": "phenotype",
-                    "MP": "phenotype",
-                    "NCBIGENE": "gene",
-                    "GO": "biological_process",
-                    "MAXO": "medical_action",
-                }.get(p, "other")
+                a.kind = _kind_of_id(a.curie or "")
         by = lambda pre: [a for a in anns if (a.curie or "").upper().startswith(pre)]  # noqa: E731
         hp, mp, mondo, go, maxo = by("HP:"), by("MP:"), by("MONDO:"), by("GO:"), by("MAXO:")
         genes = [a for a in anns if (a.curie or "").startswith("NCBIGene:")]
@@ -1848,6 +1870,16 @@ class Engine:
                 raise KeyError(f"unknown run: {run_id}")
             text = run.text
             chosen = [a for a in run.annotations if a.curie]
+            if not chosen:  # an empty list of verdicts would look like a run that passed
+                return {
+                    "text": text,
+                    "terms": [],
+                    "checked_by": None,
+                    "possibly_missed": run.possibly_missed,
+                    "note": "No term of this run has an ID, so there is nothing to read back. Read the text again: "
+                    "possibly_missed lists what the text annotators found. Add a term that was missed with "
+                    "refine_feedback (mention and correct_curie); if the text names none, confirm the run.",
+                }
         else:
             if not text or not curies:
                 raise ValueError("give a run_id, or a text and the IDs chosen for it")
@@ -2003,6 +2035,26 @@ def _hint_key(h: dict) -> tuple:
 
 
 UNNAMED_NOTE = "chosen term(s) are not named in the text"
+NO_IDS = "no term was given an ID"
+
+
+def _kind_of_id(curie: str) -> str:
+    """The kind of term an ID stands for, where its prefix tells."""
+    return {
+        "MONDO": "disease",
+        "DOID": "disease",
+        "HP": "phenotype",
+        "MP": "phenotype",
+        "NCBIGENE": "gene",
+        "GO": "biological_process",
+        "MAXO": "medical_action",
+        "CHEBI": "chemical",
+        "UBERON": "anatomy",
+        "CL": "cell_type",
+        "NCBITAXON": "organism",
+        "CELLOSAURUS": "cell_line",
+        "REACTOME": "pathway",
+    }.get(curie.split(":")[0].upper(), "other")
 
 
 def _unnamed_note(result: AnalysisResult) -> str | None:
@@ -2015,6 +2067,23 @@ def _unnamed_note(result: AnalysisResult) -> str | None:
         f"{len(unnamed)} {UNNAMED_NOTE} ({shown}), so they rest on judgement "
         "alone. check_support with this run_id reads each back from its definition: judge them again."
     )
+
+
+def _flag_no_ids(result: AnalysisResult) -> None:
+    """A run in which no term has an ID is for a person to look at: a model that read nothing from a text full
+    of terms gives the same answer as a text without any. The reason is worded from the run as it is now."""
+    result.review_reasons = [r for r in result.review_reasons if not r.startswith(NO_IDS)]
+    if any(a.curie for a in result.annotations):
+        return
+    n = len(result.annotations)
+    reason = f"{NO_IDS}: " + (
+        f"{n} phrase(s) were read from the text" if n else "nothing to look up was read from the text"
+    )
+    if found := list(dict.fromkeys(h.get("label") or h["curie"] for h in result.possibly_missed)):
+        more = " and others" if len(found) > 5 else ""
+        reason += f", but the text annotators found {', '.join(found[:5])}{more}"
+    result.review_reasons.insert(0, reason)
+    result.status = "needs_review"
 
 
 def _take_in_scan(result: AnalysisResult, hints: list[dict], rejected: Collection[str] = ()) -> None:

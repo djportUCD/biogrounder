@@ -32,6 +32,7 @@ crosswalk:
 # Annotations below this confidence put a run in the review queue.
 review_threshold: 0.6
 # A phrase left without an ID is listed in the run's notes. Set true to also send such runs to review.
+# (A run in which no phrase got an ID goes to review either way.)
 review_ungrounded: false
 # A model's confidence does not reliably tell a right term from a wrong one. So a term the text does not name
 # (neither its label nor a synonym is in the text, and no fast outside annotator found it) is read back from its

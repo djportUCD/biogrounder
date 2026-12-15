@@ -4,7 +4,7 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
-## Unreleased
+## 0.3.8 (2026-12-15)
 
 ### Added
 
@@ -17,6 +17,11 @@ in [docs/METHODS.md](docs/METHODS.md).
 
 - The notes for an ID written in the text, a text annotator and a source organism that did not answer now name the
   source, in the same words as the other `lookup failed:` notes.
+
+### Upgrading
+
+- Runs saved before 0.3.8 have `failed_lookups: null`: their notes still say what failed, and `retry` says it cannot
+  tell. Knowledge folders need nothing.
 
 ## 0.3.7 (2026-12-14)
 

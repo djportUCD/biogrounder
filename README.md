@@ -28,7 +28,9 @@ Orphanet and more), and the findings with **how papers connect them**.
 - **It never makes up an ID.** Every ID is checked at its source. One that does not exist is dropped, and one that
   could not be checked is marked.
 - **It explains, too:** what the thing does, how and why, and how the concepts relate.
-- **It checks its own answers** and sends doubtful ones to a review queue.
+- **It tells what a method uses from what it replaces:** which organism the cells, tissue or animals come from,
+  quoting the words that say so, or "not stated".
+- **It checks its own answers** and sends doubtful ones to a review queue. When a source does not answer, it says so.
 - **It learns** from confident answers and from your corrections. A person's verdict always wins.
 - **It runs where you work:** in Claude or any other AI app that takes MCP servers (MCP, the Model Context
   Protocol, is how AI apps connect to tools), as a REST API, or on the command line.

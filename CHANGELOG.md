@@ -4,7 +4,7 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
-## Unreleased
+## 0.3.7 (2026-12-14)
 
 ### Added
 
@@ -38,6 +38,13 @@ in [docs/METHODS.md](docs/METHODS.md).
   Monarch's codes and links, curated treatments, equivalent IDs. It used to look as if there were none.
 - `find_literature_connections` and `find_literature_neighbours` say when an ID could not be looked up, instead of
   calling it a kind PubTator3 does not have, and when example papers could not be fetched.
+
+### Upgrading
+
+- A script that reads exit codes: failures now exit with 2 to 5 instead of 1, and `analyze` and `refer` exit with
+  4 when the answer is incomplete. See [exit codes](docs/REFERENCE.md#exit-codes).
+- An AI app that records its own analyses can pass `source_organisms` to `record_analysis`. With the Claude Code
+  plugin, update the plugin for the new guidance. Runs saved before 0.3.7 say `not judged`.
 
 ## 0.3.6 (2026-12-14)
 

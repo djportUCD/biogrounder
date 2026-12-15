@@ -13,7 +13,7 @@ from typing import Any
 
 from .genes import GeneClient
 from .knowledge import KnowledgeStore
-from .sources import MyChemAdapter, MyDiseaseAdapter, SourceRegistry
+from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry
 
 
 def cas_ok(cas: str) -> bool:
@@ -135,6 +135,8 @@ class IdentifierFinder:
             return {"curie": hits[0].curie, "label": hits[0].label, "ontology": "chebi"} if hits else None
         if via == "source":
             res = await self.sources.ask(step.get("source", ""), groups[0], step.get("kind", "other"), 1)
+            if res.get("answered") is False:
+                raise SourceError(res["error"])
             cands = res.get("candidates") or []
             if not cands:
                 return None
@@ -163,7 +165,11 @@ class IdentifierFinder:
                     break
             f["refers_to"] = refers
             if refers is None:
-                f["note"] = "recognised, but no source could say what it refers to"
+                f["note"] = (
+                    "recognised, but a source did not answer, so what it refers to is not known"
+                    if f.get("warnings")
+                    else "recognised, but no source could say what it refers to"
+                )
             return f
 
         # All at once, in text order; each service still paces its own requests.

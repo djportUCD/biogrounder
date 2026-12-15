@@ -168,10 +168,10 @@ def test_running_tests_is_not_marked_read_only():
     assert a.read_only_hint is False and a.open_world_hint is True
 
 
-def test_cli_errors_are_messages_not_tracebacks(knowledge_dir):
+def test_cli_errors_are_messages_not_tracebacks(knowledge_dir, capsys):
     with pytest.raises(SystemExit) as stop:
         cli.main(["consistency"])
-    assert str(stop.value.code).startswith("error: give a run_id")
+    assert stop.value.code == 2 and capsys.readouterr().err.startswith("error: give a run_id")
 
 
 def test_an_acceptable_id_does_not_steal_another_terms_exact_id():

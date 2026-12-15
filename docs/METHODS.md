@@ -9,6 +9,7 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
 - [Genes of species that are not searched](#genes-of-species-that-are-not-searched)
 - [Confidence, checks and review](#confidence-checks-and-review)
 - [Literature connections](#literature-connections)
+- [Looking into one run](#looking-into-one-run)
 - [The outside text scan](#the-outside-text-scan)
 - [Learning](#learning)
 - [Knowledge folders and new releases](#knowledge-folders-and-new-releases)
@@ -23,9 +24,9 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
    up by itself. What the service knows how to do (examples, rules, settings, sources) is in plain files
    in [`knowledge/`](../knowledge/) that anyone can read and correct.
 3. **A failure is said, not hidden.** A service that did not answer should never look like "no such term"
-   or "no connection". Known gap: an analysis reports failures of the main searches, the ID checks and the
-   text scan, but not yet those of PubTator3's connections, the helper sources or the Monarch links. Asking
-   `find_literature_connections` for the run shows PubTator3's.
+   or "no connection". A failed main search or ID check sends the run to review, because the IDs may be wrong.
+   A failed extra (a helper source, codes and links from Monarch, literature connections) is said in the run's
+   `notes` and does not: the IDs are as good as they were, and only something around them is missing.
 4. **A person's verdict wins.** Nothing learned automatically overrides a confirmed or rejected entry.
 5. **Evidence is shown.** Each term says whether the text names it, how it matched and why it was chosen,
    so a reader can disagree.
@@ -160,6 +161,13 @@ true.
   that they are not taken for findings of the text.
 - **One hop at a time.** Chains (chemical → gene → disease) run through hubs such as TNF or
   "inflammation" and give spurious paths. Chain hops yourself, and check each one.
+
+## Looking into one run
+
+A wrong or empty answer can come from the search (the right term was never offered), from the model (it was offered
+and not chosen) or from an outage. The saved run shows the result and not which of these it was, and asking again may
+not give the same answer. A [record](REFERENCE.md#a-record-of-one-run) keeps the model's requests and replies and
+every lookup as they happened. It is off by default, because it holds the whole text several times over.
 
 ## The outside text scan
 

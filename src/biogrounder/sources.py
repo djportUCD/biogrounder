@@ -28,7 +28,7 @@ import httpx
 import yaml
 from pydantic import BaseModel, Field
 
-from . import credentials
+from . import credentials, record
 from .genes import GeneClient
 from .httpcache import RequestCache, client_limits
 from .knowledge import KnowledgeStore, _atomic_write
@@ -149,7 +149,14 @@ class Adapter:
             text,
             json.dumps(json_body, sort_keys=True) if json_body is not None else None,
         )
-        return await self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text, json_body))
+        return await record.lookup(
+            self.spec.id,
+            record.asked(
+                url.removeprefix(self.base) or url, params, data, json_body if isinstance(json_body, dict) else None
+            ),
+            self._cache.come_from(key),
+            lambda: self._cache.get(key, lambda: self._fetch(method, url, params, data, headers, text, json_body)),
+        )
 
     async def _fetch(
         self,
@@ -176,7 +183,10 @@ class Adapter:
                 if r.status_code in (401, 403):
                     raise SourceError(f"{self.spec.id}: access refused ({r.status_code}); check its API key")
                 r.raise_for_status()
-                result = r.text if text else r.json()
+                try:
+                    result = r.text if text else r.json()
+                except ValueError as exc:
+                    raise SourceError(f"{self.spec.id}: the answer is not JSON") from exc
                 break
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)
@@ -748,8 +758,7 @@ class PubTatorLiterature:
         mesh = set((term.get("codes") or {}).get("MeSH") or [])
         curie = str(term.get("curie") or "")
         if not mesh and curie.upper().startswith("CHEBI:") and isinstance(mc := self.bridge("mychem"), MyChemAdapter):
-            with contextlib.suppress(Exception):
-                mesh |= set(await mc.mesh_for_chebi(curie))
+            mesh |= set(await mc.mesh_for_chebi(curie))  # a failure is said by the caller: not "no entry"
         return mesh
 
     async def entity_id(self, term: dict) -> dict | None:
@@ -912,7 +921,17 @@ class PubTatorTextAdapter(Adapter):
             if wait > 0:
                 await asyncio.sleep(wait)
             self._last = time.monotonic()
-        return await self._client.post(f"{self.base}{path}", data=data)
+        start = time.perf_counter()
+        line = {"source": self.spec.id, "asked": record.asked(path, data), "answer_from": "the source"}
+        try:
+            r = await self._client.post(f"{self.base}{path}", data=data)
+        except httpx.HTTPError as exc:
+            record.write("lookup", **line, answered=False, error=type(exc).__name__, seconds=record.since(start))
+            raise
+        # The queue answers 400 or 404 while a job is not ready.
+        ready = {} if r.status_code == 200 else {"error": f"status {r.status_code}"}
+        record.write("lookup", **line, answered=r.status_code == 200, **ready, seconds=record.since(start))
+        return r
 
     # ---- what is remembered between calls and between runs
     def _number(self, name: str, default: float) -> float:
@@ -2114,8 +2133,9 @@ class SourceRegistry:
             }
         try:
             cands = await self.adapter(source_id).search(query, kind, limit=max(1, min(limit, 20)))
-        except SourceError as exc:
-            return {"error": str(exc)}
+        except (SourceError, httpx.HTTPError) as exc:
+            said = str(exc) if isinstance(exc, SourceError) else f"{source_id}: {type(exc).__name__}"
+            return {"error": said, "answered": False}
         return {
             "source": source_id,
             "query": query,

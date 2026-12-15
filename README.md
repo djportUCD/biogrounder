@@ -99,6 +99,8 @@ biogrounder identify "OMIM 310200, ICD-10 G71.0, rs113993960"
 biogrounder ground "Duchenne muscular dystrophy" --kind disease
 biogrounder connect NCBIGene:1756 MONDO:0010679
 
+biogrounder refer "…" --record       # also keep a record of every model call and lookup
+
 biogrounder api --port 8000         # REST API; docs at http://localhost:8000/docs
 ```
 
@@ -140,6 +142,9 @@ reasons) or `reviewed`.
 
 \* From REST and the command line this needs [a model of the server's own](#which-model-does-the-reading). In an AI
 app, your AI does the reading.
+
+For scripts, [exit codes](https://github.com/djportUCD/biogrounder/blob/main/docs/REFERENCE.md#exit-codes) say
+whether trying again can help.
 
 [All tools and commands](https://github.com/djportUCD/biogrounder/blob/main/docs/REFERENCE.md#tools)
 
@@ -234,8 +239,8 @@ Do not give it patient records or anything else that must stay private.
 - **Medical codes are as complete as the sources' cross-references.** Phenotype terms often have none.
 - **Some things have no ID,** such as commercial tissue models, or general concepts like "cardiac arrhythmia"
   as a disease.
-- **It depends on public services.** When one does not answer, the rest still runs. The answer reports failed main
-  searches and ID checks, but not yet every failed extra, such as a literature lookup.
+- **It depends on public services.** When one does not answer, the rest still runs. The answer says what did not
+  answer and what may be missing because of it.
 
 ## Documentation
 

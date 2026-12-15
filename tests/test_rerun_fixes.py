@@ -6,7 +6,10 @@ line did not mark, and a gene left ungrounded for a species that is not searched
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
+import re
 import time
 
 import httpx
@@ -31,6 +34,15 @@ from .test_trial_fixes import A549, HEPATOCYTE, _ann
 from .test_trial_fixes import CHOICE as TRIAL_CHOICE
 from .test_trial_fixes import READING as TRIAL_READING
 from .test_trial_fixes import TEXT as TRIAL_TEXT
+
+
+@contextlib.contextmanager
+def stops_with(match: str):
+    """The command line stops with the code for bad input, and says why on standard error."""
+    said = io.StringIO()
+    with pytest.raises(SystemExit) as stop, contextlib.redirect_stderr(said):
+        yield
+    assert stop.value.code == 2 and re.search(match, said.getvalue())
 
 
 def run(coro):
@@ -442,7 +454,7 @@ def test_completing_a_run_is_offered_over_rest_and_the_command_line(knowledge_di
         assert client.post("/runs/no-such-run/scan").status_code == 404
     cli_main(["complete", rid])
     assert json.loads(capsys.readouterr().out)["hints_added"] == 0
-    with pytest.raises(SystemExit, match="no run 'no-such-run'"):
+    with stops_with("no run 'no-such-run'"):
         cli_main(["complete", "no-such-run"])
 
 
@@ -646,7 +658,7 @@ def test_scanning_many_texts_is_offered_over_rest_and_the_command_line(knowledge
     cli_main(["scan-many", str(tmp_path / "one.txt"), "--json", str(tmp_path / "list.json")])
     out = json.loads(capsys.readouterr().out)
     assert (out["texts"], out["kept_already"], out["sent"]) == (3, 2, 1) and len(queue.submitted) == 2
-    with pytest.raises(SystemExit, match="no text given"):
+    with stops_with("no text given"):
         cli_main(["scan-many"])
 
 
@@ -763,10 +775,10 @@ def test_results_are_the_last_to_be_forgotten_after_jobs_that_are_out(knowledge_
 
 def test_scan_many_on_the_command_line_refuses_what_is_not_a_text(knowledge_dir, fake_services, capsys, tmp_path):
     queue = ManyQueue(fake_services)
-    with pytest.raises(SystemExit, match="cannot read"):
+    with stops_with("cannot read"):
         cli_main(["scan-many", str(tmp_path / "missing.txt")])
     (tmp_path / "bad.json").write_text(json.dumps([BOYS, None]), encoding="utf-8")
-    with pytest.raises(SystemExit, match="item 2 is not a text"):
+    with stops_with("item 2 is not a text"):
         cli_main(["scan-many", "--json", str(tmp_path / "bad.json")])
     assert queue.submitted == []
     # A file saved with a byte-order mark is the same text as one without.
@@ -782,7 +794,7 @@ def test_scan_many_on_the_command_line_refuses_what_is_not_a_text(knowledge_dir,
     cli_main(["scan-many", str(tmp_path / "*.txt")])
     out = json.loads(capsys.readouterr().out)
     assert (out["texts"], out["different_texts"], out["sent"]) == (3, 2, 1)
-    with pytest.raises(SystemExit, match="no file matches"):
+    with stops_with("no file matches"):
         cli_main(["scan-many", str(tmp_path / "*.csv")])
 
 
@@ -903,8 +915,8 @@ def test_a_text_queued_alone_whose_job_has_finished_is_collected_and_not_sent_ag
 def test_scan_many_names_the_file_it_could_not_read_as_text(knowledge_dir, fake_services, tmp_path):
     ManyQueue(fake_services)
     (tmp_path / "picture.bin").write_bytes(bytes([255, 254, 0, 200]))
-    with pytest.raises(SystemExit, match=r"picture\.bin"):
+    with stops_with(r"picture\.bin"):
         cli_main(["scan-many", str(tmp_path / "picture.bin")])
     (tmp_path / "broken.json").write_text("[1, 2", encoding="utf-8")
-    with pytest.raises(SystemExit, match=r"broken\.json"):
+    with stops_with(r"broken\.json"):
         cli_main(["scan-many", "--json", str(tmp_path / "broken.json")])

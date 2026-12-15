@@ -28,6 +28,13 @@ class RequestCache:
             task.add_done_callback(lambda t, k=key: self._done(k, t))
         return await asyncio.shield(task)  # one caller giving up does not cancel it for the others
 
+    def come_from(self, key: Hashable) -> str:
+        """Where `get` would take the answer from now: for the record of a run."""
+        hit = self._data.get(key)
+        if hit is not None and time.monotonic() - hit[0] < self.ttl:
+            return "memory"
+        return "a request already on its way" if key in self._inflight else "the source"
+
     def _done(self, key: Hashable, task: asyncio.Future) -> None:
         if self._inflight.get(key) is task:
             del self._inflight[key]

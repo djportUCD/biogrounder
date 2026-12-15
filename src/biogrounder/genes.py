@@ -6,6 +6,7 @@ import asyncio
 
 import httpx
 
+from . import record
 from .httpcache import client_limits
 from .models import Candidate
 
@@ -21,6 +22,9 @@ def _ids(obj, field: str) -> list[str]:
     return list(dict.fromkeys(out))[:3]
 
 
+FIELDS = "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"
+
+
 class GeneClient:
     def __init__(self, base_url: str = "https://mygene.info/v3", timeout: float = 30.0):
         self.base = base_url.rstrip("/")
@@ -29,6 +33,36 @@ class GeneClient:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def _ask(self, path: str, params: dict) -> dict:
+        """One question to MyGene.info. {} when it has no such gene (404), or when it cannot read a query (it
+        answers 400 to a phrase that is not valid in its query language); anything else that goes wrong is
+        raised, so that it is not remembered as "no such gene"."""
+
+        async def call() -> dict:
+            r = await self._send(f"{self.base}{path}", params=params)
+            if r.status_code == 404 or (r.status_code == 400 and path == "/query"):
+                return {}
+            r.raise_for_status()
+            try:
+                return r.json()
+            except ValueError as exc:
+                raise httpx.DecodingError("the answer is not JSON", request=r.request) from exc
+
+        shown = {k: v for k, v in params.items() if k != "fields"}
+        return await record.lookup("mygene", record.asked(path, shown), "the source", call)
+
+    def _kept(self, key: str, path: str, **what) -> list[Candidate]:
+        hit = self._cache[key]
+        record.write(
+            "lookup",
+            source="mygene",
+            asked=record.asked(path, what),
+            answer_from="memory",
+            answered=True,
+            hits=len(hit),
+        )
+        return hit
 
     async def _send(self, url: str, params: dict | None = None) -> httpx.Response:
         """GET with two retries on a dropped connection or a server error, so a hiccup is not
@@ -50,19 +84,10 @@ class GeneClient:
         if not gene_id.isdigit():
             return None
         if f"id:{gene_id}" in self._cache:
-            hit = self._cache[f"id:{gene_id}"]
+            hit = self._kept(f"id:{gene_id}", f"/gene/{gene_id}")
             return hit[0].model_copy() if hit else None
         # Errors propagate: an outage must not look like "this gene does not exist". Only a 404 means that.
-        r = await self._send(
-            f"{self.base}/gene/{gene_id}",
-            params={
-                "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary"
-            },
-        )
-        if r.status_code == 404:
-            return None
-        r.raise_for_status()
-        h = r.json()
+        h = await self._ask(f"/gene/{gene_id}", {"fields": FIELDS})
         if not h.get("entrezgene"):
             self._cache[f"id:{gene_id}"] = []
             return None
@@ -101,21 +126,10 @@ class GeneClient:
         """One gene for a fielded query such as 'ensembl.gene:ENSG00000116044' or 'HGNC:7782'."""
         key = f"q1:{q}"
         if key in self._cache:
-            hit = self._cache[key]
+            hit = self._kept(key, "/query", q=q)
             return hit[0].model_copy() if hit else None
-        try:
-            r = await self._send(
-                f"{self.base}/query",
-                params={
-                    "q": q,
-                    "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary",
-                    "size": 1,
-                },
-            )
-            r.raise_for_status()
-            hits = [h for h in r.json().get("hits", []) if h.get("entrezgene")]
-        except httpx.HTTPError:
-            return None
+        found = await self._ask("/query", {"q": q, "fields": FIELDS, "size": 1})
+        hits = [h for h in found.get("hits", []) if h.get("entrezgene")]
         cands = [self._to_candidate(hits[0], 0)] if hits else []
         self._cache[key] = cands
         return cands[0].model_copy() if cands else None
@@ -123,11 +137,11 @@ class GeneClient:
     async def search(self, query: str, species: str = "human,mouse", rows: int = 5) -> list[Candidate]:
         key = f"{query}|{species}|{rows}"
         if key in self._cache:
-            return self._cache[key]
+            return self._kept(key, "/query", q=query, species=species)
         q = query.strip()
         params = {
             "species": species,
-            "fields": "symbol,name,taxid,entrezgene,MGI,HGNC,MIM,ensembl.gene,uniprot.Swiss-Prot,alias,summary",
+            "fields": FIELDS,
             "size": rows,
         }
         # A bare token that looks like a gene name is tried as an official symbol, then as an alias
@@ -135,15 +149,10 @@ class GeneClient:
         looks_like_symbol = bool(q) and " " not in q and len(q) <= 15
         attempts = ([f"symbol:{q}", f"alias:{q}"] if looks_like_symbol else []) + [q]
         hits: list = []
-        try:
-            for attempt in attempts:
-                r = await self._send(f"{self.base}/query", params={**params, "q": attempt})
-                r.raise_for_status()
-                hits = r.json().get("hits", [])
-                if hits:
-                    break
-        except httpx.HTTPError:
-            return []
+        for attempt in attempts:  # errors propagate: an outage must not look like "no such gene"
+            hits = (await self._ask("/query", {"q": attempt, **params})).get("hits", [])
+            if hits:
+                break
         out: list[Candidate] = []
         for rank, h in enumerate(hits):
             if h.get("entrezgene"):

@@ -6,12 +6,34 @@ in [docs/METHODS.md](docs/METHODS.md).
 
 ## Unreleased
 
+### Added
+
 - Documentation split up: the README is for getting started, with the details in
   [docs/REFERENCE.md](docs/REFERENCE.md), the methods and reasons in
   [docs/METHODS.md](docs/METHODS.md), the citations in [docs/SOURCES.md](docs/SOURCES.md) and the
   history here.
 - The README says what is sent to outside services and how to stop it. It used to say that with a local
   model only lookups leave your computer; the text also goes to NCBI's text scan.
+
+- `--record` (or `BIOGROUNDER_RECORD=1`) keeps a record of one run: every model call, outside lookup and wait.
+- A run names what made it: `biogrounder_version` and `knowledge_fingerprint`. `status` shows the current ones.
+- Exit codes tell bad input (2), a model failure (3), an outside source failure (4) and a set-up problem (5) apart.
+- `incomplete` on a run: a main search or an ID check got no answer.
+
+### Changed
+
+- The command line exits with 2 to 5 where it used to exit with 1. `analyze` and `refer` exit with 4 when the
+  answer they printed is incomplete; they used to exit with 0.
+
+### Fixed
+
+- MyGene.info being down no longer looks like "no such gene": the run goes to review.
+- An error page sent in place of an answer counts as a failure of that source.
+- Claude without a key gives a message, not a traceback.
+- An analysis says in `notes` when an extra could not be looked up: literature connections, helper sources,
+  Monarch's codes and links, curated treatments, equivalent IDs. It used to look as if there were none.
+- `find_literature_connections` and `find_literature_neighbours` say when an ID could not be looked up, instead of
+  calling it a kind PubTator3 does not have, and when example papers could not be fetched.
 
 ## 0.3.6 (2026-12-14)
 

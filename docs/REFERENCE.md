@@ -3,7 +3,8 @@
 Every tool, command, field and setting. To get started, see the [README](../README.md); for how things
 work and why, see [METHODS.md](METHODS.md).
 
-- [Installing](#installing) · [Tools](#tools) · [Commands](#commands) · [Configuration](#configuration)
+- [Installing](#installing) · [Tools](#tools) · [Commands](#commands) ·
+  [Exit codes](#exit-codes) · [A record of one run](#a-record-of-one-run) · [Configuration](#configuration)
 - [Fields of an answer](#fields-of-an-answer) · [Literature connections](#literature-connections) ·
   [The outside text scan](#the-outside-text-scan)
 - [Checks](#checks) · [The learning dictionary](#the-learning-dictionary) · [Exports](#exports)
@@ -130,6 +131,55 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 `molecular_function`, `cellular_component`, `pathway`, `anatomy`, `cell_type`, `cell_line`, `chemical`, `gene`,
 `organism`, `assay`, `medical_action`, `genotype`, `chromosome` or `other`.
 
+### Exit codes
+
+For a script that runs many texts: try again after 3 or 4, and not after 2 or 5 until something is changed.
+
+| Code | Meaning | Try again? |
+|---|---|---|
+| 0 | Done. An extra that failed is said in the run's `notes` | |
+| 1 | An unexpected error, or `validate` found errors | |
+| 2 | Bad input: an unknown option or run, an empty text, a file that cannot be read | no |
+| 3 | The model service failed, is busy, or did not answer in time | yes |
+| 4 | An outside source failed. If an answer was printed, it is incomplete | yes |
+| 5 | The model is not set up (no model, a missing or rejected key, an unknown model name), or will not take this text (too long, declined) | no |
+
+With `analyze` and `refer`, code 4 means that a main search or an ID check got no answer (`incomplete: true` in the
+run). The answer is still printed and saved as a run; analyzing again makes a new one and asks the model again.
+Answers are printed to standard output, and errors to standard error. `biogrounder --help` lists the codes.
+
+Codes 3 and 4 come from `analyze`, `refer`, `complete`, `identify`, `ground`, `lookup`, `ask`, `connect`,
+`neighbours`, `scan-many` and `llm models`. `check`, `consistency`, `score` and `evaluate` judge answers: they exit
+with 0 when they could run, and say in their output what could not be checked.
+
+### A record of one run
+
+To see why an answer came out empty or wrong without running it again, ask for a record:
+
+```bash
+biogrounder analyze - --record < text.txt
+```
+
+`refer` and `complete` take `--record` too. For the MCP server and the REST API, set `BIOGROUNDER_RECORD=1`: every
+analysis by a server-side model is then recorded. It is off otherwise. The record is
+`runs/records/<run_id>.jsonl` in the knowledge folder, one JSON object a line, written as things happen, so a run
+that failed has one too:
+
+| `step` | What it holds |
+|---|---|
+| `start` | The text, BioGrounder's version and the model |
+| `model` | One request to the model: `purpose` (`read`, `choose` or `check`), all that was `sent`, the `reply`, `model_asked`, `model_answered`, `usage` and `seconds`; or the `error` |
+| `lookup` | One question to an outside source: `source`, what was `asked`, whether it `answered`, the number of `hits` and `seconds`; or the `error`. `answer_from` is `the source`, `memory` (asked before) or `a request already on its way` |
+| `text_scan` | The wait for PubTator3's text scan: `waited_seconds` after the model was done, and `seconds_since_sent`. From `complete`: its `outcome` and `waited_seconds` |
+| `answer`, `end` | The status and how many terms got an ID; whether the run finished, or the error that stopped it |
+
+`hits` counts what the source returned, before BioGrounder picks among it; the candidates it kept are in what was
+sent for `choose`. A `lookup` at `/retrieve.cgi` with `status 404` means that the scan was not ready yet.
+
+**A record holds the whole text and every model request, and is not deleted by itself.** It stays on your computer,
+and keys are never in it. Of `BIOGROUNDER_LLM_EXTRA_BODY` it has the names of the fields, not their values. Delete
+`runs/records/` when you are done.
+
 ## Fields of an answer
 
 `get_run`, `record_analysis` and `analyze` give every field below. `what_does_this_refer_to` gives a shorter
@@ -161,8 +211,19 @@ The run around them has a `run_id` and a `status`:
 | `needs_review` | See `review_reasons`: a doubtful ID, or no term got an ID |
 | `reviewed` | A person confirmed or corrected it |
 
+`incomplete` is `true` when a main search or an ID check got no answer, so analyzing the text again may give more.
+
+**What made a run.** Each run names its `biogrounder_version`, its model (`brain`, and `model_served` as the server
+named it) and a `knowledge_fingerprint` with five parts: `config`, `sources`, `guidelines`, `examples` and
+`dictionary`. `biogrounder status` shows the same for now, so a text needs doing again when a part you care about
+differs. Comments and layout do not count. `dictionary` covers only what a person confirmed or rejected, since runs
+add learned entries all the time; a correction changes it for every run, though it matters only to texts with that
+phrase. Runs from before 0.3.7 have neither.
+
 `notes` holds what is worth knowing without being a reason for review, such as a phrase left without an
-ID. `possibly_missed` lists terms the outside text annotators found that the answer does not have.
+ID. A note that starts with `lookup failed:` or `literature connections:` names a source that did not answer and
+what may be missing. `find_literature_connections` for the run asks PubTator3 again, and takes its note back when
+it answers. `possibly_missed` lists terms the outside text annotators found that the answer does not have.
 
 A cell line's origin is what Cellosaurus records. A site it was `derived from` has a `site_type`:
 `Metastatic` means the line grew from a metastasis found there (BeWo, a placental line, from one in the
@@ -357,8 +418,8 @@ with `list_sources` and can call `ask_source` itself when a concept is hard to g
 REST API, copy the `uniprot` entry and describe its URL and fields.
 
 Each has a rate limit in `sources.yaml`, and the client caches results, limits concurrency and retries. A main
-search or an ID check that still fails is reported, and the run is flagged for review. A helper that fails is
-skipped.
+search or an ID check that still fails is reported, and the run is flagged for review. A helper
+that fails is named in the run's `notes`, with what may be missing.
 
 ## API keys
 
@@ -499,6 +560,7 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOGROUNDER_OLS_URL` | EBI OLS4 | A local OLS instance, if you run one |
 | `BIOGROUNDER_MYGENE_URL` | `https://mygene.info/v3` | Another MyGene.info instance |
 | `BIOGROUNDER_HTTP_TIMEOUT` | `30` | Seconds before an outside service is given up on (each is retried first) |
+| `BIOGROUNDER_RECORD` | off | `1`: keep [a record](#a-record-of-one-run) of every analysis by a server-side model |
 | `BIOPORTAL_API_KEY`, `NCBI_API_KEY` | – | Keys for outside sources (or store them with `keys set`) |
 
 The rest is in the knowledge folder: `config.yaml` (learning, literature, checks, code systems, ID patterns,

@@ -124,6 +124,7 @@ class Grounding(BaseModel):
         default_factory=list,
         description="Outside helpers that could not answer (does not flag the run: the core search still ran).",
     )
+    _unanswered: list[str] = PrivateAttr(default_factory=list)  # the IDs of those helpers, for the run's notes
 
 
 class Hint(BaseModel):
@@ -254,7 +255,18 @@ class AnalysisResult(BaseModel):
         description="Worth knowing, but not a reason for review: phrases left ungrounded, duplicates merged, "
         "a gene shown for another species than the text's.",
     )
+    incomplete: bool = Field(
+        default=False,
+        description="A main search or an ID check got no answer, so an ID may be missing or not the best one. "
+        "Analyzing the text again may fix that.",
+    )
     brain: str = ""
+    biogrounder_version: str = Field(default="", description="The version that made this run; empty before 0.3.7.")
+    knowledge_fingerprint: dict[str, str] = Field(
+        default_factory=dict,
+        description="A fingerprint of each part of the knowledge the run was made with. A part that differs from "
+        "what `status` shows has changed since.",
+    )
     structured_output: str = Field(
         default="",
         description="How the server-side model was asked for structured answers: json_schema, json_object or prompt.",
@@ -335,6 +347,7 @@ class AnalysisResult(BaseModel):
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [
                 {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")}
+                | {k: i[k] for k in ("note", "warnings") if i.get(k)}
                 for i in self.identifiers_in_text
             ]
         return out

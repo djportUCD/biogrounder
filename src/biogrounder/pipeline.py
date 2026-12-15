@@ -7,9 +7,10 @@ import contextlib
 import itertools
 import time
 from collections.abc import Collection
+from pathlib import Path
 from typing import ClassVar
 
-from . import seeding
+from . import __version__, record, seeding
 from .brain import Brain, BrainError, BrainTimeout, make_brain
 from .config import Settings
 from .genes import GeneClient
@@ -89,6 +90,7 @@ class Engine:
         self.identifiers = IdentifierFinder(self.store, self.sources, self.genes)
         self.brain: Brain | None = None
         self.brain_error: str | None = None
+        self.last_record: Path | None = None  # where the record of the last run is, when one was asked for
         try:
             self.brain = make_brain(self.settings)
         except Exception as exc:  # a missing key or a bad setting must not stop the server: report it
@@ -113,12 +115,25 @@ class Engine:
             "then record_analysis."
         )
 
+    @contextlib.contextmanager
+    def _recorded(self, run_id: str, doing: str, **start):
+        """Keep a record of what is done inside, when that is asked for (Settings.record)."""
+        if not self.settings.record:
+            yield
+            return
+        rec = record.Record(self.store.runs_dir / "records" / f"{run_id}.jsonl")
+        self.last_record = rec.path
+        with rec.active(run_id=run_id, doing=doing, created=now(), biogrounder=__version__, **start):
+            yield
+
     def status(self) -> dict:
         return {
+            "version": __version__,
             "brain": self.settings.brain,
             "model": self.brain.model_name if self.brain else None,
             **({"brain_error": self.brain_error} if self.brain_error else {}),
             "knowledge_dir": str(self.store.root),
+            "knowledge_fingerprint": self.store.fingerprint(),
             "knowledge_follows_releases": seeding.follows(self.store.root),
             **({"received_from_releases": got} if (got := seeding.received(self.store.root)) else {}),
             "examples": len(self.store.list_examples()),
@@ -229,6 +244,13 @@ class Engine:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"no run '{run_id}'")
+        with self._recorded(run_id, "complete"):
+            start = time.perf_counter()
+            out = await self._complete_run(run, run_id, wait_seconds)
+            record.write("text_scan", outcome=out["scan"], waited_seconds=record.since(start))
+            return out
+
+    async def _complete_run(self, run: AnalysisResult, run_id: str, wait_seconds: float) -> dict:
         out: dict = {"run_id": run_id, "status": run.status, "newly_supported": []}
         if not self.sources.annotators_active():
             return out | {
@@ -327,7 +349,18 @@ class Engine:
         text = text.strip()
         if not text:
             raise ValueError("text is empty")
+        run_id = self.store.new_run_id()
+        if not save:  # a test of the model, which leaves no run
+            return await self._analyze(run_id, text, focus, exclude_examples, save, light)
+        with self._recorded(run_id, "analyze", text=text, focus=focus, brain=self.brain.name):
+            return await self._analyze(run_id, text, focus, exclude_examples, save, light)
+
+    async def _analyze(
+        self, run_id: str, text: str, focus: str | None, exclude_examples: set[str] | None, save: bool, light: bool
+    ) -> AnalysisResult:
+        assert self.brain is not None
         started = time.perf_counter()
+        made_with = self.store.fingerprint()  # now: what this run learns, or a person changes meanwhile, came later
         examples = self.store.similar_examples(text, exclude=exclude_examples)
         guidelines = self.store.list_guidelines()
         dictionary = self.store.entries_in_text(text)
@@ -384,6 +417,7 @@ class Engine:
                 relations=reading.relations,
                 picks=picks,
                 groundings=groundings,
+                run_id=run_id,
                 brain=self.brain.name,
                 examples_used=[e.id for e in examples],
             )
@@ -392,9 +426,15 @@ class Engine:
                 slow.cancel()
             raise
         clock.append(time.perf_counter())
+        result.knowledge_fingerprint = made_with
+        result.incomplete = result.incomplete or any(g.warnings for g in groundings)
         for g in groundings:
             for w in g.warnings:
                 result.review_reasons.append(f"'{g.mention.text}': {w}")
+        lost = "candidates may be missing"
+        result.notes += _gap_notes(
+            [(sid, lost, f"'{g.mention.text}'", "") for g in groundings for sid in g._unanswered]
+        )
         lit_cfg = self.store.config.get("literature") or {}
 
         spans: dict[str, float] = {}
@@ -436,19 +476,38 @@ class Engine:
                 return {}
             try:
                 return await self.literature_connections(self._literature_terms(result))
-            except Exception:
-                return {}
+            except Exception as exc:
+                return {"warnings": [f"the lookup failed ({type(exc).__name__})"]}
+
+        async def noted_scan() -> dict:
+            since = time.perf_counter()
+            got = await wait_for_scan()
+            if slow is not None:
+                record.write(
+                    "text_scan",
+                    source=", ".join(got.get("annotators", [])) or "slow text annotators",
+                    answered=not got.get("warnings"),
+                    hits=len(got.get("hints", [])),
+                    waited_seconds=record.since(since),  # after the model was done; the rest ran meanwhile
+                    seconds_since_sent=record.since(started),
+                    **({"why": got["warnings"]} if got.get("warnings") else {}),
+                )
+            return got
 
         late, connections, _ = await asyncio.gather(  # independent: run together
-            timed("scan_wait", wait_for_scan()),
+            timed("scan_wait", noted_scan()),
             timed("connect", connect()),
             # Terms a fast annotator already found in the text have support of their own and are not checked.
             timed("check", self._check_unnamed(result, {h["curie"] for h in fast.get("hints", [])})),
         )
         result.literature_connections = connections.get("connections", [])
         result.variant_links = connections.get("variant_links", [])
+        result.notes += _connection_notes(result.run_id, connections)
         result.notes += [f"{SCAN_NOTE} {w}" for w in late.get("warnings", [])]
         rejected = {e.curie for e in dictionary if e.status == "rejected"}
+        result.notes += [
+            f"{GAP_NOTE} {w}; terms it would have found are not in this answer" for w in fast.get("warnings", [])
+        ]
         _take_in_scan(result, fast.get("hints", []) + late.get("hints", []), rejected)
         _flag_no_ids(result)
         result.status = "needs_review" if result.review_reasons else "auto"
@@ -458,6 +517,11 @@ class Engine:
         result.structured_output = getattr(self.brain, "mode", "") or ""
         result.model_served = getattr(self.brain, "served_model", "") or ""
         if save:
+            if (rec := record.current()) is not None:
+                given = sum(bool(a.curie) for a in result.annotations)
+                rec.write("answer", status=result.status, terms=len(result.annotations), with_id=given)
+                if rec.problem:
+                    result.notes.append(f"the record of this run could not be written ({rec.problem})")
             result.learned = self.learn_from(result, source="usage")
             self.store.save_run(result)
         return result
@@ -500,6 +564,7 @@ class Engine:
         res = await self.literature_connections(self._literature_terms(run))
         run.literature_connections = res["connections"]
         run.variant_links = res["variant_links"]
+        run.notes = [n for n in run.notes if not n.startswith(CONNECT_NOTE)] + _connection_notes(run_id, res)
         self.store.save_run(run)
         return {"run_id": run_id, **res}
 
@@ -516,6 +581,7 @@ class Engine:
         groundings: list[Grounding] | None,
         brain: str,
         examples_used: list[str],
+        run_id: str | None = None,
     ) -> AnalysisResult:
         cfg = self.store.config
         threshold = float(cfg.get("review_threshold", 0.6))
@@ -523,10 +589,13 @@ class Engine:
         systems: dict = cfg.get("code_systems") or {}
         reasons: list[str] = []
         notes: list[str] = []
+        gaps: list[Gap] = []  # extras a source did not answer for
+        unchecked: list[str] = []  # IDs whose check got no answer
 
         def unverified(ann: Annotation, chosen, exc: Exception) -> Annotation:
             """The lookup failed (outage), so the ID is kept as chosen, marked unverified, and sent for review."""
             ann.id_check = "unverified"
+            unchecked.append(ann.curie or "")
             if chosen is not None:
                 ann.label, ann.ontology = chosen.label, chosen.ontology
                 ann.text_support = text_support(
@@ -586,7 +655,7 @@ class Engine:
                 ann.text_support = text_support(text, None, names, ann.evidence, ann.implied, ann.mention)
                 ann.codes = codes_from_xrefs([ann.curie, *gene.xrefs], systems)
                 ann.sources = chosen.source.split(",") if chosen is not None else []
-                await self.add_monarch(ann, systems)
+                await self.add_monarch(ann, systems, gaps)
                 return ann
             # Verify the ID really exists and is current, with whichever service is its authority.
             try:
@@ -610,8 +679,13 @@ class Engine:
                 new = _replacement_curie(term.replaced_by)
                 try:
                     replacement = await self.sources.resolve(new) if new else None
-                except Exception:
+                except Exception as exc:
                     replacement = None
+                    unchecked.append(new or "")
+                    reasons.append(
+                        f"'{ann.mention}': {new}, which replaces {ann.curie}, could not be looked up "
+                        f"({type(exc).__name__})"
+                    )
                 if replacement is not None and not replacement.obsolete:
                     reasons.append(f"'{ann.mention}': {ann.curie} is obsolete; replaced by {replacement.curie}")
                     ann.rationale = f"[{ann.curie} is obsolete; replaced by {replacement.curie}] {ann.rationale}"
@@ -644,12 +718,14 @@ class Engine:
             targets = crosswalk_targets.get(ontology_for_curie(ann.curie), [])
             xrefs: list[str] = []
             for t in targets:
-                with contextlib.suppress(Exception):
+                try:
                     xrefs += await self.ols.crosswalk(ann.curie, t)
+                except Exception as exc:
+                    gaps.append(("ols", f"equivalent {t} IDs may be missing", ann.curie, type(exc).__name__))
             ann.xrefs = list(dict.fromkeys(xrefs))
             all_xrefs = [ann.curie, *term.xrefs, *ann.xrefs, *(chosen.xrefs if chosen is not None else [])]
             ann.codes = codes_from_xrefs(all_xrefs, systems)
-            await asyncio.gather(self.add_monarch(ann, systems), self.add_curated(ann))
+            await asyncio.gather(self.add_monarch(ann, systems, gaps), self.add_curated(ann, gaps))
             return ann
 
         annotations, identifiers = await asyncio.gather(
@@ -657,6 +733,14 @@ class Engine:
         )
         annotations = _merge_same_id(list(annotations), notes, threshold)
         notes += await self._label_counterparts(annotations, groundings or [], text)
+        notes += _gap_notes(gaps)
+        for i in identifiers:  # the text names it, and nobody could say what it is
+            if i.get("warnings") and not i.get("refers_to"):
+                unchecked.append(i.get("id", ""))
+                notes.append(
+                    f"{GAP_NOTE} {i.get('found') or i.get('id')} is written in the text, and the lookup of what it "
+                    f"refers to got no answer ({'; '.join(i['warnings'])})"
+                )
         # A phrase left without an ID is reported, but is not by itself a reason for a person to look:
         # a doubtful ID is. Set review_ungrounded: true in config.yaml to send those runs to review too.
         ungrounded = reasons if cfg.get("review_ungrounded", False) else notes
@@ -671,8 +755,11 @@ class Engine:
             elif not a.curie and not a.implied:
                 ungrounded.append(f"'{a.mention}' could not be grounded")
         result = AnalysisResult(
-            run_id=self.store.new_run_id(),
+            run_id=run_id or self.store.new_run_id(),
             created=now(),
+            incomplete=bool(unchecked),
+            biogrounder_version=__version__,
+            knowledge_fingerprint=self.store.fingerprint(),
             text=text,
             summary=summary,
             function=function,
@@ -760,7 +847,9 @@ class Engine:
             **({"object_ids": dst["curies"]} if len(dst.get("curies") or []) > 1 else {}),
         }
 
-    async def _variant_links(self, lit, variants: list[dict], known: dict[str, dict | Exception | None]) -> list[dict]:
+    async def _variant_links(
+        self, lit, variants: list[dict], known: dict[str, dict | Exception | None], warnings: list[str]
+    ) -> list[dict]:
         """For each variant, the diseases and chemicals the literature links it to most, whether or not the
         text names them. A variant with none gets a note that says why, so silence is never read as 'none'."""
         cfg = self.store.config.get("literature") or {}
@@ -801,6 +890,8 @@ class Engine:
             except Exception as exc:
                 e = exc
             if isinstance(e, Exception):
+                if t["curie"] not in known:  # otherwise it is among the warnings already
+                    warnings.append(f"PubTator3 did not answer for {t['curie']}: {e}")
                 return {**out, "note": f"PubTator3 did not answer: {e}"}
             if not e:
                 return {**out, "note": "PubTator3 has no entry for this rs number"}
@@ -814,6 +905,7 @@ class Engine:
                     out["links"] += got
             if failed:
                 out["note"] = "; ".join(failed)
+                warnings.extend(f"{t['curie']}: {f}" for f in failed)
             elif not out["links"]:
                 out["note"] = f"PubTator3 lists no disease or chemical for it in {min_pubs} or more papers"
             return out
@@ -852,7 +944,7 @@ class Engine:
         entities: dict[str, dict] = {}  # one per PubTator entity; several of our IDs can share one
         known: dict[str, dict | Exception | None] = {}  # what PubTator said of each ID it was asked for
         not_mapped, skipped = [], []
-        warnings: list[str] = []
+        warnings: list[str] = [t["lookup_error"] for t in uniq if t.get("lookup_error")]
         for t in covered:
             if len(entities) >= max_entities:
                 skipped.append(t["curie"])
@@ -911,21 +1003,27 @@ class Engine:
             async def papers(c: dict) -> None:
                 src, dst, typ, _ = c["_q"]
                 async with sem:
-                    with contextlib.suppress(Exception):  # papers for this relation type, not every paper on the pair
+                    try:  # papers for this relation type, not every paper on the pair
                         c["example_papers"] = (await lit.papers(src, dst, typ, n=n_papers))["top"]
+                    except Exception as exc:
+                        warnings.append(
+                            f"PubTator3 did not give example papers for {c['subject_id']} - {c['object_id']}: {exc}"
+                        )
 
             await asyncio.gather(*(papers(c) for c in connections[: int(cfg.get("papers_for_top", 5))]))
         for c in connections:
             c.pop("_q", None)
         max_variants = int(cfg.get("max_variants", 3)) if int(cfg.get("links_per_variant", 3)) > 0 else 0
         variants = [t for t in covered if t.get("kind") == "variant"][: max(0, max_variants)]
+        variant_links = await self._variant_links(lit, variants, known, warnings)
+        warnings += [r["lookup_error"] for v in variant_links for r in v["links"] if r.get("lookup_error")]
         return {
             "entities": list(entities.values()),
             "connections": connections,
-            "variant_links": await self._variant_links(lit, variants, known),
+            "variant_links": variant_links,
             "not_mapped": not_mapped,
             "skipped_over_limit": skipped,
-            "not_covered": [t["curie"] for t in uniq if t not in covered],
+            "not_covered": [t["curie"] for t in uniq if t not in covered and not t.get("lookup_error")],
             "below_min_publications": weak,
             **({"warnings": warnings} if warnings else {}),
             "note": self.LITERATURE_NOTE,
@@ -947,6 +1045,8 @@ class Engine:
             return {"curie": curie, "error": "target_kind must be gene, disease or chemical"}
         [term] = await self._terms_for_ids([curie])
         curie = term["curie"]  # 'rs334' is dbSNP:rs334
+        if term.get("lookup_error"):
+            return {"curie": curie, "neighbours": [], "error": term["lookup_error"], "answered": False}
         e = await lit.entity_id(term) if term.get("kind") else None
         if not e:
             return {"curie": curie, "neighbours": [], "error": "no PubTator3 entity found for this term"}
@@ -977,6 +1077,7 @@ class Engine:
             return {**c, "neighbour": ref}
 
         neighbours = list(await asyncio.gather(*(one(x) for x in top)))
+        failed = [n["neighbour"]["lookup_error"] for n in neighbours if n["neighbour"].get("lookup_error")]
         return {
             "curie": curie,
             "label": term.get("label"),
@@ -984,6 +1085,7 @@ class Engine:
             "target_kind": target_kind,
             "relation": relation,
             "neighbours": neighbours,
+            **({"warnings": failed} if failed else {}),
             "note": self.LITERATURE_NOTE,
         }
 
@@ -991,8 +1093,13 @@ class Engine:
         """A PubTator entity -> the ontology ID this project uses (NCBIGene, MONDO, ChEBI), when one is found."""
         try:
             ref = await lit.resolve(pubtator_id)
-        except Exception:
-            return {"pubtator_id": pubtator_id, "kind": "", "name": pubtator_id.split("_", 1)[-1].replace("_", " ")}
+        except Exception as exc:
+            return {
+                "pubtator_id": pubtator_id,
+                "kind": "",
+                "name": pubtator_id.split("_", 1)[-1].replace("_", " "),
+                "lookup_error": f"what {pubtator_id} is could not be looked up ({type(exc).__name__})",
+            }
         db, db_id, kind = ref.get("db"), ref.get("db_id") or "", ref["kind"]
         try:
             if kind == "gene":  # symbol-keyed: the human gene of that symbol, else the mouse one
@@ -1017,8 +1124,8 @@ class Engine:
                 and (c := await mc.chebi_for_mesh(db_id, ref["name"])) is not None
             ):
                 ref.update(curie=c.curie, label=c.label)
-        except Exception:
-            pass
+        except Exception as exc:  # the name is shown, without an ID: not the same as having none
+            ref["lookup_error"] = f"the ID of {ref['name']} could not be looked up ({type(exc).__name__})"
         if db == "ncbi_mesh" and db_id:
             ref["mesh"] = db_id
         return ref
@@ -1026,11 +1133,12 @@ class Engine:
     # Prefixes Monarch keys its records by. Genes are found through their HGNC (human) or MGI (mouse) code.
     MONARCH_PREFIXES = frozenset({"MONDO", "HP", "MP", "ZP"})
 
-    async def add_monarch(self, ann, systems: dict) -> None:
+    async def add_monarch(self, ann, systems: dict, gaps: list[Gap]) -> None:
         """Add codes and linked terms from the Monarch Initiative knowledge graph to one annotation.
 
         A disease is looked up by its MONDO ID (its own, or the one it maps to); a gene by its HGNC or MGI
-        code, which gives the MONDO diseases it causes. Monarch being down never breaks an analysis."""
+        code, which gives the MONDO diseases it causes. Monarch being down never breaks an analysis: it is
+        added to `gaps`, so that the run can say what is missing."""
         mon = self.sources.adapter("monarch")
         if mon is None or not hasattr(mon, "entity") or not ann.curie:
             return
@@ -1047,7 +1155,8 @@ class Engine:
             return
         try:
             rec = await mon.entity(key)
-        except Exception:
+        except Exception as exc:
+            gaps.append(("monarch", "codes and curated links may be missing", ann.curie, type(exc).__name__))
             return
         if not rec:
             return
@@ -1061,9 +1170,10 @@ class Engine:
         if (added or rec["related"]) and "monarch" not in ann.sources:
             ann.sources.append("monarch")
 
-    async def add_curated(self, ann) -> None:
+    async def add_curated(self, ann, gaps: list[Gap]) -> None:
         """Curated links for a disease from published Monarch tables: medical actions from MAxO annotations
-        (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page."""
+        (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page.
+        A table that cannot be had is added to `gaps`."""
         if ann.kind != "disease" or not ann.curie:
             return
         mondo = (
@@ -1074,16 +1184,19 @@ class Engine:
         if not mondo:
             return
 
-        async def safe(source_id: str):
+        async def safe(source_id: str, lost: str):
             adapter = self.sources.adapter(source_id)
             if adapter is None or not hasattr(adapter, "for_disease"):
                 return None
             try:
                 return await adapter.for_disease(mondo)
-            except Exception:
-                return None  # a curated file being unreachable never breaks an analysis
+            except Exception as exc:  # a curated file being unreachable never breaks an analysis
+                gaps.append((source_id, f"{lost} may be missing", ann.curie, type(exc).__name__))
+                return None
 
-        actions, mechanism = await asyncio.gather(safe("maxo_annotations"), safe("dismech"))
+        actions, mechanism = await asyncio.gather(
+            safe("maxo_annotations", "curated treatments and diagnostics"), safe("dismech", "the mechanism page")
+        )
         extra = [*(actions or [])[:15], *([mechanism] if mechanism else [])]
         if extra:
             ann.related = [*ann.related, *extra]
@@ -1114,8 +1227,8 @@ class Engine:
                 return {"curie": f"dbSNP:{rs}", "label": label, "ontology": "dbsnp", "kind": "variant"}
             try:
                 t = await self.sources.resolve(c)
-            except Exception:
-                t = None
+            except Exception as exc:  # not the same as an ID of a kind PubTator does not have
+                return {"curie": c, "lookup_error": f"{c} could not be looked up ({type(exc).__name__})"}
             if t is None:
                 return {"curie": c}
             onto = (t.ontology or c.split(":")[0]).lower()
@@ -1154,6 +1267,7 @@ class Engine:
                 "run_id": res.run_id,
                 "status": res.status,
                 "review_reasons": res.review_reasons,
+                "incomplete": res.incomplete,
                 "notes": res.notes,
             }
         text = text.strip()  # as a run stores it, and as scan_many keys it
@@ -1364,6 +1478,7 @@ class Engine:
             examples_used=[],
         )
         run.annotations += [a for a in built.annotations if a.curie]
+        run.notes += [n for n in built.notes if n.startswith(GAP_NOTE) and n not in run.notes]
 
     def confirm_run(self, run_id: str, note: str = "") -> dict:
         """A person says the whole run is right: every phrase that was given an ID becomes a confirmed entry,
@@ -2026,6 +2141,39 @@ CHECK_FLAGS = {
 
 
 SCAN_NOTE = "slow text scan:"  # how a run's notes speak of the outside scan
+CONNECT_NOTE = "literature connections:"  # ... of connections PubTator3 did not answer for
+GAP_NOTE = "lookup failed:"  # ... of an extra whose source did not answer
+Gap = tuple[str, str, str, str]  # the source, what may be missing, what it was asked about, the error
+
+
+def _shown(items: list[str], most: int, sep: str) -> str:
+    return sep.join(items[:most]) + (f"{sep}and {len(items) - most} more" if len(items) > most else "")
+
+
+def _gap_notes(gaps: list[Gap]) -> list[str]:
+    """One note for each source and what is missing because of it, however many terms it was asked about: a
+    source that does not answer must not look like one that has nothing."""
+    by_source: dict[tuple[str, str], list[Gap]] = {}
+    for g in gaps:
+        by_source.setdefault((g[0], g[1]), []).append(g)
+    notes = []
+    for (source, lost), found in by_source.items():
+        errors = ", ".join(dict.fromkeys(g[3] for g in found if g[3]))
+        terms = _shown(list(dict.fromkeys(g[2] for g in found)), 5, ", ")
+        notes.append(f"{GAP_NOTE} {source} did not answer for {terms}{f' ({errors})' if errors else ''}; {lost}")
+    return notes
+
+
+def _connection_notes(run_id: str, res: dict) -> list[str]:
+    """What PubTator3 did not answer, as a note: an outage must not look like 'not connected'."""
+    if not (warnings := res.get("warnings")):
+        return []
+    return [
+        f"{CONNECT_NOTE} incomplete, so a connection may be missing. {_shown(warnings, 3, '; ')}. To ask again: "
+        f"find_literature_connections(run_id), or `biogrounder connect --run {run_id}`"
+    ]
+
+
 SCAN_MANY = 200  # texts in one scan_many call
 COLLECT_SECONDS = 5.0  # the least time complete_run gives the annotators: enough to collect a finished job
 

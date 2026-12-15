@@ -133,6 +133,8 @@ class Grounder:
             tasks += [self.genes.search(q, species=cfg.get("gene_species", "human,mouse")) for q in queries[:2]]
             labels += [f"'{q}' in genes" for q in queries[:2]]
         core = len(tasks)
+        helper_ids: list[str] = []
+        unanswered: list[str] = []
         # Outside helpers (sources.yaml) for this kind, keeping only IDs this kind may use.
         allowed: list[set[str]] = []
         for spec in self.sources.helpers_for(mention.kind):
@@ -142,6 +144,7 @@ class Grounder:
             for q in queries[:2]:
                 tasks.append(adapter.search(q, mention.kind, limit=5))
                 labels.append(f"'{q}' via {spec.id}")
+                helper_ids.append(spec.id)
                 allowed.append(set(ontos) | {o.lower() for o in spec.own_ids})
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -156,6 +159,7 @@ class Grounder:
                     warnings.append(msg + "; results may be incomplete")
                 else:
                     helper_notes.append(msg)
+                    unanswered.append(helper_ids[n - core])
                 continue
             keep = allowed[n - core] if n >= core else None
             seen_here: set[str] = set()
@@ -178,7 +182,9 @@ class Grounder:
 
         named = max((self._lexical(c, norm_queries) for c in merged.values()), default=0.0) >= NAMED
         if ols_ontos and not named and mention.kind not in NO_SHORTER:
-            helper_notes += await self._add_shorter(mention, queries, ols_ontos, ontos, merged)
+            failed = await self._add_shorter(mention, queries, ols_ontos, ontos, merged)
+            helper_notes += failed
+            unanswered += ["ols (shorter phrases)"] if failed else []
 
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
@@ -187,7 +193,9 @@ class Grounder:
         top = ranked[:limit]
         # Never drop a dictionary hit for this phrase.
         top += [c for c in ranked[limit:] if c.prior in ("confirmed", "learned")]
-        return Grounding(mention=mention, candidates=top, warnings=warnings, helper_notes=helper_notes)
+        found = Grounding(mention=mention, candidates=top, warnings=warnings, helper_notes=helper_notes)
+        found._unanswered = list(dict.fromkeys(unanswered))
+        return found
 
     async def _add_shorter(
         self, mention: Mention, queries: list[str], ols_ontos: list[str], ontos: list[str], merged: dict[str, Candidate]

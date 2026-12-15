@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import httpx
 from pydantic import ValidationError
 
+from . import record
 from .models import Adjudication, DictionaryEntry, Example, Grounding, Guideline, Reading, SupportReport
 
 if TYPE_CHECKING:  # imported only when Claude is used: the SDK takes ~1.5 s to import
@@ -234,7 +236,22 @@ def choose_prompt(text, reading, groundings, ontologies, examples, guidelines) -
 
 
 class BrainError(RuntimeError):
-    pass
+    """The model gave no usable answer. `retry` says whether the same request may work later: not when the
+    set-up is wrong or the model refuses this text, so that a script repeats only what repeating can fix."""
+
+    def __init__(self, *args, retry: bool = True):
+        super().__init__(*args)
+        self.retry = retry
+
+
+class _SetUp(BrainError):
+    """The model cannot be used as it is set up."""
+
+    def __init__(self, *args):
+        super().__init__(*args, retry=False)
+
+
+PURPOSE = {"Reading": "read", "Adjudication": "choose", "SupportReport": "check"}  # for the record of a run
 
 
 class BrainTimeout(BrainError):
@@ -288,6 +305,18 @@ class Brain:
         return await self._parse(CHECK_SYSTEM, *check_prompt(text, terms), SupportReport)
 
 
+def _shown(url: str) -> str:
+    """An address as it may be shown: without a user name and password written into it."""
+    scheme, sep, rest = url.partition("://")
+    host, slash, path = rest.partition("/")
+    return f"{scheme}{sep}{host.rpartition('@')[2]}{slash}{path}" if sep else url
+
+
+def _may_pass(status: int) -> bool:
+    """Whether an HTTP error can go away by itself: a busy or broken server, not a request it will not take."""
+    return status >= 500 or status in (408, 409, 425, 429)
+
+
 # ====================================================================== Claude
 class AnthropicBrain(Brain):
     """Claude through the official Anthropic SDK: structured outputs, adaptive thinking, effort, and
@@ -317,8 +346,31 @@ class AnthropicBrain(Brain):
     async def aclose(self) -> None:
         await self.client.close()
 
-    async def _parse(self, system: str, stable: str, variable: str, schema):
+    def _explained(self, exc: BaseException) -> BaseException:
+        """An error of the SDK in our words; any other error as it is."""
         sdk = self._sdk
+        if isinstance(exc, ValidationError):  # the SDK reads the answer first: cut off, or not in the form asked
+            return BrainError(
+                "The model did not return a valid structured answer (cut off, or not in the form asked for)."
+            )
+        # Without any key the SDK does not get as far as asking: it raises a TypeError.
+        if isinstance(exc, sdk.AuthenticationError) or (isinstance(exc, TypeError) and "authentication" in str(exc)):
+            return BrainError(
+                "Anthropic credentials are missing or were rejected. Store a key with: "
+                "biogrounder keys set anthropic (or set ANTHROPIC_API_KEY).",
+                retry=False,
+            )
+        if isinstance(exc, sdk.RateLimitError):
+            return BrainError("Anthropic rate limit reached; try again shortly.")
+        if isinstance(exc, sdk.APIStatusError):
+            return BrainError(f"Anthropic API error {exc.status_code}: {exc.message}", retry=_may_pass(exc.status_code))
+        if isinstance(exc, sdk.APITimeoutError):
+            return BrainTimeout("The Anthropic API did not answer in time; try again, or a shorter text.")
+        if isinstance(exc, sdk.APIConnectionError):
+            return BrainError("Could not reach the Anthropic API.")
+        return exc
+
+    async def _parse(self, system: str, stable: str, variable: str, schema):
         kwargs = {
             "model": self.model,
             "max_tokens": 16000,
@@ -336,6 +388,13 @@ class AnthropicBrain(Brain):
             "output_config": {"effort": self.effort},
             "output_format": schema,
         }
+        start = time.perf_counter()
+        line = {
+            "purpose": PURPOSE.get(schema.__name__, schema.__name__),
+            "model_asked": self.model,
+            "form": self.mode,
+            "sent": {"system": system, "messages": [{"role": "user", "content": stable + variable}]},
+        }
         try:
             if self.fallbacks == "default":
                 response = await self.client.beta.messages.parse(
@@ -343,24 +402,26 @@ class AnthropicBrain(Brain):
                 )
             else:
                 response = await self.client.beta.messages.parse(**kwargs)
-        except sdk.AuthenticationError as exc:
-            raise BrainError(
-                "Anthropic credentials were rejected. Store a key with: "
-                "biogrounder keys set anthropic (or set ANTHROPIC_API_KEY)."
-            ) from exc
-        except sdk.RateLimitError as exc:
-            raise BrainError("Anthropic rate limit reached; try again shortly.") from exc
-        except sdk.APIStatusError as exc:
-            raise BrainError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
-        except sdk.APITimeoutError as exc:
-            raise BrainTimeout("The Anthropic API did not answer in time; try again, or a shorter text.") from exc
-        except sdk.APIConnectionError as exc:
-            raise BrainError("Could not reach the Anthropic API.") from exc
+        except BaseException as exc:
+            record.write("model", **line, error=f"{type(exc).__name__}: {exc}", seconds=record.since(start))
+            if (ours := self._explained(exc)) is exc:
+                raise
+            raise ours from exc
+        usage = getattr(response, "usage", None)
+        record.write(
+            "model",
+            **line,
+            model_answered=getattr(response, "model", "") or "",
+            reply="".join(getattr(b, "text", "") or "" for b in response.content),
+            finish=response.stop_reason,
+            usage=usage.model_dump(exclude_none=True) if usage is not None else None,
+            seconds=record.since(start),
+        )
         self.served_model = getattr(response, "model", "") or ""
         if response.stop_reason == "refusal":
-            raise BrainError("The model declined this request.")
+            raise BrainError("The model declined this request.", retry=False)
         if response.stop_reason == "max_tokens":
-            raise BrainError("The model ran out of output tokens; try a shorter text.")
+            raise BrainError("The model ran out of output tokens; try a shorter text.", retry=False)
         parsed = response.parsed_output
         if parsed is None:
             raise BrainError("The model did not return a valid structured answer.")
@@ -521,17 +582,19 @@ class OpenAICompatibleBrain(Brain):
                     "faster model or a shorter text."
                 ) from exc
             hint = "Is the local server running?" if self.provider.local else "Check the network and the URL."
-            raise BrainError(f"Could not reach {self.provider.name} at {self.base}. {hint}") from exc
+            raise BrainError(f"Could not reach {self.provider.name} at {_shown(self.base)}. {hint}") from exc
         if r.status_code in (401, 403):
             raise BrainError(
                 f"{self.provider.name} rejected the credentials. Store a key with: "
-                f"biogrounder keys set {self.provider.id}"
+                f"biogrounder keys set {self.provider.id}",
+                retry=False,
             )
         if r.status_code == 429:
             raise BrainError(f"{self.provider.name} rate limit or quota reached; try again shortly.")
         if r.status_code == 404 and path == "/chat/completions":
             raise BrainError(
-                f"{self.provider.name}: model '{self.model}' or the chat endpoint was not found at {self.base}."
+                f"{self.provider.name}: model '{self.model}' or the chat endpoint was not found at {_shown(self.base)}.",
+                retry=False,
             )
         return r
 
@@ -540,14 +603,19 @@ class OpenAICompatibleBrain(Brain):
         r = await self._call("GET", "/models")
         if r.status_code >= 400:
             raise BrainError(f"{self.provider.name}: could not list models ({r.status_code}).")
-        return [m["id"] for m in (r.json().get("data") or []) if isinstance(m, dict) and m.get("id")]
+        try:
+            listed = r.json().get("data") or []
+        except (ValueError, AttributeError) as exc:
+            raise BrainError(f"{self.provider.name}: the list of models is not readable.") from exc
+        return [m["id"] for m in listed if isinstance(m, dict) and m.get("id")]
 
     async def _ensure_model(self) -> None:
         if self.model:
             return
         if not self.provider.local:
             raise BrainError(
-                f"Choose a {self.provider.name} model: set BIOGROUNDER_MODEL (`biogrounder llm models` lists them)."
+                f"Choose a {self.provider.name} model: set BIOGROUNDER_MODEL (`biogrounder llm models` lists them).",
+                retry=False,
             )
         available = await self.models()
         if not available:
@@ -589,13 +657,30 @@ class OpenAICompatibleBrain(Brain):
             if self.max_tokens:
                 body["max_tokens"] = self.max_tokens
             body["messages"] = [{"role": "system", "content": sys_text}, *messages]
-            r = await self._call("POST", "/chat/completions", json=body)
+            start = time.perf_counter()
+            line = {
+                "purpose": PURPOSE.get(schema.__name__, schema.__name__),
+                "model_asked": self.model,
+                "form": mode,
+                "sent": {"messages": body["messages"], **({"max_tokens": self.max_tokens} if self.max_tokens else {})},
+                # Their names only: a value may be private (cache_salt).
+                **({"extra_fields": sorted(self.extra_body)} if self.extra_body else {}),
+            }
+            try:
+                r = await self._call("POST", "/chat/completions", json=body)
+            except BaseException as exc:
+                record.write("model", **line, error=f"{type(exc).__name__}: {exc}", seconds=record.since(start))
+                raise
+            if r.status_code >= 400:
+                said = f"status {r.status_code}: {self._said(r)}"
+                record.write("model", **line, error=said, seconds=record.since(start))
             if r.status_code in (400, 415, 422) and mode != "prompt":
                 if self._names_extra_field(r.text):
                     # The server names one of the extra fields: that is the problem, not the output form.
                     raise BrainError(
                         f"{self.provider.name} refused a field from BIOGROUNDER_LLM_EXTRA_BODY "
-                        f"({r.status_code}): {self._said(r)}"
+                        f"({r.status_code}): {self._said(r)}",
+                        retry=False,
                     )
                 # Perhaps this server does not take that structured-output form: try the next simpler one.
                 mode = self.MODES[self.MODES.index(mode) + 1]
@@ -608,20 +693,34 @@ class OpenAICompatibleBrain(Brain):
                     if self.extra_body and r.status_code in (400, 422)
                     else ""
                 )
-                raise BrainError(f"{self.provider.name} error {r.status_code}: {self._said(r)}{hint}")
+                raise BrainError(
+                    f"{self.provider.name} error {r.status_code}: {self._said(r)}{hint}",
+                    retry=_may_pass(r.status_code),
+                )
             try:
                 answer = r.json()
             except ValueError as exc:
+                record.write("model", **line, error="the answer is not JSON", seconds=record.since(start))
                 raise BrainError(f"{self.provider.name} did not answer with JSON.") from exc
             self.mode = mode  # the form this server answers in
             self.served_model = str(answer.get("model") or "")
             choice = (answer.get("choices") or [{}])[0]
             message = choice.get("message") or {}
+            record.write(
+                "model",
+                **line,
+                model_answered=self.served_model,
+                reply=message.get("content") or message.get("refusal") or "",
+                finish=choice.get("finish_reason"),
+                usage=answer.get("usage"),
+                seconds=record.since(start),
+            )
             if message.get("refusal"):
-                raise BrainError("The model declined this request.")
+                raise BrainError("The model declined this request.", retry=False)
             if choice.get("finish_reason") == "length":
                 raise BrainError(
-                    "The model ran out of output tokens; try a shorter text or raise BIOGROUNDER_MAX_TOKENS."
+                    "The model ran out of output tokens; try a shorter text or raise BIOGROUNDER_MAX_TOKENS.",
+                    retry=False,
                 )
             return message.get("content") or ""
 
@@ -660,7 +759,7 @@ def make_brain(settings) -> Brain | None:
         return None
     provider = PROVIDERS.get(pid)
     if provider is None:
-        raise BrainError(f"Unknown brain '{pid}'. Use client or one of: {', '.join(PROVIDERS)}.")
+        raise _SetUp(f"Unknown brain '{pid}'. Use client or one of: {', '.join(PROVIDERS)}.")
     key = credentials.get_key(provider.id, provider.key_env)[0] if provider.key_env else None
     if provider.id == "anthropic":
         import anthropic
@@ -669,11 +768,11 @@ def make_brain(settings) -> Brain | None:
         return AnthropicBrain(settings.model or "claude-opus-5-5", settings.effort, settings.fallbacks, client)
     base = settings.llm_url or provider.base_url
     if not base:
-        raise BrainError(
+        raise _SetUp(
             "Set BIOGROUNDER_LLM_URL to the server's OpenAI-compatible base URL (for example http://localhost:8001/v1)."
         )
     if provider.key_env and not key and not provider.local and provider.id != "openai-compatible":
-        raise BrainError(
+        raise _SetUp(
             f"{provider.name} needs an API key. Get one at {provider.how_to_get}, then run "
             f"`biogrounder keys set {provider.id}` (or set {provider.key_env})."
         )
@@ -682,16 +781,14 @@ def make_brain(settings) -> Brain | None:
         try:
             extra = json.loads(settings.llm_extra_body)
         except ValueError as exc:
-            raise BrainError(f"BIOGROUNDER_LLM_EXTRA_BODY is not valid JSON ({exc}).") from exc
+            raise _SetUp(f"BIOGROUNDER_LLM_EXTRA_BODY is not valid JSON ({exc}).") from exc
         if not isinstance(extra, dict):
-            raise BrainError(
-                'BIOGROUNDER_LLM_EXTRA_BODY must be a JSON object, for example {"reasoning_effort": "low"}.'
-            )
+            raise _SetUp('BIOGROUNDER_LLM_EXTRA_BODY must be a JSON object, for example {"reasoning_effort": "low"}.')
     said = str(getattr(settings, "llm_timeout", "") or "").strip()
     try:
         seconds = float(said) if said else 300.0
     except ValueError as exc:
-        raise BrainError(f"BIOGROUNDER_LLM_TIMEOUT must be a number of seconds, not '{said}'.") from exc
+        raise _SetUp(f"BIOGROUNDER_LLM_TIMEOUT must be a number of seconds, not '{said}'.") from exc
     return OpenAICompatibleBrain(
         provider,
         settings.model,

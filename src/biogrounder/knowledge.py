@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import json
 import re
 import threading
@@ -457,6 +458,30 @@ class KnowledgeStore:
         order = {"confirmed": 0, "rejected": 1, "learned": 2}
         hits.sort(key=lambda e: (order[e.status], -e.count))
         return hits[:limit]
+
+    # ------------------------------------------------------------ what a run was made with
+    def fingerprint(self) -> dict[str, str]:
+        """A fingerprint of each part of the knowledge as it is used: its content, so not its comments or layout.
+        Of the dictionary, only what a person decided: nearly every run adds learned entries or raises their
+        counts, and the fingerprint would then differ from one run to the next."""
+
+        def plain(value):  # YAML allows keys that are not strings (2024:, no:), which cannot be sorted with them
+            if isinstance(value, dict):
+                return {str(k): plain(v) for k, v in value.items()}
+            return [plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+        def of(value) -> str:
+            said = json.dumps(plain(value), sort_keys=True, ensure_ascii=False, default=str)
+            return hashlib.sha256(said.encode()).hexdigest()[:16]
+
+        decided = [e.model_dump(include={"phrase", "curie", "status", "kind", "note"}) for e in self.list_dictionary()]
+        return {
+            "config": of(self.config),
+            "sources": of(self.list_sources_raw()),
+            "guidelines": of([g.model_dump() for g in self.list_guidelines()]),
+            "examples": of([e.model_dump() for e in self.list_examples()]),
+            "dictionary": of([e for e in decided if e["status"] != "learned"]),
+        }
 
     # ------------------------------------------------------------ runs
     def new_run_id(self) -> str:

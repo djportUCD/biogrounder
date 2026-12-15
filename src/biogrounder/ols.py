@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import Field
 
+from . import record
 from .httpcache import RequestCache, client_limits
 from .models import Candidate
 from .textsim import normalize
@@ -53,7 +54,12 @@ class OLSClient:
 
     async def _get(self, path: str, params: dict[str, Any]) -> Any:
         key = (path, tuple(sorted(params.items())))
-        return await self._cache.get(key, lambda: self._fetch(path, params))
+        return await record.lookup(
+            "ols",
+            record.asked(path, params),
+            self._cache.come_from(key),
+            lambda: self._cache.get(key, lambda: self._fetch(path, params)),
+        )
 
     async def _fetch(self, path: str, params: dict[str, Any]) -> Any:
         for attempt in range(3):
@@ -63,7 +69,10 @@ class OLSClient:
                 if r.status_code == 404:
                     return None
                 r.raise_for_status()
-                return r.json()
+                try:
+                    return r.json()
+                except ValueError as exc:  # an error page with status 200: no answer, not "nothing found"
+                    raise httpx.DecodingError("the answer is not JSON", request=r.request) from exc
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", 0)
                 if attempt == 2 or (400 <= status < 500 and status != 429):

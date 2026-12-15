@@ -80,6 +80,10 @@ class Settings:
     fallbacks: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_FALLBACKS", "default"))
     ols_base: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_OLS_URL", "https://www.ebi.ac.uk/ols4"))
     mygene_base: str = field(default_factory=lambda: os.environ.get("BIOGROUNDER_MYGENE_URL", "https://mygene.info/v3"))
+    # Keep a record of each analysis beside its run: runs/records/<run_id>.jsonl (see record.py).
+    record: bool = field(
+        default_factory=lambda: os.environ.get("BIOGROUNDER_RECORD", "").strip().lower() in ("1", "true", "yes", "on")
+    )
     http_timeout: float = field(default_factory=lambda: float(os.environ.get("BIOGROUNDER_HTTP_TIMEOUT", "30")))
     # Comma list of route groups to expose: "analyze", "refine".
     routes: tuple[str, ...] = field(

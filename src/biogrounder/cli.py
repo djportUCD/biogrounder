@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+from typing import NoReturn
 
 from .config import Settings
 
@@ -46,12 +47,40 @@ def _texts(files: list[str], listed: str | None) -> list[str]:
     return texts
 
 
+# What a script can act on: 3 and 4 are worth another try, 2 and 5 are not until something is changed.
+BAD_INPUT, MODEL_FAILED, SOURCE_FAILED, MODEL_SETUP = 2, 3, 4, 5  # argparse also uses 2
+EXIT_CODES = """exit codes:
+  0  done
+  1  an unexpected error, or `validate` found errors
+  2  bad input: an unknown option or run, an empty text, a file that cannot be read
+  3  the model service failed or did not answer in time; trying again may work
+  4  an outside source failed. If an answer was printed, it is incomplete; trying again may complete it
+  5  the model cannot be used as it is set up, or will not take this text; trying again gives the same
+"""
+
+
+RECORD_HELP = (
+    "keep a record of every model call, outside lookup and wait in runs/records/<run_id>.jsonl "
+    "(it holds the text and the whole model requests)"
+)
+
+
+def _stop(code: int, why: object) -> NoReturn:
+    print(f"error: {why}", file=sys.stderr)
+    sys.exit(code)
+
+
 def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False, default=str))
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="biogrounder", description=__doc__)
+    p = argparse.ArgumentParser(
+        prog="biogrounder",
+        description=__doc__,
+        epilog=EXIT_CODES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("mcp", help="run the MCP server")
@@ -72,6 +101,9 @@ def main(argv: list[str] | None = None) -> None:
     rf = sub.add_parser("refer", help="what does this description refer to? (full answer needs a server-side model)")
     rf.add_argument("text", help="the description, or - to read stdin")
     rf.add_argument("--focus")
+
+    for one in (an, rf):
+        one.add_argument("--record", action="store_true", help=RECORD_HELP)
 
     idf = sub.add_parser("identify", help="find IDs written in a text (OMIM, ICD-10, rsIDs, CAS, ...) and resolve them")
     idf.add_argument("text", help="the text, or - to read stdin")
@@ -123,6 +155,7 @@ def main(argv: list[str] | None = None) -> None:
     co = sub.add_parser("complete", help="take the finished outside text scan into a saved run (no model is asked)")
     co.add_argument("run", help="a saved run_id")
     co.add_argument("--wait", type=float, default=30, help="seconds to wait for a scan that is still running")
+    co.add_argument("--record", action="store_true", help=RECORD_HELP)
     ch = sub.add_parser(
         "check", help="the backward check: does the text support each chosen ID? (a run, or text + IDs)"
     )
@@ -189,6 +222,7 @@ def main(argv: list[str] | None = None) -> None:
     quiet_http_logs()
     logging.getLogger("anthropic").setLevel(logging.WARNING)
     settings = Settings()
+    settings.record = settings.record or getattr(args, "record", False)
     if getattr(args, "routes", None):
         settings.routes = tuple(r.strip() for r in args.routes.split(",") if r.strip())
 
@@ -240,18 +274,40 @@ def main(argv: list[str] | None = None) -> None:
         uvicorn.run(create_app(settings), host=args.host, port=args.port)
         return
 
+    import httpx
+
     from .brain import BrainError
     from .pipeline import BrainUnavailable
+    from .sources import SourceError
 
     try:
-        asyncio.run(_run_command(args, settings))
-    except (KeyError, ValueError, BrainError, BrainUnavailable) as exc:
-        sys.exit(f"error: {exc.args[0] if isinstance(exc, KeyError) and exc.args else exc}")
+        code = asyncio.run(_run_command(args, settings))
+    except BrainError as exc:
+        _stop(MODEL_FAILED if exc.retry else MODEL_SETUP, exc)
+    except BrainUnavailable as exc:
+        _stop(MODEL_SETUP, exc)
+    except SourceError as exc:
+        _stop(SOURCE_FAILED, exc)
+    except httpx.HTTPError as exc:
+        _stop(SOURCE_FAILED, f"an outside source did not answer ({type(exc).__name__}: {exc})")
+    except (KeyError, ValueError) as exc:
+        _stop(BAD_INPUT, exc.args[0] if isinstance(exc, KeyError) and exc.args else exc)
+    if code:
+        sys.exit(code)
 
 
-async def _run_command(args, settings: Settings) -> None:
+async def _run_command(args, settings: Settings) -> int:
+    """Do what was asked and give the exit code."""
     from .models import Mention
-    from .pipeline import BrainUnavailable, Engine
+    from .pipeline import Engine
+
+    def answered(ok: bool, what: str) -> int:
+        if ok:
+            return 0
+        print(f"an outside source failed: {what}", file=sys.stderr)
+        return SOURCE_FAILED
+
+    partial = "the answer above is incomplete"
 
     engine = Engine(settings)
     try:
@@ -263,22 +319,27 @@ async def _run_command(args, settings: Settings) -> None:
             _print(seeding.bring_up_to_date(engine.store.root, dry_run=args.dry_run))
         elif args.cmd == "analyze":
             text = sys.stdin.read() if args.text == "-" else args.text
-            try:
-                _print((await engine.analyze(text, focus=args.focus)).model_dump())
-            except BrainUnavailable as exc:
-                sys.exit(str(exc))
+            res = await engine.analyze(text, focus=args.focus)
+            _print(res.model_dump())
+            return answered(not res.incomplete, f"{partial} (see review_reasons)")
         elif args.cmd == "refer":
             text = sys.stdin.read() if args.text == "-" else args.text
-            _print(await engine.what_does_this_refer_to(text, args.focus))
+            out = await engine.what_does_this_refer_to(text, args.focus)
+            _print(out)
+            return answered(not out.get("incomplete"), f"{partial} (see review_reasons)")
         elif args.cmd == "identify":
-            _print(await engine.identify(sys.stdin.read() if args.text == "-" else args.text))
+            out = await engine.identify(sys.stdin.read() if args.text == "-" else args.text)
+            _print(out)
+            unknown = [i["id"] for i in out["identifiers"] if i.get("warnings") and not i.get("refers_to")]
+            return answered(not unknown, ", ".join(unknown))
         elif args.cmd == "connect":
-            if args.run:
-                _print(await engine.connect_run(args.run))
-            else:
-                _print(await engine.literature_for_ids(args.ids))
+            out = await (engine.connect_run(args.run) if args.run else engine.literature_for_ids(args.ids))
+            _print(out)
+            return answered(not out.get("warnings"), f"{partial} (see warnings)")
         elif args.cmd == "neighbours":
-            _print(await engine.literature_neighbours(args.id, args.kind, args.relation, args.limit))
+            out = await engine.literature_neighbours(args.id, args.kind, args.relation, args.limit)
+            _print(out)
+            return answered(out.get("answered", True) and not out.get("warnings"), out.get("error", "see warnings"))
         elif args.cmd == "ground":
             onts = args.ontologies.split(",") if args.ontologies else None
             [g] = await engine.ground([Mention(text=args.text, kind=args.kind, query=args.text)], onts)
@@ -286,6 +347,7 @@ async def _run_command(args, settings: Settings) -> None:
             # matched_as: the shorter form of the phrase that found the term, which is then broader than it.
             extra = ("matched_as", "counterpart_of")
             _print([c.model_dump(include=shown | {x for x in extra if getattr(c, x)}) for c in g.candidates])
+            return answered(not g.warnings, "; ".join(g.warnings))
         elif args.cmd == "lookup":
             t = await engine.resolve(args.curie)
             _print(t.model_dump() if t else {"error": "not found"})
@@ -298,7 +360,11 @@ async def _run_command(args, settings: Settings) -> None:
                     print(f"    -> {s['how_to_enable']['how_to_get_a_key']}")
                     print(f"    -> then run: {s['how_to_enable']['store_it']}")
         elif args.cmd == "ask":
-            _print(await engine.ask_source(args.source, args.query, args.kind, args.limit))
+            out = await engine.ask_source(args.source, args.query, args.kind, args.limit)
+            _print(out)
+            if "error" in out and "answered" not in out:  # no such source, or one that is not active
+                return BAD_INPUT
+            return answered(out.get("answered", True), out.get("error", ""))
         elif args.cmd == "share":
             from . import __version__, checks
 
@@ -338,17 +404,15 @@ async def _run_command(args, settings: Settings) -> None:
                 f"{len(res['errors'])} errors, {len(res['warnings'])} warnings"
             )
             if res["errors"]:
-                sys.exit(1)
+                return 1
         elif args.cmd == "scan-many":
-            try:
-                _print(await engine.scan_many(_texts(args.files, args.json), args.wait))
-            except ValueError as exc:
-                sys.exit(str(exc))
+            out = await engine.scan_many(_texts(args.files, args.json), args.wait)
+            _print(out)
+            return answered(out["status"] != "failed", "some texts were not scanned (see results)")
         elif args.cmd == "complete":
-            try:
-                _print(await engine.complete_run(args.run, args.wait))
-            except KeyError as exc:
-                sys.exit(str(exc.args[0]))
+            out = await engine.complete_run(args.run, args.wait)
+            _print(out)
+            return answered(not out.get("warnings"), "a text annotator (see warnings)")
         elif args.cmd == "check":
             text = sys.stdin.read() if args.text == "-" else args.text
             _print(await engine.check_support(args.run, text, args.ids))
@@ -357,7 +421,7 @@ async def _run_command(args, settings: Settings) -> None:
 
             run = engine.store.get_run(args.run)
             if run is None:
-                sys.exit(f"run {args.run} not found")
+                raise KeyError(f"run {args.run} not found")
             prefix = args.out or args.run
             if args.format == "phenopacket":
                 from .phenopacket import run_to_phenopacket
@@ -389,7 +453,10 @@ async def _run_command(args, settings: Settings) -> None:
             _print(await engine.check_consistency(args.run, args.ids))
         elif args.cmd == "score":
             _print(await engine.score_answer(args.example, args.run, args.ids))
+        return 0
     finally:
+        if engine.last_record is not None:
+            print(f"record of this run: {engine.last_record}", file=sys.stderr)
         await engine.aclose()
 
 
@@ -423,7 +490,7 @@ def _keys(args, settings: Settings) -> None:
             print(f"{p.name}: get a key at {p.how_to_get}")
         value = sys.stdin.readline() if args.stdin else getpass.getpass(f"Paste the {p.id} API key (input hidden): ")
         if not value.strip():
-            sys.exit("No key entered; nothing stored.")
+            _stop(BAD_INPUT, "No key entered; nothing stored.")
         where = credentials.set_key(p.id, value)
         print(
             f"Stored the {p.id} key in the {where}. Use it with BIOGROUNDER_BRAIN={p.id}, "
@@ -432,9 +499,10 @@ def _keys(args, settings: Settings) -> None:
         return
     spec = specs.get(args.source)
     if spec is None or not spec.key:
-        sys.exit(
+        _stop(
+            BAD_INPUT,
             f"'{args.source}' is not a source or model provider that uses a key. Choose from: "
-            + ", ".join([*(s.id for s in specs.values() if s.key), *providers])
+            + ", ".join([*(s.id for s in specs.values() if s.key), *providers]),
         )
     if args.keys_cmd == "remove":
         print("removed" if credentials.delete_key(spec.id) else "no stored key")
@@ -443,7 +511,7 @@ def _keys(args, settings: Settings) -> None:
         print(f"{spec.name}: {spec.key.how_to_get}")
     value = sys.stdin.readline() if args.stdin else getpass.getpass(f"Paste the {spec.id} API key (input hidden): ")
     if not value.strip():
-        sys.exit("No key entered; nothing stored.")
+        _stop(BAD_INPUT, "No key entered; nothing stored.")
     where = credentials.set_key(spec.id, value)
     print(f"Stored the {spec.id} key in the {where}. Restart the MCP server or API to use it.")
 
@@ -466,9 +534,9 @@ async def _llm(args, settings: Settings) -> None:
     try:
         brain = make_brain(settings)
     except BrainError as exc:
-        sys.exit(str(exc))
+        _stop(MODEL_FAILED if exc.retry else MODEL_SETUP, exc)
     if brain is None:
-        sys.exit("The brain is 'client': the calling AI reasons. Set BIOGROUNDER_BRAIN to a provider first.")
+        _stop(MODEL_SETUP, "The brain is 'client': the calling AI reasons. Set BIOGROUNDER_BRAIN to a provider first.")
     try:
         if isinstance(brain, OpenAICompatibleBrain):
             for m in await brain.models():
@@ -479,7 +547,7 @@ async def _llm(args, settings: Settings) -> None:
                 f"(in use: {brain.model_name})"
             )
     except BrainError as exc:
-        sys.exit(str(exc))
+        _stop(MODEL_FAILED if exc.retry else MODEL_SETUP, exc)
     finally:
         await brain.aclose()
 

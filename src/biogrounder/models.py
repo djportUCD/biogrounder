@@ -89,6 +89,7 @@ FailedStep = Literal[
     "shorter-phrase search",
     "counterparts",
     "id check",
+    "kind check",
     "equivalent IDs",
     "codes and links",
     "curated links",
@@ -253,6 +254,9 @@ class Annotation(BaseModel):
     implied: bool = False
     curie: str | None = None
     label: str | None = None
+    label_given: str | None = Field(
+        default=None, description="The label the calling AI gave with the ID, checked against the term's names."
+    )
     ontology: str | None = None
     match_type: MatchType = "none"
     confidence: float = 0.0

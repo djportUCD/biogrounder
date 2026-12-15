@@ -4,6 +4,17 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+### Added
+
+- Three more checks of a chosen ID. A term its ontology marks as not for annotation (GO's
+  `gocheck_do_not_annotate`) goes to review. A term must come from its kind's branch: a GO function chosen for a
+  process is listed as a function, and an HP term outside Phenotypic abnormality and Clinical modifier (a mode of
+  inheritance) goes to review. In client mode,
+  a `label` given with an ID must be that term's. Settings: `not_for_annotation` and `kind_branches` in
+  `config.yaml`.
+
 ## 0.3.8 (2026-12-15)
 
 ### Added

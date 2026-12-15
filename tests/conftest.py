@@ -50,6 +50,7 @@ TERMS = {
         "syn": [],
         "desc": "The outer membrane of a muscle cell.",
         "xrefs": [],
+        "ns": "cellular_component",
     },
     "HP:0001324": {
         "label": "Muscle weakness",
@@ -78,7 +79,21 @@ TERMS = {
         "xrefs": [],
         "obsolete": True,
         "replaced_by": "http://purl.obolibrary.org/obo/GO_0042383",
+        "ns": "cellular_component",
     },
+    # GO says it is too general to annotate with.
+    "GO:0009987": {
+        "label": "cellular process",
+        "onto": "go",
+        "syn": [],
+        "desc": "",
+        "xrefs": [],
+        "ns": "biological_process",
+        "subsets": ["gocheck_do_not_annotate", "goslim_plant"],
+    },
+    "GO:0005488": {"label": "binding", "onto": "go", "syn": [], "desc": "", "xrefs": [], "ns": "molecular_function"},
+    # Kept in HP, but not under Phenotypic abnormality.
+    "HP:0000006": {"label": "Autosomal dominant inheritance", "onto": "hp", "syn": [], "desc": "", "xrefs": []},
 }
 
 # is_a parents, for near-miss scoring (OLS hierarchicalParents / hierarchicalAncestors).
@@ -86,6 +101,9 @@ PARENTS = {
     "HP:0003701": ["HP:0001324"],
     "HP:0001324": ["HP:0003011"],
     "HP:0003202": ["HP:0003011"],
+    "HP:0003011": ["HP:0000118"],  # Phenotypic abnormality
+    "HP:0001513": ["HP:0000118"],
+    "HP:0000006": ["HP:0000005"],  # Mode of inheritance
 }
 
 
@@ -131,12 +149,14 @@ def _term_payload(curie: str) -> dict:
                     "ontology_name": t["onto"],
                     "synonyms": t["syn"],
                     "description": [t["desc"]],
-                    "annotation": {"database_cross_reference": t["xrefs"]},
+                    "annotation": {"database_cross_reference": t["xrefs"]}
+                    | ({"has_obo_namespace": [t["ns"]]} if t.get("ns") else {}),
                     "obo_xref": [],
                     "is_obsolete": t.get("obsolete", False),
                     "term_replaced_by": t.get("replaced_by"),
                     "is_defining_ontology": True,
                     "iri": f"http://purl.obolibrary.org/obo/{curie.replace(':', '_')}",
+                    "in_subset": t.get("subsets", []),
                 }
             ]
         }

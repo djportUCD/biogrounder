@@ -38,6 +38,10 @@ class TermDetail(Candidate):
         default_factory=list,
         description="Linked terms the source itself records (a cell line's species, tissue and donor's disease).",
     )
+    subsets: list[str] = Field(
+        default_factory=list, description="The ontology's subsets the term is in (GO's gocheck_do_not_annotate, ...)."
+    )
+    namespace: str = Field(default="", description="Its OBO namespace: for GO, the branch it is in.")
 
 
 class OLSClient:
@@ -191,6 +195,8 @@ class OLSClient:
             obsolete=bool(term.get("is_obsolete")),
             replaced_by=replaced if isinstance(replaced, str) else None,
             iri=term.get("iri") or "",
+            subsets=[str(s) for s in term.get("in_subset") or []],
+            namespace=str((ann.get("has_obo_namespace") or [""])[0]),
         )
 
     async def _related(self, curie: str, relation: str) -> set[str]:

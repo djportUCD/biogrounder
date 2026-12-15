@@ -148,12 +148,21 @@ opinion of its own choice:
   look is a model's judgement too: it catches many wrong terms, not all. It runs by itself when the server has
   a model. In `client` mode the saved run's notes tell your AI which terms to judge again with `check_support`.
 
+- **Checks that need no model.** The ontologies themselves say more than whether an ID exists. GO marks some
+  terms as too general to annotate with, and keeps processes, functions and cell locations in separate
+  branches; HP keeps modes of inheritance and frequencies apart from phenotypes. A chosen term is checked against both. A GO
+  term of another branch is usually the right term read as the wrong kind ("insulin binding" read as a
+  process), so it is listed as what it is; a term no kind fits goes to review. When the calling AI gives a label
+  with its ID, the two must agree: an ID mistyped into another real one is caught by its label, an idea taken
+  from [linkml-term-validator](https://github.com/linkml/linkml-term-validator).
+
 **Why per term?** Writing the whole text back from its IDs and comparing would mostly measure writing
 style. Reading one definition against the text catches the classic error: a term whose label looks right
 and whose definition does not fit.
 
 **What goes to review.** An ID that is dropped, obsolete, below the confidence threshold, unsupported by
-the text or failed by the backward check; and an answer in which no term got an ID, because a model that
+the text, failed by the backward check, marked not for annotation, outside its kind's branch, or given with a
+label that is not its own; and an answer in which no term got an ID, because a model that
 read nothing looks the same as a text with nothing in it. A single phrase left without an ID is only
 noted: it is usually a correct decision, and flagging each one would bury the doubtful IDs.
 

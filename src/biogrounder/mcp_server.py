@@ -161,7 +161,11 @@ class ChosenAnnotation(BaseModel):
     rationale: str = ""
     implied: bool = False
     evidence: str = ""
-    label: str | None = None
+    label: str | None = Field(
+        default=None,
+        description="The term's label as ground_terms gave it. Checked against the ID: one that is not the term's "
+        "label or a synonym sends the run to review.",
+    )
 
 
 class ExampleAnnotationIn(BaseModel):

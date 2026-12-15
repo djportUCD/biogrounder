@@ -704,6 +704,8 @@ class Engine:
                 await self.add_monarch(a, systems, again)
             if "curated links" in asked:
                 await self.add_curated(a, again)
+            if "kind check" in asked:
+                await self._check_kind(a, "", run.review_reasons, run.notes, again)
         if check:
             built = await self._finalize(
                 text=run.text,
@@ -736,6 +738,8 @@ class Engine:
                     checked.text_support = "annotator"  # the outside scan found it, as before
                 run.annotations[run.annotations.index(old)] = checked
                 run.review_reasons = [r for r in run.review_reasons if not _made_by_check(r, old.mention)]
+                said = f"'{old.mention}' was read as "
+                run.notes += [n for n in built.notes if n.startswith(said) and n not in run.notes]
             if run.status != "reviewed":
                 run.review_reasons += [r for r in built.review_reasons if r not in run.review_reasons]
         return {f.about for f in todo} - have
@@ -755,6 +759,59 @@ class Engine:
         for system, values in codes_from_xrefs(xrefs, systems).items():
             have = ann.codes.setdefault(system, [])
             have.extend(v for v in values if v not in have)
+
+    def _not_for_annotation(self, ann: Annotation, term, reasons: list[str]) -> None:
+        """A term its ontology marks as not for annotation (GO's gocheck_do_not_annotate: 'cellular process'),
+        usually because it is too general to say anything. config.yaml not_for_annotation names the subsets."""
+        markers = [_folded(m) for m in self.store.config.get("not_for_annotation", NOT_FOR_ANNOTATION) or []]
+        marked = [s for s in term.subsets if any(m and m in _folded(s) for m in markers)]
+        if marked:
+            reasons.append(
+                f"'{ann.mention}' -> {ann.curie} {term.label}: its ontology marks it as not for annotation "
+                f"({', '.join(marked)}), usually as too general; a more specific term is wanted"
+            )
+
+    async def _check_kind(
+        self, ann: Annotation, namespace: str, reasons: list[str], notes: list[str], gaps: list[FailedLookup]
+    ) -> None:
+        """Is the term the kind of thing it was chosen as? config.yaml kind_branches names, for each kind and
+        prefix, the term its terms must come under: GO:0008150 for a process. A GO term of another branch is
+        listed as the kind it is (a function chosen for a process); a term no kind fits is sent to review."""
+        branches = {
+            kind: {str(p).upper(): ([r] if isinstance(r, str) else list(r or [])) for p, r in (by or {}).items()}
+            for kind, by in (self.store.config.get("kind_branches", KIND_BRANCHES) or {}).items()
+        }
+        prefix = (ann.curie or "").split(":")[0].upper()
+        roots = (branches.get(ann.kind) or {}).get(prefix)
+        if not roots or not ann.curie:
+            return
+        if namespace and all(r in GO_BRANCHES for r in roots):  # GO says its branch in the term itself
+            under = namespace in {GO_BRANCHES[r] for r in roots}
+        else:
+            try:
+                under = ann.curie in roots or bool(set(roots) & await self.ols.ancestors(ann.curie))
+            except Exception as exc:
+                lost = f"whether it is a {_said_kind(ann.kind)} is not checked"
+                gaps.append(_failed("ols", "kind check", ann.curie, exc, lost))
+                return
+        if under:
+            return
+        fits = None
+        if namespace:
+            go = [k for k, by in branches.items() if k in GO_KINDS]
+            fits = next((k for k in go if namespace in {GO_BRANCHES.get(r) for r in branches[k].get(prefix, [])}), None)
+        if fits is not None:
+            notes.append(
+                f"'{ann.mention}' was read as a {_said_kind(ann.kind)}; {ann.curie} {ann.label} is a "
+                f"{_said_kind(fits)} in GO, so it is listed as one"
+            )
+            ann.kind = fits
+            return
+        reasons.append(
+            f"'{ann.mention}' -> {ann.curie} {ann.label} is not under {' or '.join(roots)}, where its ontology keeps "
+            f"{_said_kind(ann.kind)} terms: it may be another kind of thing (in HP, a mode of inheritance or a "
+            "frequency is not a phenotype)"
+        )
 
     def _slow_annotator(self) -> str:
         """The ID of the slow text annotator, for a scan that did not answer in time."""
@@ -818,6 +875,7 @@ class Engine:
                 match_type=p.get("match_type") or ("none" if not p.get("curie") else "exact"),
                 confidence=float(p.get("confidence") or 0.0),
                 rationale=p.get("rationale", "") or "",
+                label_given=(p.get("label") or "").strip() or None,
             )
             cands = groundings[i].candidates if groundings else []
             ann.alternatives = [c.curie for c in cands if c.curie != ann.curie][:4]
@@ -850,6 +908,7 @@ class Engine:
                     ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                     return ann
                 ann.ontology, ann.label, ann.xrefs = "ncbigene", gene.label, list(gene.xrefs)
+                _check_label(ann, [gene.label, *gene.synonyms], reasons)
                 ann.id_check = "valid"
                 symbol, _, name = gene.label.partition(":")
                 names = [symbol.split("(")[0].strip(), name.strip(), *gene.synonyms]
@@ -875,6 +934,7 @@ class Engine:
                 ann.curie, ann.match_type, ann.confidence = None, "none", 0.0
                 return ann
             ann.id_check = "valid"
+            names = [term.label, term.label.removeprefix("obsolete "), *term.synonyms]
             if term.obsolete:
                 # The ontology's own replacement is the right answer when there is exactly one (OntoGPT does the same).
                 new = _replacement_curie(term.replaced_by)
@@ -908,6 +968,10 @@ class Engine:
                         ann.model_confidence, ann.confidence = ann.confidence, 0.3
                     ann.id_check = "obsolete"
             ann.label, ann.ontology = term.label, term.ontology
+            _check_label(ann, [*names, term.label, *term.synonyms], reasons)
+            self._not_for_annotation(ann, term, reasons)
+            if ann.id_check != "obsolete":  # an obsolete term has no place in the tree any more
+                await self._check_kind(ann, term.namespace, reasons, notes, gaps)
             if ann.match_type == "exact" and ann.kind not in NO_SHORTER and not (chosen and chosen.matched_as):
                 # The same rule without the search's word for it: an answer the calling AI built from
                 # ground_terms, or a query that already was the head word. A term named only by the end of
@@ -2459,13 +2523,14 @@ NOTED = {  # the failures a 'lookup failed:' note says; the others have a review
     "equivalent IDs",
     "codes and links",
     "curated links",
+    "kind check",
     "ID in text",
     "source organism",
     "text annotator",
 }
 PHRASES = {"helper search", "shorter-phrase search", "source organism"}  # about a phrase: quoted in a note
 MAKE_INCOMPLETE = {"search", "id check", "ID in text"}
-TERM_STEPS = {"id check", "equivalent IDs", "codes and links", "curated links"}
+TERM_STEPS = {"id check", "kind check", "equivalent IDs", "codes and links", "curated links"}
 SCAN_STEPS = {"text annotator", "text scan"}
 
 
@@ -2547,6 +2612,7 @@ def _take_connections(run: AnalysisResult, res: dict) -> None:
 
 _CHECKED = (
     "curie",
+    "kind",
     "label",
     "ontology",
     "id_check",
@@ -2558,6 +2624,9 @@ _CHECKED = (
     "rationale",
 )
 _CHECK_SAYS = (
+    "not for annotation",
+    "is not under",
+    "the label given",
     " could not be verified",
     "could not be looked up",
     " is obsolete",
@@ -2565,6 +2634,53 @@ _CHECK_SAYS = (
     "not found",
     "the text contains neither",
 )
+
+
+NOT_FOR_ANNOTATION = ["do_not_annotate", "do_not_manually_annotate", "not4curation", "not_recommended_for_annotation"]
+GO_BRANCHES = {
+    "GO:0008150": "biological_process",
+    "GO:0003674": "molecular_function",
+    "GO:0005575": "cellular_component",
+}
+GO_KINDS = ("biological_process", "molecular_function", "cellular_component")  # what a GO term can be listed as
+KIND_BRANCHES = {
+    "biological_process": {"GO": "GO:0008150"},
+    "pathway": {"GO": "GO:0008150"},
+    "molecular_function": {"GO": "GO:0003674"},
+    "cellular_component": {"GO": "GO:0005575"},
+    # Phenotypic abnormality, and Clinical modifier (onset, course, severity: 'congenital', 'progressive').
+    "phenotype": {"HP": ["HP:0000118", "HP:0012823"]},
+}
+
+
+def _folded(s: str) -> str:
+    return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+def _said_kind(kind: str) -> str:
+    return {
+        "biological_process": "process",
+        "molecular_function": "function",
+        "cellular_component": "cell location",
+    }.get(kind, kind.replace("_", " "))
+
+
+def _check_label(ann: Annotation, names: list[str], reasons: list[str]) -> None:
+    """The label a calling AI gave with its ID, against the term's names (for an obsolete ID, those of its
+    replacement too): an ID mistyped into another real one keeps a label that does not fit it. A gene may be given
+    by its symbol or its name ('DMD (human): dystrophin')."""
+    given = ann.label_given
+    if not given or not names:
+        return
+    forms = set()
+    for n in names:
+        symbol, _, name = n.partition(":")
+        forms |= {normalize(f) for f in (n, symbol.split("(")[0], name) if f and f.strip()}
+    if normalize(given) not in forms:
+        reasons.append(
+            f"'{ann.mention}': the label given with {ann.curie}, '{given}', is not its label or a synonym "
+            f"('{ann.label or names[0]}'); the ID may not be the one meant"
+        )
 
 
 def _made_by_check(reason: str, mention: str) -> bool:
@@ -2624,6 +2740,7 @@ def _pick(a: Annotation) -> dict:
         if a.id_check == "obsolete" and a.model_confidence is not None and a.backward_check is None
         else a.confidence,
         "rationale": a.rationale,
+        "label": a.label_given,
     }
 
 

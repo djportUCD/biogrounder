@@ -192,3 +192,18 @@ literature:
 # Where proposals made with propose_change are sent for review (GitHub owner/name). Change it in a fork.
 contribute:
   repository: djportUCD/biogrounder
+
+# Terms an ontology marks as not for annotation, usually as too general (GO's gocheck_do_not_annotate subset:
+# 'cellular process'). A chosen one is sent to review. Each is matched as part of a subset's name, ignoring case and
+# punctuation.
+not_for_annotation: [do_not_annotate, do_not_manually_annotate, not4curation, not_recommended_for_annotation]
+
+# For each kind, by prefix: the term (or terms) its terms must come under. A GO term of another branch is listed as
+# the kind it is (a function chosen for a process); a term no kind fits is sent to review. HP needs one more lookup
+# per term. HP:0012823 Clinical modifier holds onset, course and severity ('congenital', 'progressive').
+kind_branches:
+  biological_process: {GO: "GO:0008150"}
+  pathway: {GO: "GO:0008150"}
+  molecular_function: {GO: "GO:0003674"}
+  cellular_component: {GO: "GO:0005575"}
+  phenotype: {HP: ["HP:0000118", "HP:0012823"]}

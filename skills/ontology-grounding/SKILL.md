@@ -48,7 +48,8 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    the quote its name); `[]` when the text does not say. An organism or cell line the method
    replaces ("replaces the mouse test") or that only a reagent comes from ("anti-mouse IgG") is not
    a source. It also decides whose genes the text is about, for counterpart genes.
-5. `record_analysis` with everything. The server re-checks every ID, replaces obsolete ones, adds
+5. `record_analysis` with everything, each ID with the `label` it has in the `ground_terms` results.
+   The server re-checks every ID and that its label is the one given, replaces obsolete ones, adds
    equivalents and medical codes, and flags what needs review.
    If its answer lists `failed_lookups` with `redo: retry`, a source did not answer: call
    `retry_failed_lookups(run_id)` a little later instead of recording it again.

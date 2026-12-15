@@ -250,7 +250,7 @@ When the source is given, it alone decides which species' genes count as the tex
 | `step` | `redo` |
 |---|---|
 | `search` (a main search), `helper search`, `shorter-phrase search`, `counterparts` | `analyze again` |
-| `id check`, `equivalent IDs`, `codes and links`, `curated links`, `ID in text`, `source organism`, `text annotator`, `text scan`, `literature connections` | `retry` |
+| `id check`, `kind check`, `equivalent IDs`, `codes and links`, `curated links`, `ID in text`, `source organism`, `text annotator`, `text scan`, `literature connections` | `retry` |
 
 `incomplete` is `true` when a `search`, an `id check` or an `ID in text` failed, so an ID may be missing or not the
 best one. A retry answers with what is `answered` now, what is `still_failing` (try later), what
@@ -356,6 +356,9 @@ biogrounder complete RUN_ID              # for a run that went out before its sc
 | Check | What it asks | Tool · REST · CLI |
 |---|---|---|
 | **The ID exists** | Every ID is looked up at its source. Obsolete IDs are replaced by their successor; An ID its source does not have is dropped. If the source does not answer, the ID is kept as `unverified` (`id_check`). | automatic |
+| **It may be used** | A term its ontology marks as not for annotation, usually as too general (GO's `gocheck_do_not_annotate`: "cellular process"), goes to review. | automatic |
+| **It is the right kind** | A term must come from its kind's branch: GO's process, function or cell location branch; for a phenotype, HP's Phenotypic abnormality or Clinical modifier (onset, course, severity). A GO term of another branch is listed as the kind it is, with a note; an HP term outside both (a mode of inheritance, a frequency) goes to review. | automatic |
+| **The label fits the ID** | In client mode, a `label` given with an ID in `record_analysis` must be the term's label or a synonym (for a gene, its symbol or name). One that is not goes to review: the ID may have been mistyped into another real one. | automatic |
 | **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there (side by side, or across a list: "Th17 differentiation and response" supports "Th17 response"). A term with none of these goes to review, unless it was implied. | automatic |
 | **The definition fits** | Each term's definition and synonyms are read against the text: exact, broader, narrower, related or unsupported. Every quote must appear word for word. Done during an analysis by a server-side model for the terms the text does not name (`backward_check`); on request for all of them, with their parents. | automatic · `check_support` · `POST /check/support` · `check` |
 | **The terms agree** | Phenotypes against the disease's or gene's curated profile (Monarch); genes against GO functions (QuickGO); treatments against MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
@@ -371,7 +374,8 @@ against a term; it may just not be curated yet.
 Settings in `config.yaml`: `review_threshold`; `review_ungrounded` (`true` sends a run to review when any
 phrase has no ID); `check_unnamed_terms` (`false` skips the backward check, which costs one model call for a
 text with unnamed terms); `check_timeout_seconds` (a limit for that call; past it the answer stands unchecked
-and a note says so).
+and a note says so); `not_for_annotation` (the subsets that mean "do not annotate with this"; `[]` turns the check
+off); `kind_branches` (for each kind and prefix, the term its terms must come under; `{}` turns the check off).
 
 ### Reading the confidence report
 

@@ -4,7 +4,7 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
-## Unreleased
+## 0.3.9 (2026-12-15)
 
 ### Added
 
@@ -14,6 +14,11 @@ in [docs/METHODS.md](docs/METHODS.md).
   inheritance) goes to review. In client mode,
   a `label` given with an ID must be that term's. Settings: `not_for_annotation` and `kind_branches` in
   `config.yaml`.
+
+### Upgrading
+
+- The two new settings reach a knowledge folder you keep elsewhere when you run `biogrounder update-knowledge` in
+  it; until then the checks run with the release's values. Runs saved before have no `label_given`.
 
 ## 0.3.8 (2026-12-15)
 

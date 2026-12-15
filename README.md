@@ -26,7 +26,8 @@ Diseases and genes come with their **medical codes** (OMIM, ICD-10, ICD-11, MeSH
 Orphanet and more), and the findings with **how papers connect them**.
 
 - **It never makes up an ID.** Every ID is checked at its source. One that does not exist is dropped, and one that
-  could not be checked is marked.
+  could not be checked is marked. A term too general to use, or of the wrong kind (a mode of inheritance taken
+  for a symptom), is sent for review.
 - **It explains, too:** what the thing does, how and why, and how the concepts relate.
 - **It tells what a method uses from what it replaces:** which organism the cells, tissue or animals come from,
   quoting the words that say so, or "not stated".

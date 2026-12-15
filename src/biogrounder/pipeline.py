@@ -14,6 +14,7 @@ from . import __version__, record, seeding
 from .brain import Brain, BrainError, BrainTimeout, make_brain
 from .config import Settings
 from .genes import GeneClient
+from .grounding import NAMED as NAME_MATCH
 from .grounding import NO_SHORTER, Grounder, offered_concept
 from .identifiers import IdentifierFinder, codes_from_xrefs
 from .knowledge import KnowledgeStore, now
@@ -29,10 +30,21 @@ from .models import (
     ListedPhrase,
     Mention,
     Relation,
+    SaidSource,
+    SourceOrganism,
 )
 from .ols import OLSClient, ontology_for_curie
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help, rs_number
-from .species import Concept, TextSpecies, gene_species_of, not_searched, species_of
+from .species import (
+    Concept,
+    TextSpecies,
+    gene_species_of,
+    not_searched,
+    scientific_name,
+    species_of,
+    taxa_in,
+    taxon_named,
+)
 from .textsim import named_by_end, normalize
 from .validation import (
     NAMED,
@@ -381,7 +393,7 @@ class Engine:
             reading = await self.brain.read(text, examples, guidelines, dictionary, focus, hints=fast.get("hints", []))
             clock.append(time.perf_counter())
             mentions = _dedupe_mentions(reading.mentions)
-            groundings = await self.grounder.ground_many(mentions, text=text)
+            groundings = await self.grounder.ground_many(mentions, text=text, sources=reading.source_organisms)
             clock.append(time.perf_counter())
             ontologies = [self.store.ontologies_for(m.kind) for m in mentions]
             adjudication = await self.brain.choose(text, reading, groundings, ontologies, examples, guidelines)
@@ -418,6 +430,7 @@ class Engine:
                 picks=picks,
                 groundings=groundings,
                 run_id=run_id,
+                sources_said=reading.source_organisms,
                 brain=self.brain.name,
                 examples_used=[e.id for e in examples],
             )
@@ -536,8 +549,10 @@ class Engine:
         relations: list[Relation],
         annotations: list[dict],
         brain: str = "client",
+        source_organisms: list[dict] | None = None,
     ) -> AnalysisResult:
-        """Validate and save an analysis whose reasoning was done by the calling AI."""
+        """Validate and save an analysis whose reasoning was done by the calling AI. `source_organisms`: where
+        the method's material comes from, as the AI read it ([] when the text does not say; None, not judged)."""
         result = await self._finalize(
             text=text.strip(),
             summary=summary,
@@ -549,6 +564,7 @@ class Engine:
             groundings=None,
             brain=brain,
             examples_used=[e.id for e in self.store.similar_examples(text)],
+            sources_said=None if source_organisms is None else [SaidSource.model_validate(s) for s in source_organisms],
         )
         if self.store.config.get("check_unnamed_terms", True):
             result.notes += [n for n in [_unnamed_note(result)] if n]
@@ -582,6 +598,7 @@ class Engine:
         brain: str,
         examples_used: list[str],
         run_id: str | None = None,
+        sources_said: list[SaidSource] | None = None,
     ) -> AnalysisResult:
         cfg = self.store.config
         threshold = float(cfg.get("review_threshold", 0.6))
@@ -732,7 +749,10 @@ class Engine:
             asyncio.gather(*(build(i, p) for i, p in enumerate(picks))), self.identifiers.resolve(text)
         )
         annotations = _merge_same_id(list(annotations), notes, threshold)
-        notes += await self._label_counterparts(annotations, groundings or [], text)
+        organisms = (
+            await self._source_organisms(sources_said, annotations, text, notes) if sources_said is not None else None
+        )
+        notes += await self._label_counterparts(annotations, groundings or [], text, organisms)
         notes += _gap_notes(gaps)
         for i in identifiers:  # the text names it, and nobody could say what it is
             if i.get("warnings") and not i.get("refers_to"):
@@ -773,12 +793,87 @@ class Engine:
             brain=brain,
             examples_used=examples_used,
             identifiers_in_text=identifiers,
+            source_organisms=organisms,
         )
         _flag_no_ids(result)
         return result
 
+    async def _source_organisms(
+        self, said: list[SaidSource], annotations: list[Annotation], text: str, notes: list[str]
+    ) -> list[SourceOrganism]:
+        """Where the method's material comes from, as the reading said it, each with its NCBITaxon ID.
+
+        The reading judges what the method itself uses; this only finds what that is. A word for a common species
+        ('murine', 'mice', 'Homo sapiens') means that species; another organism gets the ID chosen for the same
+        words among the run's terms, or the one a search names exactly. A cell line the reading lists without its
+        species gets the species its record gives. The words are checked against the text and the organism; what
+        does not fit is kept and noted."""
+        lines = [a for a in annotations if a.kind == "cell_line" and a.curie]
+        out: list[SourceOrganism] = []
+        for s in said:
+            organism, quote = s.organism.strip(), s.quote.strip()
+            if not (organism or quote):
+                continue
+            line = next(
+                (a for a in lines if quote and any(in_text(quote, m) for m in (a.mention, *a.other_mentions) if m)),
+                None,
+            )
+            found = SourceOrganism(organism=organism, quote=quote, quote_in_text=bool(quote) and in_text(text, quote))
+            if not found.quote_in_text:
+                notes.append(f"source organism '{organism or quote}': these words are not in the text ('{quote}')")
+            if organism:
+                taxon = taxon_named(organism)
+                if taxon is not None:
+                    found.curie, found.label = f"NCBITaxon:{taxon}", scientific_name(taxon)
+                else:
+                    await self._source_id(found, annotations, notes)
+                taxa = taxa_in(quote) | ({taxon_named(m) for m in ((line.mention,) if line else ())} - {None})
+                if not (in_text(quote, organism) or (taxon is not None and taxon in taxa) or line is not None):
+                    notes.append(f"source organism '{organism}': the words given for it ('{quote}') do not name it")
+            elif line is not None:
+                _from_line(found, line)
+                if found.curie is None:
+                    notes.append(f"source organism: the record of {line.curie} ('{quote}') gives no species")
+            else:
+                notes.append(f"source organism: '{quote}' names no organism, and no cell line of this run")
+                continue
+            out.append(found)
+        merged: dict[str, SourceOrganism] = {}  # one entry for each species, however it was called
+        for f in out:
+            merged.setdefault(f.curie or f"?{normalize(f.organism or f.quote)}", f)
+        return list(merged.values())
+
+    async def _source_id(self, found: SourceOrganism, annotations: list[Annotation], notes: list[str]) -> None:
+        """The ID of an organism that is not a common laboratory species: the run's own term for the same words,
+        else the candidate a search names exactly. A search that failed is said."""
+        mine = next(
+            (
+                a
+                for a in annotations
+                if a.kind == "organism" and a.curie and normalize(a.mention) == normalize(found.organism)
+            ),
+            None,
+        )
+        if mine is not None:
+            found.curie, found.label = mine.curie, mine.label
+            return
+        [g] = await self.grounder.ground_many([Mention(text=found.organism, kind="organism", query=found.organism)])
+        wanted = {normalize(found.organism)}
+        hit = next((c for c in g.candidates if self.grounder._lexical(c, wanted) >= NAME_MATCH), None)
+        if hit is not None:
+            found.curie, found.label = hit.curie, hit.label
+        elif failed := [*g.warnings, *g._unanswered]:
+            notes.append(
+                f"{GAP_NOTE} the search for source organism '{found.organism}' did not all answer "
+                f"({', '.join(failed)[:200]}); it may have an ID"
+            )
+
     async def _label_counterparts(
-        self, annotations: list[Annotation], groundings: list[Grounding], text: str
+        self,
+        annotations: list[Annotation],
+        groundings: list[Grounding],
+        text: str,
+        sources: list[SourceOrganism] | None = None,
     ) -> list[str]:
         """Label each gene that is the counterpart of the text's own (counterpart_of), and say in a note what
         is known of every gene shown for another species than the text's."""
@@ -787,7 +882,8 @@ class Engine:
         # the one chosen for it, and the best one offered only where none was chosen.
         with_id = {a.mention for a in annotations if a.kind == "organism" and a.curie}
         offers = [offered_concept(g) for g in groundings if g.mention.text not in with_id]
-        about = species_of([*map(_concept, annotations), *offers], text)
+        stated = None if sources is None else [Concept("organism", [s.organism], s.curie, s.label) for s in sources]
+        about = species_of([*map(_concept, annotations), *offers], text, stated)
         missing = not_searched(about.named, gene_species)
         if not missing:
             return []
@@ -1268,6 +1364,7 @@ class Engine:
                 "status": res.status,
                 "review_reasons": res.review_reasons,
                 "incomplete": res.incomplete,
+                "source_organism": res.source_organism,
                 "notes": res.notes,
             }
         text = text.strip()  # as a run stores it, and as scan_many keys it
@@ -1284,7 +1381,10 @@ class Engine:
             ),
             "steps": [
                 "1. Read the text: what it is, what it does (function), how (mechanism), why, and the connection points.",
-                "2. List every concept worth an ID - diseases, phenotypes, genes, functions/processes, pathways, "
+                "2. Say where the method's own material comes from (source_organisms for record_analysis): "
+                "each organism its cells or tissue are taken from, with the words that say so, or [] when the text "
+                "does not say. Not an organism the method replaces or only a reagent (an antibody) comes from. "
+                "List every concept worth an ID - diseases, phenotypes, genes, functions/processes, pathways, "
                 "tissues/anatomy, cell types, cell lines (kind cell_line: A549, HepG2), chemicals, organisms, assays - "
                 "named or clearly implied.",
                 "3. ground_terms with them; choose IDs only from the candidates. Use ask_source for hard ones.",
@@ -1449,6 +1549,7 @@ class Engine:
                 _drop_counterpart(run, ann, c.wrong_curie)
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
+            _refresh_line_sources(run)
             if not problems or any(a.curie for a in run.annotations):
                 run.status = "reviewed"
                 run.review_reasons = []
@@ -2249,6 +2350,46 @@ def _take_in_scan(result: AnalysisResult, hints: list[dict], rejected: Collectio
                 gone = unsupported_reason(a)
                 result.review_reasons = [r for r in result.review_reasons if r != gone]
             a.text_support = "annotator"
+
+
+def _from_line(found: SourceOrganism, line: Annotation | None) -> None:
+    """A cell line's species, from its record, for a source the reading gave as that line."""
+    species = next(
+        (r for r in (line.related if line else []) if r.get("relation") == "species of origin" and r.get("id")), None
+    )
+    found.basis, found.cell_line = "cell line", line.curie if line else None
+    found.curie, found.label = (species["id"], species.get("label") or species["id"]) if species else (None, None)
+    found.organism = found.label or ""
+
+
+def _refresh_line_sources(run: AnalysisResult) -> None:
+    """After a correction: a source taken from a cell line follows what the run now says that line is."""
+    if not run.source_organisms:
+        return
+    kept = []
+    for s in run.source_organisms:
+        if s.basis != "cell line":
+            kept.append(s)
+            continue
+        line = next(
+            (
+                a
+                for a in run.annotations
+                if a.kind == "cell_line"
+                and a.curie
+                and any(in_text(s.quote, m) for m in (a.mention, *a.other_mentions) if m)
+            ),
+            None,
+        )
+        if line is None:
+            run.notes.append(
+                f"source organism: '{s.quote}' has no cell line in the run any more, so no species is taken from it"
+            )
+            continue
+        if line.curie != s.cell_line:
+            _from_line(s, line)
+        kept.append(s)
+    run.source_organisms = kept
 
 
 def _concept(a: Annotation) -> Concept:

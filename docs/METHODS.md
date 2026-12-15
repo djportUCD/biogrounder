@@ -6,6 +6,7 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
 - [Principles](#principles)
 - [The steps of an analysis](#the-steps-of-an-analysis)
 - [Finding the right term](#finding-the-right-term)
+- [Where the material comes from](#where-the-material-comes-from)
 - [Genes of species that are not searched](#genes-of-species-that-are-not-searched)
 - [Confidence, checks and review](#confidence-checks-and-review)
 - [Literature connections](#literature-connections)
@@ -86,6 +87,24 @@ done by a server-side model or by the AI app you already use (`client` mode). In
   code by a loose name match, so "lipid kinase inhibitor" carries the code of Lipids. A match needs the
   same name, or a curated source with the same code in a record that is not filed under another substance.
   Otherwise the MeSH ID is shown, since no ChEBI ID is better than another compound's.
+
+## Where the material comes from
+
+A method that "replaces the mouse test" and one that "uses mouse cells" both name mouse, and both get the term for
+mouse. Only the second takes its material from mice. So the reading also says what the method's own cells, tissue or
+other material come from (an organism, an animal the method uses, or a cell line), and copies the words that say so.
+Which of the organisms and cell lines a text names are the method's own is a judgement of meaning, so it is the
+model's; a cell line is never added because the text names it, since the method may be replacing it.
+
+What can be checked is checked: the words must be in the text and name the organism or the cell line, or a note says
+otherwise. The ID does not come from the model: a common word for a laboratory species means that species, a cell
+line's species is the one its record gives, and another organism gets the run's own term for it or the ID a search
+names exactly. In client mode that own term is the calling AI's choice, verified like every other ID.
+
+The source also settles whose genes a text is about. A text that measures Bsep in pig hepatocytes and replaces a
+rat test is about pig genes: the mouse gene shown is labelled the counterpart of the pig gene, not the rat one. When
+the source is not given, every organism the text names counts, as before, since a text about genes may have no
+method at all.
 
 ## Genes of species that are not searched
 

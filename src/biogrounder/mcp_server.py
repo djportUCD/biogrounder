@@ -30,6 +30,7 @@ from .models import (
     MatchType,
     Mention,
     Relation,
+    SaidSource,
 )
 from .outputs import (
     AskSourceOut,
@@ -503,11 +504,16 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             why: str,
             annotations: list[ChosenAnnotation],
             relations: list[Relation] | None = None,
+            source_organisms: list[SaidSource] | None = None,
         ) -> RunOut:
             """Save an analysis you reasoned out yourself (client-brain mode). Every ID is re-checked against
             the ontology service, equivalents are added, low-confidence items are flagged for review.
             Returns the saved run with run_id. Its `notes` name the terms the text does not name: judge those
-            again with check_support, since your confidence in them is not evidence."""
+            again with check_support, since your confidence in them is not evidence.
+
+            source_organisms: where the method's own cells, tissue or other material come from, each with the
+            words of the text that say so; [] when the text does not say. Not an organism the method replaces
+            ("replaces the mouse test") or that only a reagent comes from ("anti-mouse IgG")."""
             res = await engine().record_client_analysis(
                 text,
                 summary,
@@ -516,6 +522,7 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 why,
                 relations or [],
                 [a.model_dump() for a in annotations],
+                source_organisms=None if source_organisms is None else [s.model_dump() for s in source_organisms],
             )
             return {"references": res.references(), **res.model_dump()}
 

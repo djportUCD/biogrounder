@@ -114,6 +114,7 @@ function    Leptin reports fat stores to the brain and suppresses appetite
 mechanism   Fat cells secrete leptin in proportion to fat mass
 why         Matches food intake to energy stores
 relations   Lep loss -causes-> polyphagia; polyphagia -leads to-> obesity
+source      mouse  "Lep ob/ob mice"  NCBITaxon:10090
 
 genes       "leptin gene"     NCBIGene:16846  Lep (mouse), MGI:104663
 phenotypes  "overeat"         MP:0001433      polyphagia

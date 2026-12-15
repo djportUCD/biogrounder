@@ -211,6 +211,27 @@ The run around them has a `run_id` and a `status`:
 | `needs_review` | See `review_reasons`: a doubtful ID, or no term got an ID |
 | `reviewed` | A person confirmed or corrected it |
 
+**Where the material comes from.** `source_organisms` lists what the method's own cells, tissue or other material
+come from: the organisms they are taken from, the animals the method itself uses, and the cell lines it uses:
+
+| Field | Meaning |
+|---|---|
+| `organism`, `quote` | The organism as the text names it, and the words of the text that say the material comes from it |
+| `basis` | `stated`: the text names the organism. `cell line`: the method uses a cell line, and the species is the one its Cellosaurus record gives (`cell_line`) |
+| `curie`, `label` | Its NCBITaxon ID, when one names it |
+| `quote_in_text` | `false` when those words are not in the text word for word; a note says so too |
+
+A note also says when the words do not name the organism. Common words for a laboratory species ("murine", "mice",
+"porcine", "Homo sapiens") mean that species; another organism gets the ID a search names exactly. Each species is
+listed once. A correction to a cell line changes the species taken from it.
+
+`source_organism` says it in a word: `stated`, `from a cell line`, `not stated` or `not judged` (a run from before
+0.3.7, or a reading that did not give it). An organism or cell line the method replaces ("replaces the mouse test",
+"replaces the A549 assay") or that only a reagent comes from ("anti-mouse IgG") is not a source. In client mode, pass
+`source_organisms` to `record_analysis` (`[]` when the text does not say; a cell line with an empty `organism`).
+
+When the source is given, it alone decides which species' genes count as the text's own for `counterpart_of`.
+
 `incomplete` is `true` when a main search or an ID check got no answer, so analyzing the text again may give more.
 
 **What made a run.** Each run names its `biogrounder_version`, its model (`brain`, and `model_served` as the server

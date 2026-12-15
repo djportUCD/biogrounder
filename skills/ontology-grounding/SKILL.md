@@ -43,7 +43,12 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    specific than that. If nothing fits, choose none.
 3. Nothing fits? `list_sources`, then `ask_source` with a helper suited to the concept, then
    `ground_terms` again with a better query.
-4. `record_analysis` with everything. The server re-checks every ID, replaces obsolete ones, adds
+4. Say what the method's own cells, tissue or animals come from: `source_organisms`, each organism
+   with the words of the text that say so, and each cell line the method uses (`organism` empty,
+   the quote its name); `[]` when the text does not say. An organism or cell line the method
+   replaces ("replaces the mouse test") or that only a reagent comes from ("anti-mouse IgG") is not
+   a source. It also decides whose genes the text is about, for counterpart genes.
+5. `record_analysis` with everything. The server re-checks every ID, replaces obsolete ones, adds
    equivalents and medical codes, and flags what needs review.
 
 ## 4. Check it backward

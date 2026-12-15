@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, computed_field
 
 # Entity kinds are a small, fixed vocabulary of *categories*; which ontologies each kind is
 # searched in lives in knowledge/config.yaml so it can be edited without touching code.
@@ -69,6 +69,44 @@ class Relation(BaseModel):
     evidence: str = ""
 
 
+class SaidSource(BaseModel):
+    """An organism the method's own cells, tissue or other biological material come from, as the text says it."""
+
+    organism: str = Field(
+        default="",
+        description="The organism as the text names it: mouse, human, rat, bovine, zebrafish. Empty for a cell "
+        "line whose species the text does not say: BioGrounder takes it from the line's record.",
+    )
+    quote: str = Field(
+        description="The words of the text that say so, copied exactly: 'cells isolated from mouse liver', "
+        "'murine fibroblasts', 'human donors', 'the zebrafish embryo test', or a cell line's name ('A549 cells')."
+    )
+
+
+class SourceOrganism(SaidSource):
+    """Where a method's biological material comes from, with the organism's NCBITaxon ID."""
+
+    basis: Literal["stated", "cell line"] = Field(
+        default="stated",
+        description="stated: the text names the organism in `quote`. cell line: the method uses a cell line the text "
+        "names in `quote`, and the species is the one its Cellosaurus record gives.",
+    )
+    curie: str | None = Field(default=None, description="Its NCBITaxon ID, when one names it.")
+    label: str | None = None
+    quote_in_text: bool = Field(default=True, description="Whether `quote` is in the text word for word.")
+    cell_line: str | None = Field(default=None, description="The cell line's ID, for basis 'cell line'.")
+
+
+SOURCE_RULE = (
+    "What the method's own biological material comes from: the organisms its cells, tissue, organs or blood are "
+    "taken from, the animals the method itself uses (zebrafish embryos, ob/ob mice), and the named cell lines it "
+    "uses, each with the words of the text that say so. Not an organism or cell line the method replaces, is "
+    "compared with or is meant to predict for, and not one only a reagent (an antibody, a serum) comes from: "
+    "'replaces the mouse test', 'replaces the A549 assay' and 'anti-mouse IgG' name no source, while 'cells from "
+    "mouse liver', 'murine fibroblasts' and 'A549 cells were exposed' do. Empty when the text does not say."
+)
+
+
 class Reading(BaseModel):
     """What the brain understood from the text before looking anything up."""
 
@@ -78,6 +116,7 @@ class Reading(BaseModel):
     why: str = Field(description="Why it does it, or why it matters (biological purpose, consequence of loss).")
     mentions: list[Mention]
     relations: list[Relation] = Field(default_factory=list)
+    source_organisms: list[SaidSource] | None = Field(default=None, description=SOURCE_RULE)
 
 
 # ---------------------------------------------------------------- grounding
@@ -292,6 +331,12 @@ class AnalysisResult(BaseModel):
     possibly_missed: list[dict] = Field(
         default_factory=list, description="Outside annotations whose IDs are not among the chosen terms: worth a look."
     )
+    source_organisms: list[SourceOrganism] | None = Field(
+        default=None,
+        description="Where the method's own cells, tissue or other material come from, each with the words that "
+        "say so. Empty: the text does not say. None: not judged (a run from before 0.3.7, or a reading that did "
+        "not give it). See source_organism.",
+    )
     literature_connections: list[dict] = Field(
         default_factory=list,
         description="How the grounded genes/diseases/chemicals, and rs numbers written in the text, are connected "
@@ -302,6 +347,15 @@ class AnalysisResult(BaseModel):
         description="For each rs number written in the text, the diseases and chemicals PubMed links it to most "
         "(PubTator3). The text need not name them: they are background, not findings of the text.",
     )
+
+    @computed_field
+    @property
+    def source_organism(self) -> Literal["stated", "from a cell line", "not stated", "not judged"]:
+        """In one word, what is known of where the method's material comes from."""
+        if self.source_organisms is None:
+            return "not judged"
+        bases = {s.basis for s in self.source_organisms}
+        return "stated" if "stated" in bases else "from a cell line" if bases else "not stated"
 
     def references(self) -> dict[str, list[dict]]:
         """The answer to 'what does this description refer to?', grouped by category."""
@@ -344,6 +398,10 @@ class AnalysisResult(BaseModel):
             if a.counterpart_of:  # not the text's own gene: its counterpart in a species that is searched
                 entry["counterpart_of"] = [c.model_dump() for c in a.counterpart_of]
             out.setdefault(cat, []).append(entry)
+        if self.source_organisms is not None:
+            out["source organism"] = [
+                s.model_dump(exclude={"quote_in_text"} if s.quote_in_text else set()) for s in self.source_organisms
+            ] or [{"organism": "not stated"}]
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [
                 {"found": i["found"], "system": i["system"], "refers_to": i.get("refers_to")}

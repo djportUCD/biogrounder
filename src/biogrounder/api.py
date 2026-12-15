@@ -24,6 +24,7 @@ from .models import (
     ExpectedAnnotation,
     Mention,
     Relation,
+    SaidSource,
 )
 from .pipeline import BrainUnavailable, Engine
 from .security import HostGuard, TokenGuard, bearer_ok, quiet_http_logs
@@ -51,6 +52,10 @@ class RecordIn(BaseModel):
     why: str
     annotations: list[ChosenAnnotation]
     relations: list[Relation] = Field(default_factory=list)
+    source_organisms: list[SaidSource] | None = Field(
+        default=None,
+        description="Where the method's own material comes from, with the words that say so; [] if not said.",
+    )
 
 
 class FeedbackIn(BaseModel):
@@ -272,6 +277,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 body.relations,
                 [a.model_dump() for a in body.annotations],
                 brain="api-client",
+                source_organisms=None
+                if body.source_organisms is None
+                else [s.model_dump() for s in body.source_organisms],
             )
 
         @r.get("/runs")

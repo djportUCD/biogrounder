@@ -90,6 +90,7 @@ class Concept(NamedTuple):
 class TextSpecies(NamedTuple):
     named: dict[int, Species]  # the species the text is about, by its organisms and what its material is called
     evident: set[int]  # every species there is any sign of: these, its cell lines', and any species word
+    from_source: bool = False  # said by where the method's material comes from, and by nothing else
 
     def shows(self, gene_species: str) -> bool:
         """Whether a gene whose label says this species ('mouse') may be the text's own."""
@@ -109,10 +110,36 @@ def _said(phrase: str) -> list[int]:
     return [_WORDS[w.lower()] for w in _WORD.findall(phrase)]
 
 
-def species_of(concepts: Iterable[Concept], text: str = "") -> TextSpecies:
+def taxon_named(words: str) -> int | None:
+    """The species a word or name for it means: 10090 for 'mouse', 'mice', 'murine' or 'Mus musculus'."""
+    w = " ".join(words.split()).lower()
+    return _WORDS.get(w) or next((t for t, name in _SCIENTIFIC.items() if w == name.lower()), None)
+
+
+def scientific_name(taxon: int) -> str | None:
+    return _SCIENTIFIC.get(taxon)
+
+
+def taxa_in(phrase: str) -> set[int]:
+    """The species words in a phrase say, by their taxon."""
+    return set(_said(phrase))
+
+
+def species_of(concepts: Iterable[Concept], text: str = "", sources: Iterable[Concept] | None = None) -> TextSpecies:
     """The species a text is about: its organisms (by their ID), and the species words in what its cell types,
     tissues and genes are called. Looser signs (a cell line's origin, a species word anywhere) only count
-    against calling a gene another species' than the text's."""
+    against calling a gene another species' than the text's.
+
+    Where the text says what the method's material comes from (`sources`, with a cell line's species as its
+    origin), that alone says it: an animal it only replaces or is compared with, or a reagent's, says nothing of
+    whose genes are meant."""
+    if sources is not None:
+        sources = list(sources)
+        named = dict(species_of(sources).named)
+        for t in {t for c in sources for t in c.origin}:
+            named.setdefault(t, _species(t))
+        if named:
+            return TextSpecies(named, set(named), from_source=True)
     named: dict[int, Species] = {}
     evident = set(_said(text))
     for c in concepts:

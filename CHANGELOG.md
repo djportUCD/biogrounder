@@ -14,14 +14,18 @@ in [docs/METHODS.md](docs/METHODS.md).
   history here.
 - The README says what is sent to outside services and how to stop it. It used to say that with a local
   model only lookups leave your computer; the text also goes to NCBI's text scan.
-
 - `--record` (or `BIOGROUNDER_RECORD=1`) keeps a record of one run: every model call, outside lookup and wait.
 - A run names what made it: `biogrounder_version` and `knowledge_fingerprint`. `status` shows the current ones.
 - Exit codes tell bad input (2), a model failure (3), an outside source failure (4) and a set-up problem (5) apart.
 - `incomplete` on a run: a main search or an ID check got no answer.
+- `source_organisms`: which organisms the method's own cells, tissue or animals come from, with the words that say
+  so, or `not stated`. "Replaces the mouse test" and "uses mouse cells" are no longer the same. A cell line the method
+  uses gives its species from Cellosaurus. `record_analysis` and `POST /runs` take it from the calling AI.
 
 ### Changed
 
+- Where the source is given, only it decides whose genes a text is about: an animal the method replaces or is
+  compared with no longer makes genes counterparts of that animal's.
 - The command line exits with 2 to 5 where it used to exit with 1. `analyze` and `refer` exit with 4 when the
   answer they printed is incomplete; they used to exit with 0.
 

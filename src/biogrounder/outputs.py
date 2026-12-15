@@ -141,6 +141,7 @@ RunOut = _from_model(
     "A saved analysis: the reading, every grounded term with its checks (id_check, text_support), and why it "
     "needs review, if it does (`notes` are worth knowing but no reason for review). `references` groups the terms by category.",
     references=dict[str, list[dict[str, Any]]],
+    source_organism=str,
 )
 ExampleOut = _from_model(
     Example, "ExampleOut", "A worked example: the text, what must be found and what must not.", share_hint=str

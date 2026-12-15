@@ -12,11 +12,12 @@ import re
 
 from .genes import GeneClient
 from .knowledge import KnowledgeStore
-from .models import Candidate, Grounding, Mention
+from .models import Candidate, Grounding, Mention, SaidSource
 from .ols import OLSClient
 from .sources import SourceRegistry
 from .species import Concept, gene_species_of, is_searched, not_searched, species_of, taxon_called
 from .textsim import jaccard, normalize, shorter_forms
+from .validation import in_text
 
 CONFIRMED_BOOST = 2.0  # always above any learned boost: a person's word beats usage
 LEARNED_BOOST = 0.3  # similar wording
@@ -77,19 +78,39 @@ class Grounder:
         self.sources = sources
 
     async def ground_many(
-        self, mentions: list[Mention], ontologies: list[str] | None = None, text: str = ""
+        self,
+        mentions: list[Mention],
+        ontologies: list[str] | None = None,
+        text: str = "",
+        sources: list[SaidSource] | None = None,
     ) -> list[Grounding]:
         groundings = list(await asyncio.gather(*(self.ground(m, ontologies) for m in mentions)))
-        await self._mark_counterparts(groundings, text)
+        await self._mark_counterparts(groundings, text, sources)
         return groundings
 
-    async def _mark_counterparts(self, groundings: list[Grounding], text: str) -> None:
+    @staticmethod
+    def _source_concepts(sources: list[SaidSource] | None, groundings: list[Grounding]) -> list[Concept] | None:
+        """What a reading said the method's material comes from, as the species code reads concepts: an organism
+        by its words, a cell line by the species its best candidate records."""
+        if sources is None:
+            return None
+        out = []
+        for s in sources:
+            lines = [g for g in groundings if g.mention.kind == "cell_line" and in_text(s.quote, g.mention.text)]
+            origin = tuple(t for g in lines for t in offered_concept(g).origin)
+            out.append(Concept("organism", [s.organism] if s.organism else [], None, None, origin))
+        return out
+
+    async def _mark_counterparts(
+        self, groundings: list[Grounding], text: str, sources: list[SaidSource] | None = None
+    ) -> None:
         """When the only species these concepts are about are ones genes are not searched in, mark the genes
         offered that the orthology source pairs with a gene of that species. Beside a searched species (rats and
         mice, or rat hepatocytes and HepG2 cells) nothing is marked: the gene may then be the text's own."""
         gene_species = str(self.store.config.get("gene_species", "human,mouse"))
-        about = species_of((offered_concept(g) for g in groundings), text)
-        lines = {t for g in groundings for t in offered_concept(g).origin}
+        about = species_of((offered_concept(g) for g in groundings), text, self._source_concepts(sources, groundings))
+        # A cell line the method only replaces says nothing either, once the source is known.
+        lines = set() if about.from_source else {t for g in groundings for t in offered_concept(g).origin}
         missing = not_searched(about.named, gene_species)
         if not missing or any(is_searched(t, gene_species) for t in {*about.named, *lines}):
             return

@@ -63,6 +63,7 @@ from .outputs import (
     ReadTestOut,
     ReferToOut,
     RemovedOut,
+    RetryOut,
     RunOut,
     RunsOut,
     RunTestsOut,
@@ -108,6 +109,7 @@ OUTSIDE HELP (a catalogue of outside APIs, knowledge/sources.yaml)
 PubTator is a queue and can take 1-3 minutes: if the answer says status=running, call get_scan_result(scan_id) later. A text is queued once; scanning it again collects the same job.
 - scan_many_texts(texts): before analyzing a batch, queue all its texts for the slow scan in one job (the wait is per job, not per text). Each text's result is then kept and found at once.
 - complete_run_from_scan(run_id): when a saved run's notes say the slow text scan had not answered, take the finished scan into that run. No model is asked and the text is not analyzed again.
+- retry_failed_lookups(run_id): when a saved run lists failed_lookups a retry can redo, ask those sources again. No model is asked.
 - identify_ids: identifiers already written in a text (OMIM 219700, ICD-10 E84.0, rs113993960, CAS 60-18-4, \
 ENSG..., HGNC:..., UniProt, MeSH, UMLS CUI, PMID) and what each refers to.
 - find_literature_neighbours(curie, target_kind, relation): one hop out from one term, both ways (what treats \
@@ -234,6 +236,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "analyze_text",
             "record_analysis",
             "complete_run_from_scan",
+            "retry_failed_lookups",
             "scan_many_texts",
             "learn_term",
             "refine_feedback",
@@ -410,6 +413,17 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             again in a minute or two."""
             try:
                 return await engine().complete_run(run_id, min(max(wait_seconds, 0), 120))
+            except KeyError as exc:
+                return {"error": str(exc.args[0])}
+
+        @tool()
+        async def retry_failed_lookups(run_id: str, wait_seconds: float = 30) -> RetryOut:
+            """Ask again the outside lookups of a saved run that got no answer, without the model: use it when a
+            run has failed_lookups with redo 'retry' (an ID check, codes and links, an ID written in the text, the
+            text scan, the literature connections). What the model chose is kept; a search it chose from (redo
+            'analyze again') is not asked again. 'answered': what answers now; 'still_failing': ask again later."""
+            try:
+                return await engine().retry_run(run_id, min(max(wait_seconds, 0), 120))
             except KeyError as exc:
                 return {"error": str(exc.args[0])}
 

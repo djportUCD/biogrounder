@@ -83,6 +83,40 @@ class SaidSource(BaseModel):
     )
 
 
+FailedStep = Literal[
+    "search",
+    "helper search",
+    "shorter-phrase search",
+    "counterparts",
+    "id check",
+    "equivalent IDs",
+    "codes and links",
+    "curated links",
+    "ID in text",
+    "source organism",
+    "text annotator",
+    "text scan",
+    "literature connections",
+]
+
+
+class FailedLookup(BaseModel):
+    """An outside lookup that got no answer, so something may be missing from the run."""
+
+    source: str = Field(
+        description="The service that did not answer, by its ID in `biogrounder sources`: ols, mygene, monarch, "
+        "pubtator, ..."
+    )
+    step: FailedStep = Field(description="What it was asked for.")
+    about: str = Field(default="", description="The phrase, ID or text it was asked about.")
+    error: str = Field(default="", description="What went wrong.")
+    missing: str = Field(default="", description="What may be missing from the run because of it.")
+    redo: Literal["retry", "analyze again"] = Field(
+        description="retry: `biogrounder retry` (retry_failed_lookups) asks again, without the model. analyze "
+        "again: a search the model chose from; only a new analysis can use its answer."
+    )
+
+
 class SourceOrganism(SaidSource):
     """Where a method's biological material comes from, with the organism's NCBITaxon ID."""
 
@@ -164,6 +198,7 @@ class Grounding(BaseModel):
         description="Outside helpers that could not answer (does not flag the run: the core search still ran).",
     )
     _unanswered: list[str] = PrivateAttr(default_factory=list)  # the IDs of those helpers, for the run's notes
+    _failed: list[tuple[str, str, str]] = PrivateAttr(default_factory=list)  # (source, step, error) of each
 
 
 class Hint(BaseModel):
@@ -263,7 +298,8 @@ class Annotation(BaseModel):
     )
     model_confidence: float | None = Field(
         default=None,
-        description="The model's own confidence, kept here when a failed backward check lowered `confidence`.",
+        description="The model's own confidence, kept here when a failed backward check or an obsolete ID "
+        "lowered `confidence`.",
     )
     backward_check: SupportRelation | None = Field(
         default=None,
@@ -296,8 +332,14 @@ class AnalysisResult(BaseModel):
     )
     incomplete: bool = Field(
         default=False,
-        description="A main search or an ID check got no answer, so an ID may be missing or not the best one. "
-        "Analyzing the text again may fix that.",
+        description="A main search, an ID check or the lookup of an ID written in the text got no answer, so an "
+        "ID may be missing or not the best one. See failed_lookups for what a retry can redo.",
+    )
+    failed_lookups: list[FailedLookup] | None = Field(
+        default=None,
+        description="Each outside lookup that got no answer: the source, what it was for, and whether a retry "
+        "can redo it without the model. Empty when every source answered. None in a run from before 0.3.8, "
+        "whose notes alone say what failed.",
     )
     brain: str = ""
     biogrounder_version: str = Field(default="", description="The version that made this run; empty before 0.3.7.")
@@ -347,6 +389,11 @@ class AnalysisResult(BaseModel):
         description="For each rs number written in the text, the diseases and chemicals PubMed links it to most "
         "(PubTator3). The text need not name them: they are background, not findings of the text.",
     )
+
+    @computed_field(description="The sources that did not answer, each named once: failed_lookups in brief.")
+    @property
+    def failed_sources(self) -> list[str]:
+        return sorted({f.source for f in self.failed_lookups or []})
 
     @computed_field
     @property

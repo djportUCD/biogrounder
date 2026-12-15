@@ -142,6 +142,7 @@ RunOut = _from_model(
     "needs review, if it does (`notes` are worth knowing but no reason for review). `references` groups the terms by category.",
     references=dict[str, list[dict[str, Any]]],
     source_organism=str,
+    failed_sources=list[str],
 )
 ExampleOut = _from_model(
     Example, "ExampleOut", "A worked example: the text, what must be found and what must not.", share_hint=str
@@ -248,6 +249,24 @@ class ScanManyOut(Out, total=False):
     failed: int
     results: list[dict[str, Any]]
     next: str
+    note: str
+
+
+@_open
+class RetryOut(Out, total=False):
+    """What a retry asked again: 'answered' now, 'still_failing' (ask again later), and 'needs_new_analysis'
+    (a search the model chose from). status and incomplete are the run's after it."""
+
+    run_id: str
+    status_was: str
+    status: str
+    incomplete: bool
+    retried: int
+    answered: list[dict[str, Any]]
+    still_failing: list[dict[str, Any]]
+    needs_new_analysis: list[dict[str, Any]]
+    failed_sources: list[str]
+    scan: str
     note: str
 
 

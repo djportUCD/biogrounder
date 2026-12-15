@@ -4,6 +4,20 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+### Added
+
+- `failed_lookups` and `failed_sources` on a run: each outside lookup that got no answer, its source, what it was
+  for, and whether a retry can redo it. A runner can count failures by source instead of reading notes.
+- `biogrounder retry RUN_ID` (or `--all`, MCP `retry_failed_lookups`, `POST /runs/{id}/retry`): asks again only the
+  lookups that got no answer, without the model.
+
+### Changed
+
+- The notes for an ID written in the text, a text annotator and a source organism that did not answer now name the
+  source, in the same words as the other `lookup failed:` notes.
+
 ## 0.3.7 (2026-12-14)
 
 ### Added

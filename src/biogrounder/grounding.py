@@ -137,6 +137,7 @@ class Grounder:
                 g.helper_notes.append(
                     f"whether {c.curie} is the counterpart of the text's gene was not checked ({why})"
                 )
+                g._failed = list(dict.fromkeys([*g._failed, ("ncbi_orthologs", "counterparts", why)]))
 
     async def ground(self, mention: Mention, ontologies: list[str] | None = None) -> Grounding:
         cfg = self.store.config
@@ -145,17 +146,20 @@ class Grounder:
             dict.fromkeys(q for q in [mention.query, mention.text, *mention.alt_queries] if q and q.strip())
         )[:4]
 
-        tasks, labels = [], []
+        tasks, labels, asked = [], [], []
         ols_ontos = self.sources.in_ols(ontos)
         if ols_ontos:
             tasks += [self.ols.search(q, ols_ontos, rows=10) for q in queries]
             labels += [f"'{q}' in {','.join(ols_ontos)}" for q in queries]
+            asked += ["ols"] * len(queries)
         if "ncbigene" in ontos:
             tasks += [self.genes.search(q, species=cfg.get("gene_species", "human,mouse")) for q in queries[:2]]
             labels += [f"'{q}' in genes" for q in queries[:2]]
+            asked += ["mygene"] * len(queries[:2])
         core = len(tasks)
         helper_ids: list[str] = []
         unanswered: list[str] = []
+        failed: list[tuple[str, str, str]] = []
         # Outside helpers (sources.yaml) for this kind, keeping only IDs this kind may use.
         allowed: list[set[str]] = []
         for spec in self.sources.helpers_for(mention.kind):
@@ -178,9 +182,11 @@ class Grounder:
                 msg = f"search {label} failed ({type(res).__name__}: {str(res)[:120]})"
                 if n < core:  # a failed core lookup must not look like "no such term"
                     warnings.append(msg + "; results may be incomplete")
+                    failed.append((asked[n], "search", f"{type(res).__name__}: {str(res)[:120]}"))
                 else:
                     helper_notes.append(msg)
                     unanswered.append(helper_ids[n - core])
+                    failed.append((helper_ids[n - core], "helper search", type(res).__name__))
                 continue
             keep = allowed[n - core] if n >= core else None
             seen_here: set[str] = set()
@@ -203,9 +209,10 @@ class Grounder:
 
         named = max((self._lexical(c, norm_queries) for c in merged.values()), default=0.0) >= NAMED
         if ols_ontos and not named and mention.kind not in NO_SHORTER:
-            failed = await self._add_shorter(mention, queries, ols_ontos, ontos, merged)
-            helper_notes += failed
-            unanswered += ["ols (shorter phrases)"] if failed else []
+            shorter_failed = await self._add_shorter(mention, queries, ols_ontos, ontos, merged)
+            helper_notes += shorter_failed
+            unanswered += ["ols (shorter phrases)"] if shorter_failed else []
+            failed += [("ols", "shorter-phrase search", "")] if shorter_failed else []
 
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
@@ -216,6 +223,7 @@ class Grounder:
         top += [c for c in ranked[limit:] if c.prior in ("confirmed", "learned")]
         found = Grounding(mention=mention, candidates=top, warnings=warnings, helper_notes=helper_notes)
         found._unanswered = list(dict.fromkeys(unanswered))
+        found._failed = list(dict.fromkeys(failed))
         return found
 
     async def _add_shorter(

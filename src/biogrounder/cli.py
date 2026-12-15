@@ -156,6 +156,11 @@ def main(argv: list[str] | None = None) -> None:
     co.add_argument("run", help="a saved run_id")
     co.add_argument("--wait", type=float, default=30, help="seconds to wait for a scan that is still running")
     co.add_argument("--record", action="store_true", help=RECORD_HELP)
+    rt = sub.add_parser("retry", help="ask again the outside lookups of saved runs that got no answer (no model)")
+    rt.add_argument("runs", nargs="*", help="saved run_ids")
+    rt.add_argument("--all", action="store_true", help="every saved run with a lookup a retry can redo")
+    rt.add_argument("--wait", type=float, default=30, help="seconds to wait for a text scan that is still running")
+    rt.add_argument("--record", action="store_true", help=RECORD_HELP)
     ch = sub.add_parser(
         "check", help="the backward check: does the text support each chosen ID? (a run, or text + IDs)"
     )
@@ -413,6 +418,30 @@ async def _run_command(args, settings: Settings) -> int:
             out = await engine.complete_run(args.run, args.wait)
             _print(out)
             return answered(not out.get("warnings"), "a text annotator (see warnings)")
+        elif args.cmd == "retry":
+            ids = list(dict.fromkeys([*args.runs, *(engine.store.runs_to_retry() if args.all else [])]))
+            if not ids and not args.all:
+                raise ValueError("name a saved run_id, or use --all")
+            if len(ids) == 1 and not args.all:
+                done = [await engine.retry_run(ids[0], args.wait)]
+                _print(done[0])
+            else:  # one run that cannot be read does not stop the others
+                done, errors = [], []
+                for r in ids:
+                    try:
+                        done.append(await engine.retry_run(r, args.wait))
+                    except (KeyError, ValueError) as exc:
+                        errors.append({"run_id": r, "error": str(exc.args[0] if exc.args else exc)[:300]})
+                left = [d["run_id"] for d in done if d["still_failing"]]
+                _print(
+                    {"retried": len(done), "still_failing": left, "runs": done} | ({"errors": errors} if errors else {})
+                )
+                if errors and not left:
+                    print(f"{len(errors)} run(s) could not be retried (see errors)", file=sys.stderr)
+                    return BAD_INPUT
+            return answered(
+                not any(d["still_failing"] for d in done), "a source still did not answer (see still_failing)"
+            )
         elif args.cmd == "check":
             text = sys.stdin.read() if args.text == "-" else args.text
             _print(await engine.check_support(args.run, text, args.ids))

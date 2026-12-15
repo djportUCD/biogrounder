@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Collection
 from typing import Any
 
 from .genes import GeneClient
@@ -149,8 +150,18 @@ class IdentifierFinder:
             }
         return None
 
-    async def resolve(self, text: str) -> list[dict]:
-        """Find identifiers in the text and say what each refers to (or that it could not be resolved)."""
+    def _source_of(self, step: dict, curie: str) -> str:
+        """The service a resolve step asks: for a run's list of lookups that got no answer."""
+        via = step.get("via")
+        if via == "curie":
+            owner = self.sources.owner_of(curie)
+            return owner.id if owner is not None else "ols"
+        named = {"disease_xref": "mydisease", "gene_query": "mygene", "chemical_query": "mychem"}
+        return named.get(str(via)) or str(step.get("source") or via)
+
+    async def resolve(self, text: str, only: Collection[str] | None = None) -> list[dict]:
+        """Find identifiers in the text and say what each refers to (or that it could not be resolved). `only`:
+        just those, by the words found or the ID."""
 
         async def one(f: dict) -> dict:
             pat, groups = f.pop("_pattern"), f.pop("_groups")
@@ -161,6 +172,9 @@ class IdentifierFinder:
                 except Exception as exc:  # one bad lookup must not sink the rest
                     refers = None
                     f.setdefault("warnings", []).append(f"{step.get('via')}: {type(exc).__name__}")
+                    f.setdefault("failed", []).append(
+                        {"source": self._source_of(step, f["id"]), "error": type(exc).__name__}
+                    )
                 if refers:
                     break
             f["refers_to"] = refers
@@ -173,4 +187,5 @@ class IdentifierFinder:
             return f
 
         # All at once, in text order; each service still paces its own requests.
-        return list(await asyncio.gather(*(one(f) for f in self.find(text))))
+        wanted = [f for f in self.find(text) if only is None or f.get("found") in only or f.get("id") in only]
+        return list(await asyncio.gather(*(one(f) for f in wanted)))

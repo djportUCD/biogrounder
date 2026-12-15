@@ -302,6 +302,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except KeyError as exc:
                 raise HTTPException(404, "run not found") from exc
 
+        @r.post("/runs/{run_id}/retry")
+        async def retry_run(run_id: str, wait_seconds: float = 30) -> dict:
+            """Ask again the outside lookups of a saved run that got no answer (failed_lookups with redo 'retry').
+            No model is asked; what it chose is kept."""
+            try:
+                return await engine().retry_run(run_id, min(max(wait_seconds, 0), 120))
+            except KeyError as exc:
+                raise HTTPException(404, "run not found") from exc
+
         @r.get("/runs/{run_id}/kgx")
         def run_kgx(run_id: str) -> dict:
             """The run as a KGX knowledge graph (Biolink nodes and edges, with provenance)."""

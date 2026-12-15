@@ -11,6 +11,7 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
 - [Confidence, checks and review](#confidence-checks-and-review)
 - [Literature connections](#literature-connections)
 - [Looking into one run](#looking-into-one-run)
+- [Asking again what did not answer](#asking-again-what-did-not-answer)
 - [The outside text scan](#the-outside-text-scan)
 - [Learning](#learning)
 - [Knowledge folders and new releases](#knowledge-folders-and-new-releases)
@@ -27,7 +28,8 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
 3. **A failure is said, not hidden.** A service that did not answer should never look like "no such term"
    or "no connection". A failed main search or ID check sends the run to review, because the IDs may be wrong.
    A failed extra (a helper source, codes and links from Monarch, literature connections) is said in the run's
-   `notes` and does not: the IDs are as good as they were, and only something around them is missing.
+   `notes` and does not: the IDs are as good as they were, and only something around them is missing. Each
+   failure is also listed in `failed_lookups`, so it can be [asked again](#asking-again-what-did-not-answer).
 4. **A person's verdict wins.** Nothing learned automatically overrides a confirmed or rejected entry.
 5. **Evidence is shown.** Each term says whether the text names it, how it matched and why it was chosen,
    so a reader can disagree.
@@ -187,6 +189,20 @@ A wrong or empty answer can come from the search (the right term was never offer
 and not chosen) or from an outage. The saved run shows the result and not which of these it was, and asking again may
 not give the same answer. A [record](REFERENCE.md#a-record-of-one-run) keeps the model's requests and replies and
 every lookup as they happened. It is off by default, because it holds the whole text several times over.
+
+## Asking again what did not answer
+
+Most of what an outage leaves out can be asked for again without the model, because the model's part is done: it
+chose the IDs, and an ID check, Monarch's codes and links, equivalent IDs, what an ID written in the text refers to,
+the text annotators and the literature connections only look up what it chose. `retry` asks only those that failed,
+and keeps everything else in the run as it was. An ID that could not be checked is checked as the model chose it,
+with everything a term gets; it can still turn out obsolete or not found. The answers are taken into the run as it is
+when they arrive, so a review or a correction made meanwhile is kept.
+
+A failed search is different. The model chose from the candidates the search gave, so a candidate that was missing
+was never offered to it. Searching again now would change nothing the model saw, so those failures say
+`analyze again`. The same goes for the orthology lookup for counterpart genes, which labels the model's choice in
+light of the candidates.
 
 ## The outside text scan
 

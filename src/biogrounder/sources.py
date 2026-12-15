@@ -2177,6 +2177,7 @@ class SourceRegistry:
         annotator is not asked: only what it found for this text earlier, and kept, is given."""
         hints: list[Hint] = []
         notes: list[str] = []
+        failed: list[dict] = []
         annotators = [
             (sid, a) for sid, a in self._annotators() if not (fast_only and a.slow) and not (slow_only and not a.slow)
         ]
@@ -2191,6 +2192,12 @@ class SourceRegistry:
         for (sid, _), res in zip(annotators, results, strict=False):
             if isinstance(res, BaseException):
                 notes.append(str(res) if isinstance(res, SourceError) else f"{sid}: {type(res).__name__}")
+                failed.append(
+                    {
+                        "source": sid,
+                        "error": (str(res) if isinstance(res, SourceError) else "")[:200] or type(res).__name__,
+                    }
+                )
             elif res is None:
                 notes.append(
                     f"{sid}: this text has no kept scan, and an analysis does not queue one "
@@ -2203,6 +2210,8 @@ class SourceRegistry:
         out: dict = {"annotators": used, "hints": [h.model_dump() for h in hints]}
         if notes:
             out["warnings"] = notes
+        if failed:
+            out["failed"] = failed
         if not used and not (fast_only or slow_only):
             out["note"] = "No text annotator is active." + (
                 f" {', '.join(inactive)} needs an API key: ask a person to run "

@@ -66,6 +66,7 @@ client knows the shape of each answer in advance.
 | `get_scan_result` | `GET /sources/scan/{scan_id}` | Collect a background scan (PubTator3 often takes 1–3 minutes) |
 | `scan_many_texts` | `POST /sources/scan-many` | Queue many texts for the text scan in one job; each text's result is kept on its own. No model is asked |
 | `complete_run_from_scan` | `POST /runs/{id}/scan` | Take a scan that finished after the analysis into its saved run: support, possibly missed terms and status are updated. No model is asked |
+| `retry_failed_lookups` | `POST /runs/{id}/retry` | Ask again the outside lookups of a saved run that got no answer (see [what did not answer](#what-did-not-answer)). No model is asked |
 | `request_api_key` | `GET /sources/{id}/key-help` | How a person turns on a source that needs a key |
 | `learn_term` | `POST /learn` | Teach it: "*this phrase* means *this ID*" |
 | `lookup_dictionary` | `GET /dictionary/lookup?phrase=…` | What the dictionary knows about a phrase |
@@ -118,6 +119,7 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
 | `scan-many` | Queue many texts (files, or `--json` with a list) for the outside text scan in one job; each text's result is kept |
 | `complete` | Take the finished outside text scan into a saved run, without asking the model again |
+| `retry` | Ask again the outside lookups of saved runs that got no answer, without the model: `retry RUN_ID ...`, or `retry --all` for every saved run with one |
 | `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
 | `validate`, `schemas` | Check the knowledge files; write their JSON Schemas |
 | `export` | A saved run as KGX, a GA4GH Phenopacket or OMOP rows |
@@ -144,11 +146,12 @@ For a script that runs many texts: try again after 3 or 4, and not after 2 or 5 
 | 4 | An outside source failed. If an answer was printed, it is incomplete | yes |
 | 5 | The model is not set up (no model, a missing or rejected key, an unknown model name), or will not take this text (too long, declined) | no |
 
-With `analyze` and `refer`, code 4 means that a main search or an ID check got no answer (`incomplete: true` in the
-run). The answer is still printed and saved as a run; analyzing again makes a new one and asks the model again.
+With `analyze` and `refer`, code 4 means that a main search, an ID check or the lookup of an ID written in the text
+got no answer (`incomplete: true` in the run). The answer is still printed and saved as a run. `retry` asks those
+sources again without the model; with `retry`, code 4 means a source still did not answer.
 Answers are printed to standard output, and errors to standard error. `biogrounder --help` lists the codes.
 
-Codes 3 and 4 come from `analyze`, `refer`, `complete`, `identify`, `ground`, `lookup`, `ask`, `connect`,
+Codes 3 and 4 come from `analyze`, `refer`, `complete`, `retry`, `identify`, `ground`, `lookup`, `ask`, `connect`,
 `neighbours`, `scan-many` and `llm models`. `check`, `consistency`, `score` and `evaluate` judge answers: they exit
 with 0 when they could run, and say in their output what could not be checked.
 
@@ -232,7 +235,31 @@ listed once. A correction to a cell line changes the species taken from it.
 
 When the source is given, it alone decides which species' genes count as the text's own for `counterpart_of`.
 
-`incomplete` is `true` when a main search or an ID check got no answer, so analyzing the text again may give more.
+### What did not answer
+
+`failed_lookups` lists each outside lookup that got no answer, and `failed_sources` names those sources once each:
+
+| Field | Meaning |
+|---|---|
+| `source` | The service, by its ID in `biogrounder sources`: `ols`, `mygene`, `monarch`, `pubtator`, `bioportal`, ... |
+| `step` | What it was for (below) |
+| `about` | The phrase, ID or text it was asked about |
+| `error`, `missing` | What went wrong, and what may be missing from the run because of it |
+| `redo` | `retry`: `biogrounder retry` asks again without the model. `analyze again`: only a new analysis can use the answer |
+
+| `step` | `redo` |
+|---|---|
+| `search` (a main search), `helper search`, `shorter-phrase search`, `counterparts` | `analyze again` |
+| `id check`, `equivalent IDs`, `codes and links`, `curated links`, `ID in text`, `source organism`, `text annotator`, `text scan`, `literature connections` | `retry` |
+
+`incomplete` is `true` when a `search`, an `id check` or an `ID in text` failed, so an ID may be missing or not the
+best one. A retry answers with what is `answered` now, what is `still_failing` (try later), what
+`needs_new_analysis`, and what is `no_longer_in_run` (a person corrected that term since). What the model chose is
+kept. In a run a person reviewed, the review stands: an ID they confirmed is not changed, and what checking it again
+found is said in `notes`. A text scan failure stays listed while no text annotator is active. Runs from before 0.3.8
+have `failed_lookups: null`; `retry` says so, and `complete` and `connect --run` keep their notes.
+
+With several runs, or `--all`, a run that cannot be read is listed under `errors` and the others are still retried.
 
 **What made a run.** Each run names its `biogrounder_version`, its model (`brain`, and `model_served` as the server
 named it) and a `knowledge_fingerprint` with five parts: `config`, `sources`, `guidelines`, `examples` and

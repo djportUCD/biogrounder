@@ -64,7 +64,8 @@ Relations are the connection points: short subject-predicate-object statements s
 For a method, experiment or model, say in `source_organisms` what its own biological material comes from, \
 and copy the words of the text that say so: the organism its cells, tissue, organs or blood are taken from, \
 the animals the method itself uses ("the zebrafish embryo test", "ob/ob mice"), and each named cell line it \
-uses (organism empty when the text does not say the line's species; the quote is the line's name). Being \
+uses (organism empty when the text does not say the line's species; the quote is the line's name). Copy the \
+words exactly; where they are apart in the text, give each span and join them with " … ". Being \
 named is not enough: an organism or cell line the method replaces, is compared with or is meant to predict \
 for is not a source, and neither is one that only a reagent (an antibody, a serum, an enzyme) comes from. \
 "Replaces the mouse skin test", "replaces the A549 assay" and "goat anti-mouse IgG" name no source; \

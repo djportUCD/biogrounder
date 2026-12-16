@@ -14,6 +14,10 @@ from .test_hidden_failures import DOWN, MONARCH, TEXT, about, analyze
 @pytest.fixture(autouse=True)
 def own_knowledge_folder(knowledge_dir):
     """Each test in a folder of its own: confirming a run writes the dictionary."""
+    # These tests are about the retry: the fake text's 'DMD', which an annotator also reads as the gene, would
+    # send every run to review.
+    with (knowledge_dir / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write("\nreview_possibly_missed: false\n")
     return knowledge_dir
 
 

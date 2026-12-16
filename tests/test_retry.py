@@ -17,6 +17,10 @@ from .test_run_record import exit_code
 
 @pytest.fixture(autouse=True)
 def own_knowledge_folder(knowledge_dir):
+    # These tests are about the retry: the fake text's 'DMD', which an annotator also reads as the gene, would
+    # send every run to review.
+    with (knowledge_dir / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write("\nreview_possibly_missed: false\n")
     return knowledge_dir
 
 

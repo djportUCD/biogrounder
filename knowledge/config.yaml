@@ -193,6 +193,10 @@ literature:
 contribute:
   repository: djportUCD/biogrounder
 
+# A term the outside text annotators found that the run does not have (possibly_missed) sends the run to review.
+# false: it is only listed.
+review_possibly_missed: true
+
 # Terms an ontology marks as not for annotation, usually as too general (GO's gocheck_do_not_annotate subset:
 # 'cellular process'). A chosen one is sent to review. Each is matched as part of a subset's name, ignoring case and
 # punctuation.

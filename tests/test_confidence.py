@@ -74,6 +74,7 @@ def _analyze(answers: list[dict], text: str = SAID, reading: dict = READING, pre
     return run(go()), fake
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_a_term_the_text_does_not_name_is_read_back_and_judged_again(checking, fake_services):
     # 'Muscle weakness' is not in the text, so the choice rests on the model alone: it gets a second look.
     res, fake = _analyze([READING, CHOICE, _verdict("exact", "loss of power")])
@@ -110,6 +111,7 @@ def test_a_term_the_text_does_not_name_is_read_back_and_judged_again(checking, f
     assert any("gave no verdict for 1 term(s) (HP:0001324)" in n for n in res.notes)
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_a_named_term_is_not_checked_and_a_failed_check_is_said(checking, fake_services):
     named = "The boy had muscle weakness."
     reading = READING | {"mentions": [_mention("muscle weakness", "phenotype", "muscle weakness")]}

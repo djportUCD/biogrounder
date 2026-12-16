@@ -267,6 +267,7 @@ def test_the_backward_check_can_have_a_time_limit_of_its_own(checking, fake_serv
         assert res.annotations[0].backward_check == "exact"
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_the_backward_check_may_quote_a_phrase_said_across_a_list(checking, fake_services):  # noqa: F811
     text = "The boy had a loss of grip and power."
 
@@ -347,6 +348,7 @@ def test_a_saved_run_takes_in_its_finished_scan_without_the_model(knowledge_dir,
     assert queue.submitted == [TRIAL_TEXT] and len(fake.requests) == 2  # queued once; the model asked no more
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_a_term_the_scan_found_is_supported_and_one_it_alone_found_is_listed(checking, fake_services):  # noqa: F811
     found = [
         {"text": "weak legs", "curie": "HP:0001324", "label": "Muscle weakness", "source": "pubtator_text"},

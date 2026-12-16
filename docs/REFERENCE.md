@@ -119,7 +119,7 @@ Most commands print JSON. Run `biogrounder <command> --help` for its options.
 | `check`, `consistency` | The backward check; do the terms agree with curated knowledge |
 | `scan-many` | Queue many texts (files, or `--json` with a list) for the outside text scan in one job; each text's result is kept |
 | `complete` | Take the finished outside text scan into a saved run, without asking the model again |
-| `retry` | Ask again the outside lookups of saved runs that got no answer, without the model: `retry RUN_ID ...`, or `retry --all` for every saved run with one |
+| `retry` | Ask again the outside lookups of saved runs that got no answer, without the model: `retry RUN_ID ...`, or `retry --all` for every saved run with one, and every `auto` run with possibly missed terms (it is sent to review) |
 | `score`, `evaluate` | Score an answer against a worked example; score the server's model on all of them |
 | `validate`, `schemas` | Check the knowledge files; write their JSON Schemas |
 | `export` | A saved run as KGX, a GA4GH Phenopacket or OMOP rows |
@@ -204,6 +204,7 @@ Each annotation is one term with its ID:
 | `codes`, `xrefs` | Codes in other systems; equivalent IDs |
 | `related` | Curated links: the genes that cause a disease, a cell line's origin, treatments |
 | `counterpart_of` | The text's own species and gene, when the gene shown is its human or mouse counterpart |
+| `other_counterparts` | The text's gene in the other species genes are searched in: as good a stand-in as the one shown, which a model picks between at random. Choose the one you need (the mouse gene for mouse models) |
 | `rationale` | Why it was chosen |
 
 The run around them has a `run_id` and a `status`:
@@ -222,7 +223,8 @@ come from: the organisms they are taken from, the animals the method itself uses
 | `organism`, `quote` | The organism as the text names it, and the words of the text that say the material comes from it |
 | `basis` | `stated`: the text names the organism. `cell line`: the method uses a cell line, and the species is the one its Cellosaurus record gives (`cell_line`) |
 | `curie`, `label` | Its NCBITaxon ID, when one names it |
-| `quote_in_text` | `false` when those words are not in the text word for word; a note says so too |
+| `quote_in_text` | `false` when those words are not in the text word for word; a note says so too. Words that are apart in the text are given as spans joined by "…", and each must be there |
+| `spans_not_in_text` | The spans that are not in the text, when `quote_in_text` is `false` |
 
 A note also says when the words do not name the organism. Common words for a laboratory species ("murine", "mice",
 "porcine", "Homo sapiens") mean that species; another organism gets the ID a search names exactly. Each species is
@@ -271,7 +273,9 @@ phrase. Runs from before 0.3.7 have neither.
 `notes` holds what is worth knowing without being a reason for review, such as a phrase left without an
 ID. A note that starts with `lookup failed:` or `literature connections:` names a source that did not answer and
 what may be missing. `find_literature_connections` for the run asks PubTator3 again, and takes its note back when
-it answers. `possibly_missed` lists terms the outside text annotators found that the answer does not have.
+it answers. `possibly_missed` lists terms the outside text annotators found that the answer does not have, and
+sends the run to review: a person should look, as most are real terms the answer left out. A term the run has
+under another ID (an equivalent or a code) is not listed.
 
 A cell line's origin is what Cellosaurus records. A site it was `derived from` has a `site_type`:
 `Metastatic` means the line grew from a metastasis found there (BeWo, a placental line, from one in the
@@ -375,7 +379,9 @@ Settings in `config.yaml`: `review_threshold`; `review_ungrounded` (`true` sends
 phrase has no ID); `check_unnamed_terms` (`false` skips the backward check, which costs one model call for a
 text with unnamed terms); `check_timeout_seconds` (a limit for that call; past it the answer stands unchecked
 and a note says so); `not_for_annotation` (the subsets that mean "do not annotate with this"; `[]` turns the check
-off); `kind_branches` (for each kind and prefix, the term its terms must come under; `{}` turns the check off).
+off); `kind_branches` (for each kind and prefix, the term its terms must come under; `{}` turns the check off);
+`review_possibly_missed` (`false`: a term the annotators found and the run does not have is listed, not sent to
+review).
 
 ### Reading the confidence report
 

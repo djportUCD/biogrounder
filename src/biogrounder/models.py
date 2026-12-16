@@ -128,7 +128,14 @@ class SourceOrganism(SaidSource):
     )
     curie: str | None = Field(default=None, description="Its NCBITaxon ID, when one names it.")
     label: str | None = None
-    quote_in_text: bool = Field(default=True, description="Whether `quote` is in the text word for word.")
+    quote_in_text: bool = Field(
+        default=True,
+        description="Whether `quote` is in the text word for word. A quote may join several spans with an "
+        "ellipsis ('cells from … mice'): each must be there.",
+    )
+    spans_not_in_text: list[str] = Field(
+        default_factory=list, description="The spans of `quote` that are not in the text, when some are."
+    )
     cell_line: str | None = Field(default=None, description="The cell line's ID, for basis 'cell line'.")
 
 
@@ -283,6 +290,11 @@ class Annotation(BaseModel):
         "the text names a species genes are not searched in (gene_species in config.yaml), and this is that "
         "species' gene, paired with the chosen one by a published orthology source. Empty: not a counterpart, or "
         "not confirmed as one (a note then says so).",
+    )
+    other_counterparts: list[Counterpart] = Field(
+        default_factory=list,
+        description="The text's own gene in the other species genes are searched in: each is as much its "
+        "counterpart as the one chosen (which of them a model picks means nothing).",
     )
     alternatives: list[str] = Field(default_factory=list, description="Other plausible CURIEs considered.")
     sources: list[str] = Field(default_factory=list, description="Which services offered the chosen ID.")
@@ -448,10 +460,13 @@ class AnalysisResult(BaseModel):
                 entry["related"] = a.related
             if a.counterpart_of:  # not the text's own gene: its counterpart in a species that is searched
                 entry["counterpart_of"] = [c.model_dump() for c in a.counterpart_of]
+                if a.other_counterparts:
+                    entry["other_counterparts"] = [c.model_dump() for c in a.other_counterparts]
             out.setdefault(cat, []).append(entry)
         if self.source_organisms is not None:
             out["source organism"] = [
-                s.model_dump(exclude={"quote_in_text"} if s.quote_in_text else set()) for s in self.source_organisms
+                s.model_dump(exclude={"quote_in_text", "spans_not_in_text"} if s.quote_in_text else set())
+                for s in self.source_organisms
             ] or [{"organism": "not stated"}]
         if self.identifiers_in_text:
             out["identifiers written in the text"] = [

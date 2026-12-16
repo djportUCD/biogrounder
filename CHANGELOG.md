@@ -4,6 +4,29 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+### Changed
+
+- A source organism's quote may be several spans of the text joined by "…" ("cells … from bovine ovaries").
+  Each must be in the text; spacing and punctuation do not count. When one is not, `spans_not_in_text` names
+  it. A term's quoted evidence is read the same way.
+- A run with `possibly_missed` terms goes to review: before, it could stay `auto` with a term the annotators
+  found and the answer lacked. A term the run has under an equivalent ID or a code is no longer listed. `retry`
+  settles this for the IDs the run has now, also in a run with nothing to redo (no lookup is asked), and
+  `retry --all` takes in every saved `auto` run with possibly missed terms. `review_possibly_missed: false` in
+  `config.yaml` lists them only.
+- A gene given as the counterpart of the text's own gene names that gene's counterpart in every species genes
+  are searched in (`other_counterparts`), not only the one a model happened to pick: the mouse gene for rat
+  Bsep, beside the human one. A correction of the gene updates the list.
+- The README and the package name the work BioGrounder was built for: NAM Testing at UC Davis
+  (namtesting.org) and findNAMs (findnams.org).
+
+### Upgrading
+
+- `review_possibly_missed` reaches a knowledge folder you keep elsewhere when you run `biogrounder
+  update-knowledge` in it. Saved runs with possibly missed terms go to review when retried or completed again.
+
 ## 0.3.9 (2026-12-15)
 
 ### Added

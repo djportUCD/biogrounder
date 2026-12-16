@@ -163,6 +163,13 @@ def is_searched(taxon: int, gene_species: str) -> bool:
     return bool(searched & by_name)
 
 
+def searched_taxa(gene_species: str) -> list[int]:
+    """The animals genes are searched in, by taxon, in the order gene_species names them."""
+    order = [s.strip().lower() for s in gene_species.split(",") if s.strip()]
+    found = [t for t in _SCIENTIFIC if is_searched(t, gene_species)]
+    return sorted(found, key=lambda t: next((n for n, o in enumerate(order) if is_searched(t, o)), len(order)))
+
+
 def not_searched(named: dict[int, Species], gene_species: str) -> list[Species]:
     """Those of the named species, animals only, that genes are not searched in."""
     return [s for s in named.values() if s.taxon in _SCIENTIFIC and not is_searched(s.taxon, gene_species)]

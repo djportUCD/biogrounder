@@ -209,6 +209,9 @@ ORTHOLOGS = {
     ("27413", "10116"): {"gene_id": "83569", "symbol": "Abcb11", "tax_id": "10116", "taxname": "Rattus norvegicus"},
     ("8647", "10116"): {"gene_id": "83569", "symbol": "Abcb11", "tax_id": "10116", "taxname": "Rattus norvegicus"},
     ("27413", "9823"): {"gene_id": "100518154", "symbol": "ABCB11", "tax_id": "9823", "taxname": "Sus scrofa"},
+    # The rat gene's own counterparts in the species genes are searched in.
+    ("83569", "9606"): {"gene_id": "8647", "symbol": "ABCB11", "tax_id": "9606", "taxname": "Homo sapiens"},
+    ("83569", "10090"): {"gene_id": "27413", "symbol": "Abcb11", "tax_id": "10090", "taxname": "Mus musculus"},
 }
 
 
@@ -845,3 +848,12 @@ class FakeAnthropic:
             api_key="test-key",
             http_client=anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(self.handler)),
         )
+
+
+@pytest.fixture
+def missed_listed_only(knowledge_dir):
+    """For a test about something else: a term an annotator found and the run lacks is listed, not a reason for
+    review (the fake BioPortal finds 'DMD' in any text)."""
+    with (knowledge_dir / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write("\nreview_possibly_missed: false\n")
+    return knowledge_dir

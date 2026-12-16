@@ -62,6 +62,7 @@ def test_nothing_is_said_when_every_source_answers(fake_services):
     assert not about(res.notes, "did not answer")
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_a_failed_connection_lookup_is_not_no_connection(fake_services):
     fake_services.get(url__regex=PUBTATOR + "entity/autocomplete/.*").mock(return_value=DOWN)
     res = analyze()

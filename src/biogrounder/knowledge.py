@@ -499,14 +499,20 @@ class KnowledgeStore:
         return AnalysisResult.model_validate(json.loads(p.read_text(encoding="utf-8")))
 
     def runs_to_retry(self) -> list[str]:
-        """The saved runs with a lookup that got no answer and that a retry can redo, oldest first."""
+        """The saved runs with a lookup that got no answer and that a retry can redo, and those marked `auto`
+        that hold possibly missed terms (saved before those were a review reason), oldest first."""
         out = []
+        missed = bool(self.config.get("review_possibly_missed", True))  # off: they are only listed
         for p in sorted(self.runs_dir.glob("*.json")) if self.runs_dir.exists() else []:
             try:
                 r = json.loads(p.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if isinstance(r, dict) and any(f.get("redo") == "retry" for f in r.get("failed_lookups") or []):
+            if not isinstance(r, dict):
+                continue
+            if any(f.get("redo") == "retry" for f in r.get("failed_lookups") or []) or (
+                missed and r.get("status") == "auto" and r.get("possibly_missed")
+            ):
                 out.append(r.get("run_id") or p.stem)
         return out
 

@@ -119,6 +119,7 @@ def _analyze(text: str = TEXT, reading: dict = READING, choice: dict = CHOICE, p
     return run(go())
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_describing_words_duplicates_and_placeholders(knowledge_dir, fake_services, monkeypatch):
     monkeypatch.setitem(conftest.TERMS, "CL:0000182", HEPATOCYTE)
     res = _analyze()

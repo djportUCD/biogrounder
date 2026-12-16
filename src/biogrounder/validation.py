@@ -155,7 +155,7 @@ def text_support(
         return "label"
     if any(_names(text, t, s) for s in synonyms if len(norm(s)) > 2):
         return "synonym"
-    if evidence and _contains(t, evidence):
+    if evidence and spans_of(evidence) and all(_contains(t, s) for s in spans_of(evidence)):
         return "quote"
     if implied:
         return "implied"
@@ -165,6 +165,21 @@ def text_support(
 def in_text(text: str, phrase: str) -> bool:
     """Is this phrase in the text, word for word (after the same folding)?"""
     return _contains(norm(text), phrase)
+
+
+_ELLIPSIS = re.compile(r"\s*(?:\u2026|\.\.\.+|\[\s*\.\.\.\s*\])\s*")  # 'span … span', 'span ... span', '[...]'
+
+
+def spans_of(quote: str) -> list[str]:
+    """The spans a quote is made of: one, or several joined by an ellipsis where words were left out."""
+    return [s.strip(" ,;") for s in _ELLIPSIS.split(quote) if s.strip(" ,;")]
+
+
+def spans_not_in(text: str, quote: str) -> list[str]:
+    """The spans of a quote that are not in the text word for word: none when it is. Punctuation and spacing
+    do not count ('cells , from mice' is 'cells, from mice')."""
+    folded = norm(text)
+    return [s for s in spans_of(quote) if not _contains(folded, s)]
 
 
 # Strongest first. 'annotator' is set by the pipeline when an outside text annotator found the same ID.

@@ -43,6 +43,7 @@ from .species import (
     gene_species_of,
     not_searched,
     scientific_name,
+    searched_taxa,
     species_of,
     taxa_in,
     taxon_named,
@@ -57,6 +58,8 @@ from .validation import (
     in_text,
     norm,
     score_example,
+    spans_not_in,
+    spans_of,
     summarize,
     text_support,
     unsupported_reason,
@@ -296,7 +299,7 @@ class Engine:
         found = {_hint_key(h): h for h in fast.get("hints", []) + slow.get("hints", [])}
         new = [h for k, h in found.items() if k not in known]
         rejected = {e.curie for e in self.store.entries_in_text(run.text) if e.status == "rejected"}
-        _take_in_scan(run, run.outside_annotations + new, rejected)
+        _take_in_scan(run, run.outside_annotations + new, rejected, self._review_missed(), self._code_systems())
         # What an earlier attempt said of the scan is replaced by what is true now.
         waited = any(n.startswith(SCAN_NOTE) for n in run.notes)
         run.notes = [n for n in run.notes if not n.startswith(SCAN_NOTE)]
@@ -532,7 +535,9 @@ class Engine:
             *_scan_failures(late, "text scan"),
         ]
         _settle(result)
-        _take_in_scan(result, fast.get("hints", []) + late.get("hints", []), rejected)
+        _take_in_scan(
+            result, fast.get("hints", []) + late.get("hints", []), rejected, self._review_missed(), self._code_systems()
+        )
         _flag_no_ids(result)
         result.status = "needs_review" if result.review_reasons else "auto"
         steps = ("read", "retrieve", "choose", "verify")
@@ -611,6 +616,8 @@ class Engine:
         listed = run.failed_lookups
         todo = [f for f in listed or [] if f.redo == "retry"]
         if not todo:
+            if self._settle_missed(run):  # nothing to ask again, but what was possibly missed is said as it is now
+                self.store.save_run(run)
             if listed is None:
                 note = (
                     "This run was saved before failed lookups were listed (0.3.8), so only its notes say what "
@@ -673,9 +680,7 @@ class Engine:
             run.failed_lookups = [f for f in run.failed_lookups if not (f.redo == "retry" and f.step in redone)]
             run.failed_lookups += again
             _settle(run)
-        if run.status != "reviewed":  # a person's review is not undone
-            _flag_no_ids(run)
-            run.status = "needs_review" if run.review_reasons else "auto"
+        self._settle_missed(run)
         self.store.save_run(run)
         gone = [f for f in todo if f.about in dropped]
         return out | _retry_answer(run, todo, gone)
@@ -812,6 +817,44 @@ class Engine:
             f"{_said_kind(ann.kind)} terms: it may be another kind of thing (in HP, a mode of inheritance or a "
             "frequency is not a phenotype)"
         )
+
+    def _settle_missed(self, run: AnalysisResult) -> bool:
+        """What the annotators found and the run has not, for the IDs the run has now, and the status that
+        follows: a run saved before this was a review reason is put right. A person's review is not undone.
+        Asks nothing outside. Says whether the run changed."""
+        if run.status == "reviewed":
+            return False
+        before = (run.status, list(run.review_reasons), list(run.possibly_missed))
+        rejected = {e.curie for e in self.store.entries_in_text(run.text) if e.status == "rejected"}
+        _take_in_scan(run, run.outside_annotations, rejected, self._review_missed(), self._code_systems())
+        _flag_no_ids(run)
+        run.status = "needs_review" if run.review_reasons else "auto"
+        return (run.status, run.review_reasons, run.possibly_missed) != before
+
+    async def _other_counterparts(self, genes: list[Annotation], gaps: list[FailedLookup] | None) -> None:
+        """The text's gene has a counterpart in each species genes are searched in: name them all, so that the
+        one chosen is not mistaken for the only one ('Bsep' in rat: the human and the mouse gene alike)."""
+        for a in genes:
+            a.other_counterparts = []
+        own = list(dict.fromkeys(c.gene for a in genes for c in a.counterpart_of))
+        if not own:
+            return
+        searched = str(self.store.config.get("gene_species", "human,mouse"))
+        same, why = await self.sources.counterparts(own, searched_taxa(searched))
+        if why and gaps is not None:
+            lost = "the text's gene in the other searched species is not named"
+            gaps += [_failed("ncbi_orthologs", "counterparts", g, why, lost) for g in own if g not in same]
+        for a in genes:
+            theirs = [c for o in a.counterpart_of for c in same.get(o.gene, []) if c.gene != a.curie]
+            a.other_counterparts = list({c.gene: c for c in theirs}.values())
+
+    def _code_systems(self) -> dict:
+        return self.store.config.get("code_systems") or {}
+
+    def _review_missed(self) -> bool:
+        """config.yaml review_possibly_missed: does a term the annotators found and the run has not send the run
+        to review?"""
+        return bool(self.store.config.get("review_possibly_missed", True))
 
     def _slow_annotator(self) -> str:
         """The ID of the slow text annotator, for a scan that did not answer in time."""
@@ -1079,9 +1122,23 @@ class Engine:
                 (a for a in lines if quote and any(in_text(quote, m) for m in (a.mention, *a.other_mentions) if m)),
                 None,
             )
-            found = SourceOrganism(organism=organism, quote=quote, quote_in_text=bool(quote) and in_text(text, quote))
+            missing = spans_not_in(text, quote) if quote else []
+            found = SourceOrganism(
+                organism=organism,
+                quote=quote,
+                quote_in_text=bool(spans_of(quote)) and not missing,
+                spans_not_in_text=missing,
+            )
             if not found.quote_in_text:
-                notes.append(f"source organism '{organism or quote}': these words are not in the text ('{quote}')")
+                where = (
+                    "these words are"
+                    if len(spans_of(quote)) < 2
+                    else f"{len(missing)} of its {len(spans_of(quote))} spans are"
+                )
+                notes.append(
+                    f"source organism '{organism or quote}': {where} not in the text "
+                    f"({'; '.join(repr(s) for s in missing) or repr(quote)})"
+                )
             if organism:
                 taxon = taxon_named(organism)
                 if taxon is not None:
@@ -1155,6 +1212,9 @@ class Engine:
         for a in foreign:
             a.counterpart_of = found.get(a.curie or "", [])
             a._of_another_species = True
+        # The text's gene has a counterpart in each species genes are searched in: name them all, so that the
+        # one chosen is not mistaken for the only one ('Bsep' in rat: the human and the mouse gene alike).
+        await self._other_counterparts(foreign, gaps)
         offered = {c.curie: c for g in groundings for c in g.candidates if c.counterpart_of}
         return _species_notes(annotations, gene_species, set(found), why, offered, about)
 
@@ -1803,6 +1863,7 @@ class Engine:
                         taxa = {int(p.taxon.split(":")[1]) for p in pairs}
                         ann.counterpart_of = (await self.sources.counterparts([ann.curie], taxa))[0].get(ann.curie, [])
                         if ann.counterpart_of:
+                            await self._other_counterparts([ann], None)
                             searched = str(self.store.config.get("gene_species", "human,mouse"))
                             run.notes.append(_counterpart_note(ann, searched))
                     ann.rationale = f"[curator] {c.note}".strip()
@@ -2436,7 +2497,7 @@ def _leave_the_others(run: AnalysisResult, ann: Annotation, threshold: float = 0
 
 def _drop_counterpart(run: AnalysisResult, ann: Annotation, curie: str | None) -> None:
     """The gene that was the counterpart of the text's own is no longer the annotation's: nor is what was said of it."""
-    ann.counterpart_of = []
+    ann.counterpart_of, ann.other_counterparts = [], []
     run.notes = [n for n in run.notes if not n.startswith(f"'{ann.mention}' -> {curie} is the ")]
 
 
@@ -2782,6 +2843,15 @@ def _hint_key(h: dict) -> tuple:
 
 
 UNNAMED_NOTE = "chosen term(s) are not named in the text"
+MISSED_NOTE = "possibly missed"  # how a review reason speaks of terms the annotators found and the run has not
+
+
+def _id_key(curie: str) -> str:
+    """An ID compared across the ways it is written: 'MESH:D020388', 'MeSH:D020388', 'mesh:D020388'."""
+    prefix, _, local = curie.partition(":")
+    return f"{''.join(c for c in prefix.lower() if c.isalnum())}:{local.strip().lower()}"
+
+
 NO_IDS = "no term was given an ID"
 
 
@@ -2833,14 +2903,42 @@ def _flag_no_ids(result: AnalysisResult) -> None:
     result.status = "needs_review"
 
 
-def _take_in_scan(result: AnalysisResult, hints: list[dict], rejected: Collection[str] = ()) -> None:
+def _take_in_scan(
+    result: AnalysisResult,
+    hints: list[dict],
+    rejected: Collection[str] = (),
+    review: bool = True,
+    systems: dict | None = None,
+) -> None:
     """Set what the outside text annotators found beside what the run chose: the terms it did not choose are
-    possibly missed (unless a person rejected that ID for a phrase of this text), and a chosen term an
-    annotator found in this text has support its own names did not give."""
+    possibly missed (unless a person rejected that ID for a phrase of this text, or the run has it under
+    another ID: an equivalent or a code), and a chosen term an annotator found in this text has support its own
+    names did not give. With `review`, a possibly missed term sends the run to review: a person should look."""
     result.outside_annotations = hints
     grounded = {a.curie for a in result.annotations if a.curie} | set(rejected)
-    missed = [h for h in hints if h["curie"] not in grounded and ":?" not in h["curie"]]
+    same = {_id_key(x) for a in result.annotations if a.curie for x in [a.curie, *a.xrefs]}
+    # codes are kept by system name ('Disease Ontology'); config.yaml code_systems gives its prefixes ('DOID')
+    same |= {
+        _id_key(f"{name}:{v}")
+        for a in result.annotations
+        for system, vs in a.codes.items()
+        for name in [system, *((systems or {}).get(system) or [])]
+        for v in vs
+    }
+    same |= {_id_key(i["id"]) for i in result.identifiers_in_text if i.get("id")}  # written in the text: listed there
+    missed = [
+        h for h in hints if h["curie"] not in grounded and ":?" not in h["curie"] and _id_key(h["curie"]) not in same
+    ]
     result.possibly_missed = list({h["curie"]: h for h in missed}.values())[:30]
+    result.review_reasons = [r for r in result.review_reasons if not r.startswith(MISSED_NOTE)]
+    review = review and result.status != "reviewed"  # a person's review is not reopened
+    if review and result.possibly_missed and any(a.curie for a in result.annotations):  # none: NO_IDS says it
+        found = list(dict.fromkeys(h.get("label") or h["curie"] for h in result.possibly_missed))
+        more = f" and {len(found) - 5} more" if len(found) > 5 else ""
+        result.review_reasons.append(
+            f"{MISSED_NOTE}: the text annotators found {', '.join(found[:5])}{more}, which the run does not have "
+            "(possibly_missed). Add one that was missed with a correction (mention and correct_curie)"
+        )
     found_outside = {h["curie"] for h in hints}
     for a in result.annotations:
         if a.curie in found_outside and a.text_support in ("none", "mention"):
@@ -2910,10 +3008,14 @@ def _pairs(counterparts: list[Counterpart]) -> str:
 
 
 def _counterpart_note(a: Annotation, gene_species: str) -> str:
+    others = ""
+    if a.other_counterparts:
+        named = "; ".join(f"{c.species} {c.symbol} ({c.gene})" for c in a.other_counterparts)
+        others = f" Its counterpart in the other species searched is as good a stand-in: {named} (other_counterparts)."
     return (
         f"'{a.mention}' -> {a.curie} is the {gene_species_of(a.label)} counterpart of the text's own gene, "
         f"{_pairs(a.counterpart_of)} (NCBI ortholog data): genes are searched only in {gene_species} "
-        "(gene_species in config.yaml)."
+        f"(gene_species in config.yaml).{others}"
     )
 
 

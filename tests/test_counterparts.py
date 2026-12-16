@@ -360,4 +360,6 @@ def test_a_correction_to_another_counterpart_is_labelled_too(knowledge_dir, fake
     saved = run(go())
     assert saved.annotations[0].curie == "NCBIGene:8647"
     assert [c.gene for c in saved.annotations[0].counterpart_of] == ["NCBIGene:83569"]
-    assert not any("NCBIGene:27413" in n for n in saved.notes)  # what was said of the gene it had is gone
+    assert not any(n.startswith("'Bsep' -> NCBIGene:27413") for n in saved.notes)  # said of the gene it had: gone
+    # The mouse gene it had is now named as the other species' counterpart of rat Bsep
+    assert [c.gene for c in saved.annotations[0].other_counterparts] == ["NCBIGene:27413"]

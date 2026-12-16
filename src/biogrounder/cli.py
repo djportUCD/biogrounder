@@ -158,7 +158,11 @@ def main(argv: list[str] | None = None) -> None:
     co.add_argument("--record", action="store_true", help=RECORD_HELP)
     rt = sub.add_parser("retry", help="ask again the outside lookups of saved runs that got no answer (no model)")
     rt.add_argument("runs", nargs="*", help="saved run_ids")
-    rt.add_argument("--all", action="store_true", help="every saved run with a lookup a retry can redo")
+    rt.add_argument(
+        "--all",
+        action="store_true",
+        help="every saved run with a lookup a retry can redo, or marked auto with possibly missed terms",
+    )
     rt.add_argument("--wait", type=float, default=30, help="seconds to wait for a text scan that is still running")
     rt.add_argument("--record", action="store_true", help=RECORD_HELP)
     ch = sub.add_parser(

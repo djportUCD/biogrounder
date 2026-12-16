@@ -272,6 +272,13 @@ ontologies and databases are the work of others, and
 cited. Everything fetched stays under its source's licence. Some code systems (SNOMED CT, UMLS, MedDRA,
 DrugBank, KEGG and some ICD uses) need their own licence, so check before you redistribute results.
 
+## Acknowledgements
+
+BioGrounder was built for, and its development supported by, the public work on new approach methodologies
+(NAMs) at [NAM Testing at UC Davis](https://namtesting.org) and [findNAMs](https://findnams.org): grounding
+what a NAM is about, the disease, gene, cells or tissue it models, so that people can find the methods that
+fit the biology they study.
+
 ## Licence
 
 **Academic Research and Education Use Licence 1.1**: see

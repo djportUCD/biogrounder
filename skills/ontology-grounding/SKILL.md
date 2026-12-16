@@ -44,7 +44,7 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
 3. Nothing fits? `list_sources`, then `ask_source` with a helper suited to the concept, then
    `ground_terms` again with a better query.
 4. Say what the method's own cells, tissue or animals come from: `source_organisms`, each organism
-   with the words of the text that say so, and each cell line the method uses (`organism` empty,
+   with the words of the text that say so (spans that are apart joined by " … "), and each cell line the method uses (`organism` empty,
    the quote its name); `[]` when the text does not say. An organism or cell line the method
    replaces ("replaces the mouse test") or that only a reagent comes from ("anti-mouse IgG") is not
    a source. It also decides whose genes the text is about, for counterpart genes.
@@ -63,6 +63,8 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    nothing in the text supports it: look again.
    Read `notes` too: phrases left without an ID, two phrases given one ID, a gene shown for another
    species than the text's. They are told to you, and are not by themselves reasons for review.
+   A gene with `other_counterparts` has the same counterpart in the other species searched: pick the one
+   your reader needs (the mouse gene for a mouse model), not the one that came first.
    A gene with `counterpart_of` is not the text's own gene but its recorded counterpart in a species
    that is searched (mouse Abcb11 for rat Bsep): choose it when it is the gene the text means, and say
    so when you report it. Send the organism to `ground_terms` in the same call as the genes, and

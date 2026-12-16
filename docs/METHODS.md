@@ -117,7 +117,9 @@ So when a text is only about animals that are not searched, the candidates that 
 pairs with a gene of that animal are marked as counterparts, and the model is told that the species alone
 is no reason to decline. The chosen gene carries `counterpart_of` with the animal and its own gene: mouse
 Abcb11, the counterpart of rat Abcb11. The answer stays a gene that was searched for, labelled as what it
-is.
+is. The rat gene has a counterpart in each species searched, human and mouse alike, and which of them a model
+picks means nothing; so the others are named too (`other_counterparts`), and someone who wants the mouse gene
+finds it there.
 
 What limits the label, and why:
 
@@ -216,7 +218,9 @@ light of the candidates.
 ## The outside text scan
 
 PubTator3 can also tag a text of your own. The scan is a second reader: it supports terms the model chose
-and lists terms it missed (`possibly_missed`).
+and lists terms it missed (`possibly_missed`). Those send the run to review: a run marked `auto` was
+taken to need no one, and a term an annotator found in the text that the answer lacks is most often a term left
+out. A term the run has under another ID, an equivalent or a code, does not count as missed.
 
 - **It is a queue.** A short text takes one to three minutes, and NCBI offers no quicker route. Its
   [downloads](https://ftp.ncbi.nlm.nih.gov/pub/lu/PubTator3/) hold annotations of published articles, not

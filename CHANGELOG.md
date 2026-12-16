@@ -4,6 +4,15 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+### Fixed
+
+- A new or empty folder named by `BIOGROUNDER_KNOWLEDGE_DIR` had no outside sources at all, and silently:
+  it was created, never given the release's files, and `update-knowledge` adds only guidelines and examples. It
+  is now given them the first time it is used, as the home folder is. A file already in it is kept.
+- The container check on GitHub asks a registry again when it refuses for a while, instead of failing.
+
 ## 0.3.10 (2026-12-16)
 
 ### Changed

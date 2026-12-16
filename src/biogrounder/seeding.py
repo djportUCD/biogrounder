@@ -18,9 +18,10 @@ How each kind arrives:
 - guidelines and worked examples are written into the folder once per release, because they are things to
   read and edit there; `.shipped/received.json` records which, so one that is later removed stays removed.
 
-Which folders follow releases: the one in the home directory (the package seeded it), and any other folder
-once `biogrounder update-knowledge` has been run in it. A folder made by hand, or a checkout's knowledge/,
-is otherwise left exactly as it is.
+Which folders follow releases: the one in the home directory and a new or empty folder named by
+BIOGROUNDER_KNOWLEDGE_DIR (both seeded from the package, see config.seed_folder), and any other folder once
+`biogrounder update-knowledge` has been run in it. A folder made by hand, or a checkout's knowledge/, is
+otherwise left exactly as it is.
 """
 
 from __future__ import annotations

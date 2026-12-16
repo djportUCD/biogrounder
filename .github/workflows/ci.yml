@@ -69,6 +69,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Pull the base images
+        # A registry that refuses for a few minutes (Docker Hub's sign-in did on 2026-12-16) is asked again
+        # rather than failing the check. The images are the ones the Containerfile names.
+        run: |
+          set -euo pipefail
+          images=$(grep -oE '^FROM [^ ]+|--from=[^ ]+' Containerfile | sed -E 's/^(FROM |--from=)//' | grep / | sort -u)
+          for image in $images; do
+            for attempt in 1 2 3 4 5; do
+              podman pull "$image" && break
+              if [ "$attempt" = 5 ]; then exit 1; fi
+              sleep $((attempt * 30))
+            done
+          done
       - run: podman build -t biogrounder .
       - name: Smoke test
         run: |

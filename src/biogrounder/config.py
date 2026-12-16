@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -16,6 +17,55 @@ USER_KNOWLEDGE = Path.home() / ".biogrounder" / "knowledge"
 SHIPPED = ".shipped"  # inside a seeded knowledge folder: the files as the package first shipped them
 
 
+# config.yaml last: a folder without it is seeded (again) at the next start, so a seed that stopped is finished
+SEEDED = ("dictionary.yaml", "guidelines.yaml", "examples", "sources.yaml", "config.yaml")
+
+
+def _put(src: Path, dst: Path) -> None:
+    """Copy a file whole or not at all: another process reading the folder never sees half of it."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".tmp-{os.getpid()}-{dst.name}"
+    try:
+        shutil.copy2(src, tmp)
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _seed_file(src: Path, dest: Path, rel: Path) -> None:
+    """One release file into the folder, unless the folder has its own. The copy as shipped is written only for
+    a file the folder takes, and first: .shipped then says what the folder really started from (a guideline
+    file of its own is not the release's), and a seed that stops between the two is done again."""
+    if (dest / rel).exists():
+        return
+    _put(src, dest / SHIPPED / rel)
+    _put(src, dest / rel)
+
+
+def seed_folder(dest: Path) -> None:
+    """Give a new knowledge folder the release's files, as the home folder gets them on first use: dictionary,
+    guidelines, examples, sources and settings, and a copy of each as shipped (so it follows the new sources
+    and settings of later releases). A file the folder already has is kept."""
+    source = SEED_KNOWLEDGE if SEED_KNOWLEDGE.is_dir() else REPO_KNOWLEDGE
+    dest = Path(dest)
+    if not source.is_dir() or source.resolve() == dest.resolve():
+        return
+    for name in SEEDED:
+        if (source / name).is_dir():
+            for f in sorted((source / name).rglob("*")):
+                if f.is_file():
+                    _seed_file(f, dest, f.relative_to(source))
+        elif (source / name).is_file():
+            _seed_file(source / name, dest, Path(name))
+
+
+def _needs_seed(path: Path) -> bool:
+    """A new or empty folder, or one whose seed stopped before its settings were written."""
+    if (path / "config.yaml").exists():
+        return False
+    return not (path / "sources.yaml").exists() or (path / SHIPPED).is_dir()
+
+
 def resolve_knowledge_dir() -> Path:
     """Where examples, guidelines, the learning dictionary and runs live.
 
@@ -27,6 +77,11 @@ def resolve_knowledge_dir() -> Path:
     if env:
         path = Path(env).expanduser().resolve()
         path.mkdir(parents=True, exist_ok=True)
+        if _needs_seed(path):  # a new folder: without the release's files it would have no sources at all
+            try:
+                seed_folder(path)
+            except OSError as exc:  # a folder that cannot be written to still starts; the next start tries again
+                logging.getLogger(__name__).warning("could not give %s the release's knowledge files: %s", path, exc)
         return path
     cwd = Path.cwd() / "knowledge"
     if (cwd / "config.yaml").exists():

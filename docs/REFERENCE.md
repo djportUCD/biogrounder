@@ -533,7 +533,8 @@ new guidelines and examples are written into it once, and new sources and settin
 
 A folder you keep somewhere else (`BIOGROUNDER_KNOWLEDGE_DIR`) is left exactly as it is until you run
 `biogrounder update-knowledge` in it; `--dry-run` shows what it would add. Until then it also lacks the sources
-newer releases use.
+newer releases use. A new or empty folder (no `config.yaml` or `sources.yaml`) is first given the release's
+files, as the home folder is, and from then on follows the new sources and settings of later releases.
 
 ## Medical codes and identifiers
 

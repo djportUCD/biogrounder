@@ -4,7 +4,7 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
-## Unreleased
+## 0.3.11 (2026-12-16)
 
 ### Fixed
 

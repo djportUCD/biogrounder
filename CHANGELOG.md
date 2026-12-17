@@ -36,7 +36,7 @@ in [docs/METHODS.md](docs/METHODS.md).
   disease the phrase names. In a text about that animal and not about people it comes first; where the animal is
   only mentioned, it stays where the search put it. Which terms are animal diseases is read from MONDO.
 - Measured with no AI model. On the 118 answers of the 16 working texts, the right term came first for 94 (was 91) and
-  was offered for 105 (as before). On 45 gene-named diseases that were not used while building, an animal's disease
+  was offered for 105 (as before). On 45 gene-named diseases picked after the first build (a few were then looked at while fixing), an animal's disease
   came first for 7 before and for none now (in the first three: 12 before, 1 now), and for 29 the first term is now
   a disease the gene causes. 25 common disease names ("asthma", "glaucoma") gave the same results as before. The 45
   were not checked one by one against a key, so read this as what changed, not as a score.

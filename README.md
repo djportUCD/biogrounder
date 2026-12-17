@@ -13,6 +13,7 @@ category, with every ID checked against its source:
 |---|---|
 | "boys lose muscle strength in early childhood" | **disease** MONDO:0010679 Duchenne muscular dystrophy · **phenotype** HP:0001324 Muscle weakness |
 | "Nrf2", "IL-1β", "TARC/CCL17", "the leptin gene" | **gene, or the protein it makes** NCBIGene:4780 NFE2L2 (human), with HGNC, OMIM, Ensembl and UniProt IDs |
+| "SLC6A1-related epilepsy"; "rheumatoid arthritis (RA) … in RA" | **a disease named after its gene** MONDO:0014633 epilepsy with myoclonic atonic seizures, one SLC6A1 causes · **an abbreviation the text spells out** MONDO:0008383 rheumatoid arthritis |
 | "chloride transport across the apical membrane" | **function / process** and **cell location**: GO terms |
 | "the Keap1-Nrf2-ARE pathway" | **pathway** Reactome:R-HSA-9755511 KEAP1-NFE2L2 pathway |
 | "primary rat hepatocytes", "bovine cells" | **cell type** CL:0000182 hepatocyte · **organism** NCBITaxon:9913 *Bos taurus* |
@@ -23,7 +24,9 @@ category, with every ID checked against its source:
 | "OMIM 219700", "ICD-10 E84.0", "rs113993960" | **IDs already in the text, resolved**: cystic fibrosis (MONDO:0009061); a variant in CFTR |
 
 Diseases and genes come with their **medical codes** (OMIM, ICD-10, ICD-11, MeSH, UMLS, SNOMED CT,
-Orphanet and more), and the findings with **how papers connect them**.
+Orphanet and more), and the findings with **how papers connect them**. A disease or a cell type also lists
+**what its curated gene sets are known for** (hepatocyte: xenobiotic metabolism, gluconeogenesis, the urea cycle),
+as background on the term.
 
 - **It never makes up an ID.** Every ID is checked at its source. One that does not exist is dropped, and one that
   could not be checked is marked. A term too general to use, or of the wrong kind (a mode of inheritance taken
@@ -244,6 +247,8 @@ Do not give it patient records or anything else that must stay private.
 - **Genes are searched in human and mouse.** For a text about another animal you get the human or mouse
   counterpart, labelled as that (`counterpart_of`). To search other species, set `gene_species` in
   `config.yaml`.
+- **A disease named after a gene can mean several diseases.** "GCK diabetes" gets up to five that the gene
+  causes, each marked `by_gene`. Your text has to say which.
 - **Medical codes are as complete as the sources' cross-references.** Phenotype terms often have none.
 - **Some things have no ID,** such as commercial tissue models, or general concepts like "cardiac arrhythmia"
   as a disease.
@@ -272,7 +277,8 @@ in [Discussions](https://github.com/djportUCD/biogrounder/discussions).
 If you use BioGrounder in published work, please cite this repository **and the sources you relied on**: the
 ontologies and databases are the work of others, and
 [docs/SOURCES.md](https://github.com/djportUCD/biogrounder/blob/main/docs/SOURCES.md) lists how each asks to be
-cited. Everything fetched stays under its source's licence. Some code systems (SNOMED CT, UMLS, MedDRA,
+cited. Everything fetched stays under its source's licence. One table in the package, a copy of part of the
+Monarch Initiative's genesets, is under that project's MIT licence. Some code systems (SNOMED CT, UMLS, MedDRA,
 DrugBank, KEGG and some ICD uses) need their own licence, so check before you redistribute results.
 
 ## Acknowledgements

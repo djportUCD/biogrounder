@@ -4,7 +4,10 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
-## Unreleased
+## 0.3.13 (2026-12-17)
+
+Finding the right term when the text does not use the term's own name: genes by the names papers use, diseases named
+after a gene, abbreviations the text spells out. And one new kind of background on a term.
 
 ### Genes and proteins found by the names papers use
 
@@ -55,6 +58,13 @@ in [docs/METHODS.md](docs/METHODS.md).
 - The table is a copy of part of genesets (MIT) and comes with BioGrounder, so nothing is downloaded.
   `scripts/update_genesets.py` makes it again from their repository. Credits are in
   [docs/SOURCES.md](docs/SOURCES.md).
+
+### Upgrading
+
+- Nothing to do. The two new sources, `uniprot_names` and `genesets`, are added to a knowledge folder that follows
+  releases the first time 0.3.13 runs. To turn one off, set `enabled: false` for it in `sources.yaml`.
+- A candidate can have a new field, `by_gene`, and `related` a new kind of link (`source: genesets`): check any
+  script that lists them.
 
 ## 0.3.12 (2026-12-17)
 

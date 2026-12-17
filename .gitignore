@@ -9,3 +9,4 @@ build/
 knowledge/runs/
 *.tmp
 knowledge/proposals/
+knowledge/.lock

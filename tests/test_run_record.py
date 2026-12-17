@@ -257,7 +257,8 @@ def exit_code(monkeypatch, capsys, *argv, brain=None):
     ],
 )
 def test_a_model_failure_says_whether_to_try_again(monkeypatch, capsys, fake_services, answer, code):
-    got, out = exit_code(monkeypatch, capsys, "analyze", TEXT, brain=chat([answer]))
+    monkeypatch.setattr(OpenAICompatibleBrain, "BUSY_WAITS", (0.0, 0.0))
+    got, out = exit_code(monkeypatch, capsys, "analyze", TEXT, brain=chat([answer] * 3))  # a busy one is asked 3 times
     assert got == code and out.err.startswith("error: ") and out.out == ""
 
 

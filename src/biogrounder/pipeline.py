@@ -298,6 +298,15 @@ class Engine:
         known = {_hint_key(h) for h in run.outside_annotations}
         found = {_hint_key(h): h for h in fast.get("hints", []) + slow.get("hints", [])}
         new = [h for k, h in found.items() if k not in known]
+        # An annotator that answered in full is believed about its places: an ID it had only in part, because the
+        # bridge to MONDO was down, gives way to the one it has now.
+        part = {x["source"] for got in (fast, slow) for x in got.get("failed", [])}
+        places = {(h.get("source"), *_hint_key(h)[2:]) for h in found.values() if h.get("source") not in part}
+        run.outside_annotations = [
+            h
+            for h in run.outside_annotations
+            if _hint_key(h) in found or (h.get("source"), *_hint_key(h)[2:]) not in places
+        ]
         rejected = {e.curie for e in self.store.entries_in_text(run.text) if e.status == "rejected"}
         _take_in_scan(run, run.outside_annotations + new, rejected, self._review_missed(), self._code_systems())
         # What an earlier attempt said of the scan is replaced by what is true now.
@@ -594,7 +603,10 @@ class Engine:
         if run is None:
             raise KeyError(f"run {run_id} not found")
         res = await self.literature_connections(self._literature_terms(run))
+        asked = {a.curie for a in run.annotations if a.curie}
+        run = self.store.get_run(run_id) or run  # what was saved to it during the wait (a review) is kept
         _take_connections(run, res)
+        _drop_connections(run, asked)
         self.store.save_run(run)
         return {"run_id": run_id, **res}
 
@@ -666,6 +678,7 @@ class Engine:
         run = self.store.get_run(run_id) or run
         if res is not None:
             _take_connections(run, res)
+            _drop_connections(run, {a.curie for a in before.annotations if a.curie})
         kept = _take_terms(run, before, asked)
         again += [f for f in todo if f.step in TERM_STEPS and f.about in kept]  # changed meanwhile: not taken
         if fresh_ids:
@@ -916,7 +929,7 @@ class Engine:
                 evidence=p.get("evidence", "") or "",
                 curie=(p.get("curie") or None),
                 match_type=p.get("match_type") or ("none" if not p.get("curie") else "exact"),
-                confidence=float(p.get("confidence") or 0.0),
+                confidence=_confidence(p.get("confidence")),
                 rationale=p.get("rationale", "") or "",
                 label_given=(p.get("label") or "").strip() or None,
             )
@@ -1818,10 +1831,35 @@ class Engine:
     # ================================================================ refine route
     async def feedback(self, run_id: str | None, corrections: list[Correction]) -> dict:
         """A person's corrections. Each becomes a confirmed or rejected dictionary entry."""
-        run = self.store.get_run(run_id) if run_id else None
-        if run_id and run is None:
-            raise KeyError(f"run {run_id} not found")
+        learned: dict[tuple, dict] = {}
+        for last in (False, False, True):
+            seen = self.store.get_run(run_id) if run_id else None
+            if run_id and seen is None:
+                raise KeyError(f"run {run_id} not found")
+            run = seen.model_copy(deep=True) if seen else None
+            out = await self._correct(run, corrections, learned)
+            # The IDs were looked up meanwhile. When something else was saved to the run in that time (another
+            # person's correction, its connections), the corrections are made again, on the run as it is now.
+            if run is None or last or self.store.get_run(run.run_id) == seen:
+                break
+        if run:
+            self.store.save_run(run)
+        return out
+
+    async def _correct(self, run: AnalysisResult | None, corrections: list[Correction], learned: dict) -> dict:
+        """Make the corrections on `run` (a copy; it is not saved here). `learned` keeps what was put in the
+        dictionary, so that corrections made again are learned once."""
+
+        def reject(c: Correction, curie: str, kind: str | None) -> dict:
+            key = (c.mention, curie, "rejected")
+            if key not in learned:
+                e, _ = self.store.upsert_entry(c.mention, curie, "rejected", "curator", kind, note=c.note)
+                learned[key] = e.model_dump()
+            return learned[key]
+
+        had = {a.curie for a in run.annotations if a.curie} if run else set()
         recorded, problems = [], []
+        undone: list[str] = []  # review reasons: the corrections that could not be made
         threshold = float(self.store.config.get("review_threshold", 0.6))
         for c in corrections:
             kind = c.kind
@@ -1838,26 +1876,30 @@ class Engine:
                             host = None  # the correction agrees with the ID the phrase shares: nothing to split
                 kind = kind or (ann.kind if ann else None)
             if c.wrong_curie:
-                e, _ = self.store.upsert_entry(c.mention, c.wrong_curie, "rejected", "curator", kind, note=c.note)
-                recorded.append(e.model_dump())
+                recorded.append(reject(c, c.wrong_curie, kind))
+            res: dict = {}
             if c.correct_curie:
-                res = await self.learn_term(
+                key = (c.mention, c.correct_curie, "confirmed")
+                res = learned.get(key) or await self.learn_term(
                     c.mention, c.correct_curie, kind, c.note, status="confirmed", source="curator"
                 )
+                learned[key] = res
                 if "error" in res:
                     problems.append(res["error"])
-                    continue
+                    undone.append(f"'{c.mention}': the correction to {c.correct_curie} was not made: {res['error']}")
+            if "entry" in res:
                 recorded.append(res["entry"])
-                label = res["entry"]["label"]
                 if host is not None:
                     ann = _own_annotation(run, host, c.mention)
                 if ann is not None:
                     if ann.curie and ann.curie != c.correct_curie and not c.wrong_curie:
-                        self.store.upsert_entry(c.mention, ann.curie, "rejected", "curator", kind, note=c.note)
+                        reject(c, ann.curie, kind)
                     if ann.curie != c.correct_curie:
                         _leave_the_others(run, ann, threshold)
                     old, pairs = ann.curie, ann.counterpart_of
-                    ann.curie, ann.label, ann.match_type, ann.confidence = c.correct_curie, label, "exact", 1.0
+                    if old != c.correct_curie or ann.id_check != "valid":
+                        await self._give_id(run, ann, c.correct_curie, c.kind)
+                    ann.match_type, ann.confidence = "exact", 1.0
                     if pairs and old != ann.curie:  # what was said of the ID it had; the new one may be one too
                         _drop_counterpart(run, ann, old)
                         taxa = {int(p.taxon.split(":")[1]) for p in pairs}
@@ -1870,21 +1912,66 @@ class Engine:
                 elif run:
                     await self._add_missed(run, c, kind)
             elif c.wrong_curie and (ann is not None or host is not None):
+                if (host or ann).curie != c.wrong_curie:
+                    continue
                 if host is not None:
                     ann = _own_annotation(run, host, c.mention)
-                if ann.curie != c.wrong_curie:
-                    continue
                 _leave_the_others(run, ann, threshold)
-                ann.curie, ann.label, ann.match_type, ann.confidence = None, None, "none", 0.0
+                _take_id(ann)
                 _drop_counterpart(run, ann, c.wrong_curie)
                 ann.rationale = f"[curator rejected {c.wrong_curie}] {c.note}".strip()
         if run:
             _refresh_line_sources(run)
-            if not problems or any(a.curie for a in run.annotations):
-                run.status = "reviewed"
-                run.review_reasons = []
-            self.store.save_run(run)  # still without any ID, and the correction failed: it stays in the queue
+            _forget_failures(run)
+            _drop_connections(run, had)
+            if undone:  # the person said what is wrong, and it still is: the run stays in the queue, and says so
+                run.status = "needs_review"
+                run.review_reasons = list(dict.fromkeys([*run.review_reasons, *undone]))
+            else:
+                run.status, run.review_reasons = "reviewed", []
         return {"recorded": recorded, "problems": problems, "run_status": run.status if run else None}
+
+    async def _give_id(self, run: AnalysisResult, ann: Annotation, curie: str, kind: str | None) -> None:
+        """Another ID for a term of a run, with the codes, links and checks any term gets: those it has are the
+        old ID's. Or the same ID, which could not be checked before: then who found it still holds."""
+        same = ann.model_copy() if ann.curie == curie else None
+        if run.failed_lookups is not None:  # asked again now
+            run.failed_lookups = [f for f in run.failed_lookups if f.about != curie or f.step not in TERM_STEPS]
+        pick = {"mention": ann.mention, "kind": kind or ann.kind, "curie": curie, "confidence": 1.0}
+        built = await self._built(run, pick | {"evidence": ann.evidence, "implied": ann.implied})
+        _take_id(ann)
+        new = next((a for a in built.annotations if a.curie), None)
+        if new is None:  # it was there a moment ago, when it was learned
+            ann.curie, ann.id_check = curie, "unverified"
+            return
+        for name in _CHECKED:
+            setattr(ann, name, getattr(new, name))
+        ann.sources = list(dict.fromkeys([*(same.sources if same else []), *new.sources]))
+        ann.text_support = new.text_support
+        found_outside = any(h.get("curie") == curie for h in run.outside_annotations)
+        if new.text_support in ("none", "mention") and (
+            found_outside or (same is not None and same.text_support == "annotator")
+        ):
+            ann.text_support = "annotator"
+        ann.alternatives = [x for x in ann.alternatives if x != ann.curie]
+
+    async def _built(self, run: AnalysisResult, pick: dict) -> AnalysisResult:
+        """One term a person gave for a run, looked up and checked; what did not answer is listed in the run."""
+        built = await self._finalize(
+            text=run.text,
+            summary="",
+            function="",
+            mechanism="",
+            why="",
+            relations=[],
+            picks=[pick | {"match_type": "exact"}],
+            groundings=None,
+            brain=run.brain,
+            examples_used=[],
+            whole=False,
+        )
+        _replace_failures(run, set(), built.failed_lookups or [])
+        return built
 
     async def _add_missed(self, run: AnalysisResult, c: Correction, kind: str | None) -> None:
         """A person named a phrase the run does not have: add it, with the codes and checks any term gets. If
@@ -1896,21 +1983,8 @@ class Engine:
                 same.other_mentions.append(c.mention)
             return
         pick = {"mention": c.mention, "kind": kind or _kind_of_id(curie), "curie": curie, "confidence": 1.0}
-        built = await self._finalize(
-            text=run.text,
-            summary="",
-            function="",
-            mechanism="",
-            why="",
-            relations=[],
-            picks=[pick | {"match_type": "exact", "rationale": f"[curator] {c.note}".strip()}],
-            groundings=None,
-            brain=run.brain,
-            examples_used=[],
-            whole=False,
-        )
+        built = await self._built(run, pick | {"rationale": f"[curator] {c.note}".strip()})
         run.annotations += [a for a in built.annotations if a.curie]
-        _replace_failures(run, set(), built.failed_lookups or [])
 
     def confirm_run(self, run_id: str, note: str = "") -> dict:
         """A person says the whole run is right: every phrase that was given an ID becomes a confirmed entry,
@@ -2495,6 +2569,23 @@ def _leave_the_others(run: AnalysisResult, ann: Annotation, threshold: float = 0
     ann.other_mentions, ann.other_mention_choices = [], []
 
 
+def _take_id(ann: Annotation) -> None:
+    """A phrase without its ID, and without all that was said of that ID."""
+    ann.curie = ann.label = ann.label_given = ann.ontology = ann.id_check = ann.text_support = None
+    ann.model_confidence = ann.backward_check = None
+    ann.match_type, ann.confidence = "none", 0.0
+    ann.xrefs, ann.codes, ann.related, ann.sources = [], {}, [], []
+
+
+def _forget_failures(run: AnalysisResult) -> None:
+    """Lookups about an ID the run no longer has are not missed any more."""
+    if run.failed_lookups is None:
+        return
+    have = {a.curie for a in run.annotations if a.curie}
+    run.failed_lookups = [f for f in run.failed_lookups if f.step not in TERM_STEPS or f.about in have]
+    _settle(run)
+
+
 def _drop_counterpart(run: AnalysisResult, ann: Annotation, curie: str | None) -> None:
     """The gene that was the counterpart of the text's own is no longer the annotation's: nor is what was said of it."""
     ann.counterpart_of, ann.other_counterparts = [], []
@@ -2563,14 +2654,14 @@ def _merge_same_id(annotations: list[Annotation], notes: list[str], threshold: f
     return out
 
 
-NO_DECISION = "no decision returned"
+NO_DECISION = "no decision returned"  # the rationale of a mention the model's answer did not cover
 CHECK_LIMIT = 30  # terms read back in one backward check
 # What a backward check that does not let a term stand says of it, and the most confidence it may keep.
 CHECK_FLAGS = {
     "narrower": ("says more than the text does", 0.5),
     "related": ("is a related but different concept", 0.3),
     "unsupported": ("is not what the text says", 0.3),
-}  # the rationale of a mention the model's answer did not cover
+}
 
 
 SCAN_NOTE = "slow text scan:"  # how a run's notes speak of the outside scan
@@ -2593,6 +2684,18 @@ PHRASES = {"helper search", "shorter-phrase search", "source organism"}  # about
 MAKE_INCOMPLETE = {"search", "id check", "ID in text"}
 TERM_STEPS = {"id check", "kind check", "equivalent IDs", "codes and links", "curated links"}
 SCAN_STEPS = {"text annotator", "text scan"}
+
+
+def _confidence(given: object) -> float:
+    """0 to 1, as asked for. A model that answers 95 means 95%: taken as it is, it would pass every check of a
+    doubtful ID. What is no confidence at all is 0, which sends the term to review."""
+    try:
+        value = float(given or 0.0)  # type: ignore[arg-type]
+    except TypeError, ValueError, OverflowError:
+        return 0.0
+    if 1 < value <= 100:
+        value /= 100
+    return value if 0 <= value <= 1 else 0.0
 
 
 def _failed(source: str, step: str, about: str, error: object = "", missing: str = "") -> FailedLookup:
@@ -2649,7 +2752,7 @@ def _scan_failures(got: dict, step: str) -> list[FailedLookup]:
         lost = "terms it would have found are not in this answer"
     else:
         lost = "terms it finds are not in this answer yet"
-    return [_failed(x["source"], step, "the text", x["error"], lost) for x in got.get("failed", [])]
+    return [_failed(x["source"], step, "the text", x["error"], x.get("missing") or lost) for x in got.get("failed", [])]
 
 
 def _connection_failures(res: dict) -> list[FailedLookup]:
@@ -2661,6 +2764,20 @@ def _connection_failures(res: dict) -> list[FailedLookup]:
         about = re.search(r"\b(?:for|of) ([A-Za-z][\w.]*:[\w.]+|rs\d+)", w)
         out.append(_failed(source, "literature connections", about.group(1) if about else "", w, lost))
     return out
+
+
+def _drop_connections(run: AnalysisResult, had: Collection[str | None]) -> None:
+    """Connections of an ID the run had and has no more, because a person took it away, go with it."""
+    gone = set(had) - {a.curie for a in run.annotations}
+
+    def stands(c: dict, end: str) -> bool:
+        ids = c.get(f"{end}_ids") or [c.get(f"{end}_id")]
+        return not all(i in gone for i in ids)
+
+    if gone:
+        run.literature_connections = [
+            c for c in run.literature_connections if stands(c, "subject") and stands(c, "object")
+        ]
 
 
 def _take_connections(run: AnalysisResult, res: dict) -> None:

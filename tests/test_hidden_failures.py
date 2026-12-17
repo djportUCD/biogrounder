@@ -99,6 +99,7 @@ def test_asking_again_for_the_connections_takes_the_note_back(fake_services):
     assert "warnings" not in now and not about(saved.notes, "literature connections")
 
 
+@pytest.mark.usefixtures("missed_listed_only")
 def test_a_helper_that_does_not_answer_is_named_once(fake_services):
     fake_services.get(url__regex=MYDISEASE).mock(return_value=DOWN)
     res = analyze()

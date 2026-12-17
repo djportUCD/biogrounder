@@ -511,7 +511,11 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         async def crosswalk_term(curie: str, target: str = "DOID") -> CrosswalkOut:
             """Equivalent IDs in another ontology, verified by cross-references, e.g. MONDO:0010679 -> DOID."""
-            return {"curie": curie, "target": target, "equivalents": await engine().ols.crosswalk(curie, target)}
+            try:
+                equivalents = await engine().ols.crosswalk(curie, target)
+            except httpx.HTTPError as exc:
+                return {"error": f"could not look up {curie} ({type(exc).__name__}); the service may be down"}
+            return {"curie": curie, "target": target, "equivalents": equivalents}
 
         @tool()
         async def record_analysis(

@@ -34,15 +34,15 @@ import time
 from functools import cache
 from pathlib import Path
 
-import yaml
-
 from . import config
 
 RECEIVED = "received.json"  # in .shipped/: what later releases have already added to this folder
 
 
 def _yaml(path: Path) -> dict:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+    from .knowledge import _load_yaml
+
+    data = _load_yaml(path.read_text(encoding="utf-8")) if path.exists() else None
     return data if isinstance(data, dict) else {}
 
 

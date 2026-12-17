@@ -4,6 +4,44 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+A read through the whole code, for errors and slow spots.
+
+### Fixed
+
+- A corrected term kept the codes, links and checks of the ID it had before, in the run and in its exports. It
+  now gets those of its new ID. A rejected ID takes its codes, links and literature connections with it.
+- A correction that could not be made (an ID that does not exist, a source that is down) marked the run
+  `reviewed` all the same. The run now stays in the review queue and says what was not done.
+- Work done on one run at the same time could be lost: two corrections, or a correction made while its literature
+  connections were looked up. So could dictionary entries, when two servers used one knowledge folder.
+- When the service that turns MeSH IDs into MONDO IDs did not answer, PubTator's whole scan or search was lost.
+  What was found is now kept, with its MeSH ID, the failure is still listed, and `retry` completes it.
+- A confidence outside 0 to 1 is put right: 95 counts as 0.95, and what is no confidence as 0. Taken as given, 95
+  passed every check for doubtful IDs.
+- An OpenAI-compatible model server that is busy (429 or 503) is asked again, up to three times, instead of losing
+  the analysis. So is MyGene on a 429.
+- The KGX export left out a relation when another one between the same two terms had the same Biolink predicate.
+- REST: editing a worked example deleted its `forbidden` list, and a new one could not have any. `/crosswalk`
+  answers 503 when its source is down, and the MCP tool says so.
+- `benchmark --mode normalize` counts a search or cross-reference lookup that got no answer in `lookup_errors`.
+  It was counted as a wrong answer only.
+- One proposal file that cannot be read no longer hides the others.
+
+### Faster
+
+- The learning dictionary is indexed by word. With 2,000 entries, finding those for a phrase takes 0.2 ms (it took
+  9), and adding 2,000 at once takes 0.1 s (it took 4.6). The same entries are found.
+- The same gene asked for several times at once is one request to MyGene, and answers are kept for 24 hours as for
+  the other sources.
+
+### Upgrading
+
+- A run whose correction failed is now `needs_review`, where it was `reviewed`. Runs corrected before this keep
+  the old ID's codes; analyze the text again to replace them.
+- The knowledge folder gets an empty `.lock` file. It can be deleted when no server is running.
+
 ## 0.3.11 (2026-12-16)
 
 ### Fixed

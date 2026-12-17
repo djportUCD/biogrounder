@@ -7,7 +7,7 @@ import asyncio
 import httpx
 
 from . import record
-from .httpcache import client_limits
+from .httpcache import RequestCache, client_limits
 from .models import Candidate
 
 _TAXA = {9606: "human", 10090: "mouse", 10116: "rat", 7955: "zebrafish", 7227: "fly", 6239: "worm"}
@@ -29,7 +29,7 @@ class GeneClient:
     def __init__(self, base_url: str = "https://mygene.info/v3", timeout: float = 30.0):
         self.base = base_url.rstrip("/")
         self._client = httpx.AsyncClient(timeout=timeout, limits=client_limits())
-        self._cache: dict[str, list[Candidate]] = {}
+        self._cache = RequestCache()
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -50,27 +50,18 @@ class GeneClient:
                 raise httpx.DecodingError("the answer is not JSON", request=r.request) from exc
 
         shown = {k: v for k, v in params.items() if k != "fields"}
-        return await record.lookup("mygene", record.asked(path, shown), "the source", call)
-
-    def _kept(self, key: str, path: str, **what) -> list[Candidate]:
-        hit = self._cache[key]
-        record.write(
-            "lookup",
-            source="mygene",
-            asked=record.asked(path, what),
-            answer_from="memory",
-            answered=True,
-            hits=len(hit),
+        key = (path, tuple(sorted(params.items())))
+        return await record.lookup(
+            "mygene", record.asked(path, shown), self._cache.come_from(key), lambda: self._cache.get(key, call)
         )
-        return hit
 
     async def _send(self, url: str, params: dict | None = None) -> httpx.Response:
-        """GET with two retries on a dropped connection or a server error, so a hiccup is not
-        mistaken for 'gene not found'."""
+        """GET with two retries on a dropped connection, a server error or "too many requests", so a hiccup is
+        not mistaken for 'gene not found'."""
         for attempt in range(3):
             try:
                 r = await self._client.get(url, params=params)
-                if r.status_code < 500 or attempt == 2:
+                if (r.status_code < 500 and r.status_code != 429) or attempt == 2:
                     return r
             except httpx.TransportError:
                 if attempt == 2:
@@ -83,17 +74,9 @@ class GeneClient:
         gene_id = curie.split(":", 1)[-1]
         if not gene_id.isdigit():
             return None
-        if f"id:{gene_id}" in self._cache:
-            hit = self._kept(f"id:{gene_id}", f"/gene/{gene_id}")
-            return hit[0].model_copy() if hit else None
         # Errors propagate: an outage must not look like "this gene does not exist". Only a 404 means that.
         h = await self._ask(f"/gene/{gene_id}", {"fields": FIELDS})
-        if not h.get("entrezgene"):
-            self._cache[f"id:{gene_id}"] = []
-            return None
-        cand = self._to_candidate(h, 0)
-        self._cache[f"id:{gene_id}"] = [cand]
-        return cand.model_copy()
+        return self._to_candidate(h, 0) if h.get("entrezgene") else None
 
     def _to_candidate(self, h: dict, rank: int) -> Candidate:
         organism = _TAXA.get(h.get("taxid"), f"taxon {h.get('taxid')}")
@@ -124,20 +107,11 @@ class GeneClient:
 
     async def query_one(self, q: str) -> Candidate | None:
         """One gene for a fielded query such as 'ensembl.gene:ENSG00000116044' or 'HGNC:7782'."""
-        key = f"q1:{q}"
-        if key in self._cache:
-            hit = self._kept(key, "/query", q=q)
-            return hit[0].model_copy() if hit else None
         found = await self._ask("/query", {"q": q, "fields": FIELDS, "size": 1})
         hits = [h for h in found.get("hits", []) if h.get("entrezgene")]
-        cands = [self._to_candidate(hits[0], 0)] if hits else []
-        self._cache[key] = cands
-        return cands[0].model_copy() if cands else None
+        return self._to_candidate(hits[0], 0) if hits else None
 
     async def search(self, query: str, species: str = "human,mouse", rows: int = 5) -> list[Candidate]:
-        key = f"{query}|{species}|{rows}"
-        if key in self._cache:
-            return self._kept(key, "/query", q=query, species=species)
         q = query.strip()
         params = {
             "species": species,
@@ -153,9 +127,4 @@ class GeneClient:
             hits = (await self._ask("/query", {"q": attempt, **params})).get("hits", [])
             if hits:
                 break
-        out: list[Candidate] = []
-        for rank, h in enumerate(hits):
-            if h.get("entrezgene"):
-                out.append(self._to_candidate(h, rank))
-        self._cache[key] = out
-        return out
+        return [self._to_candidate(h, rank) for rank, h in enumerate(hits) if h.get("entrezgene")]

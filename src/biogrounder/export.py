@@ -171,8 +171,27 @@ def run_to_kgx(run: AnalysisResult) -> dict[str, list[dict]]:
                     primary_knowledge_source="infores:biogrounder",
                 )
             )
-    unique = {e["id"]: e for e in reversed(edges)}  # KGX edge ids must be unique; the first one wins
-    return {"nodes": list(nodes.values()), "edges": list(reversed(unique.values()))}
+    return {"nodes": list(nodes.values()), "edges": _numbered(edges)}
+
+
+def _numbered(edges: list[dict]) -> list[dict]:
+    """KGX edge ids must be unique. What is said twice (a gene and its disease each name the other) is given
+    once; two different statements about the same terms ('inhibits' and 'binds') are both kept, the second
+    with a number after its id."""
+    out: dict[str, dict] = {}
+    said = set()
+    for e in edges:
+        statement = json.dumps(
+            [e["id"], e["primary_knowledge_source"], e.get("original_predicate"), e.get("qualifiers")]
+        )
+        if statement in said:
+            continue
+        said.add(statement)
+        name, n = e["id"], 2
+        while name in out:
+            name, n = f"{e['id']}#{n}", n + 1
+        out[name] = e | {"id": name}
+    return list(out.values())
 
 
 def as_jsonl(rows: list[dict]) -> str:

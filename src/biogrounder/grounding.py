@@ -14,7 +14,7 @@ from .genes import GeneClient
 from .knowledge import KnowledgeStore
 from .models import Candidate, Grounding, Mention, SaidSource
 from .ols import OLSClient
-from .sources import SourceRegistry
+from .sources import Partial, SourceRegistry
 from .species import Concept, gene_species_of, is_searched, not_searched, species_of, taxon_called
 from .textsim import jaccard, normalize, shorter_forms
 from .validation import in_text
@@ -188,6 +188,10 @@ class Grounder:
                     unanswered.append(helper_ids[n - core])
                     failed.append((helper_ids[n - core], "helper search", type(res).__name__))
                 continue
+            if isinstance(res, Partial):  # a helper's: what it did find is used, and the rest is said
+                helper_notes.append(f"search {label} was answered in part ({res.why[:160]})")
+                unanswered.append(helper_ids[n - core])
+                failed.append((helper_ids[n - core], "helper search", "SourceError"))
             keep = allowed[n - core] if n >= core else None
             seen_here: set[str] = set()
             for c in res:

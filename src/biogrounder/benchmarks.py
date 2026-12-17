@@ -20,7 +20,6 @@ never into the repository.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -197,22 +196,29 @@ def _norm(curie: str) -> str:
     return f"{p.upper()}:{local}"
 
 
-async def _equivalents(engine: Any, cand: Any, target_prefix: str, cache: dict[str, set[str]]) -> set[str]:
+async def _equivalents(
+    engine: Any, cand: Any, target_prefix: str, cache: dict[str, set[str]], lost: dict[str, str]
+) -> set[str]:
     """The candidate's ID and its cross-references, looked up once per ID when the experts used another
-    ontology (BC5CDR's MeSH): MONDO and others through their xrefs, ChEBI through MyChem."""
+    ontology (BC5CDR's MeSH): MONDO and others through their xrefs, ChEBI through MyChem. A lookup that fails
+    is put in `lost`: it counts as no match, not as a crash."""
     out = {_norm(cand.curie), *(_norm(x) for x in cand.xrefs if ":" in x)}
     if any(x.startswith(target_prefix + ":") for x in out):
         return out
     if cand.curie not in cache:
         more: set[str] = set()
-        with contextlib.suppress(Exception):  # a failed lookup counts as no match, not as a crash
+        try:
             detail = await engine.resolve(cand.curie)
             more |= {_norm(x) for x in (detail.xrefs if detail else []) if ":" in x}
+        except Exception as exc:
+            lost[cand.curie] = type(exc).__name__
         if target_prefix == "MESH" and cand.curie.upper().startswith("CHEBI:"):
             mychem = engine.sources.adapter("mychem")
             if mychem is not None:
-                with contextlib.suppress(Exception):
+                try:
                     more |= {f"MESH:{m}" for m in await mychem.mesh_for_chebi(cand.curie)}
+                except Exception as exc:
+                    lost[cand.curie] = type(exc).__name__
         cache[cand.curie] = more
     return out | cache[cand.curie]
 
@@ -232,6 +238,7 @@ async def normalize(engine: Any, documents: list[Document], mentions: int = 200,
             items.append(m)
     sem = asyncio.Semaphore(concurrency)
     xrefs: dict[str, set[str]] = {}
+    lost: dict[str, str] = {}
 
     async def one(m: GoldMention) -> dict:
         gold = {_norm(i) for i in m.ids}
@@ -243,16 +250,22 @@ async def normalize(engine: Any, documents: list[Document], mentions: int = 200,
                 return {"text": m.text, "kind": m.kind, "gold": sorted(gold), "error": type(exc).__name__}
             hits = []
             for c in g.candidates[:5]:
-                hits.append(bool(gold & await _equivalents(engine, c, prefix, xrefs)))
+                hits.append(bool(gold & await _equivalents(engine, c, prefix, xrefs, lost)))
         top = g.candidates[0] if g.candidates else None
+        right = bool(hits and hits[0])
+        # A lookup that did not answer, and the right ID not first: the service's miss, not the ranking's.
+        failed = list(g.warnings)
+        if top and top.curie in lost:
+            failed.append(f"cross-references of {top.curie}: {lost[top.curie]}")
         return {
             "text": m.text,
             "kind": m.kind,
             "gold": sorted(gold),
             "top": top.curie if top else None,
             "top_label": top.label if top else None,
-            "at1": bool(hits and hits[0]),
+            "at1": right,
             "at5": any(hits),
+            **({"error": failed[0]} if failed and not right else {}),
         }
 
     rows = await asyncio.gather(*(one(m) for m in items))

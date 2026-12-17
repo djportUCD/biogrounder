@@ -25,13 +25,12 @@ from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
-import yaml
 from pydantic import BaseModel, Field
 
 from . import credentials, record
 from .genes import GeneClient
 from .httpcache import RequestCache, client_limits
-from .knowledge import KnowledgeStore, _atomic_write
+from .knowledge import KnowledgeStore, _atomic_write, _load_yaml
 from .models import Candidate, Counterpart, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
 from .textsim import fold, jaccard, normalize
@@ -75,6 +74,16 @@ class SourceSpec(BaseModel):
 
 class SourceError(RuntimeError):
     pass
+
+
+class Partial(list):
+    """What a source found, when a part of the question got no answer: `why`, and what is `missing` for it.
+    What was found is kept, and the caller says the rest, so that it is not taken for all there is."""
+
+    def __init__(self, found: list, why: object, missing: str = ""):
+        super().__init__(found)
+        self.why = str(why) if isinstance(why, SourceError) else type(why).__name__
+        self.missing = missing
 
 
 def _dig(obj: Any, path: str | None) -> Any:
@@ -644,7 +653,15 @@ class PubTatorAdapter(Adapter):
                     cand.xrefs = list(dict.fromkeys([*cand.xrefs, f"MESH:{ident}"]))
             return cand.model_copy(update={"score": 1.0 / (1 + i), "source": "pubtator"}) if cand else None
 
-        return [c for c in await asyncio.gather(*(one(i, h) for i, h in enumerate(data or []))) if c]
+        found = await asyncio.gather(*(one(i, h) for i, h in enumerate(data or [])), return_exceptions=True)
+        out = [c for c in found if isinstance(c, Candidate)]
+        # An ID that could not be bridged does not lose the others.
+        if (failed := next((c for c in found if isinstance(c, BaseException)), None)) is not None:
+            if not out:
+                raise failed
+            lost = [str(h.get("db_id")) for h, c in zip(data, found, strict=True) if isinstance(c, BaseException)]
+            return Partial(out, SourceError(f"{self.spec.id}: no ID for {', '.join(lost)} ({failed})"))
+        return out
 
 
 class MyVariantAdapter(Adapter):
@@ -1409,6 +1426,8 @@ class PubTatorTextAdapter(Adapter):
                 one = one.split(":", 1)[-1] if one.upper().startswith(("MESH:", "TAXID:")) else one
                 rows.append((start, end, span, typ, prefix, one))
 
+        unbridged: list[SourceError] = []
+
         async def hint(start: str, end: str, span: str, typ: str, prefix: str, one: str) -> Hint:
             curie = f"{prefix}:{one}" if one else f"{prefix}:?"
             label, note = "", ""
@@ -1419,7 +1438,11 @@ class PubTatorTextAdapter(Adapter):
                     g = None
                 label = g.label if g else ""
             elif prefix == "MESH" and typ == "Disease" and isinstance(md := self.bridge("mydisease"), MyDiseaseAdapter):
-                c = await md.mondo_for_xref("mesh", one)
+                try:
+                    c = await md.mondo_for_xref("mesh", one)
+                except SourceError as exc:
+                    c = None  # the term was found all the same: it keeps its MeSH ID
+                    unbridged.append(exc)
                 if c:
                     note, curie, label = f"MeSH {one}", c.curie, c.label
             return Hint(
@@ -1431,7 +1454,10 @@ class PubTatorTextAdapter(Adapter):
                 end=int(end) if end.isdigit() else None,
             )
 
-        return list(await asyncio.gather(*(hint(*r) for r in rows)))
+        hints = list(await asyncio.gather(*(hint(*r) for r in rows)))
+        if unbridged:
+            return Partial(hints, unbridged[0], "diseases it found may have only their MeSH ID in this answer")
+        return hints
 
 
 class BioPortalAdapter(Adapter):
@@ -1851,7 +1877,7 @@ class NamoAdapter(CuratedTableAdapter):
     ROOTS: ClassVar[frozenset[str]] = frozenset({"ModelSystem", "FunctionalAssay"})
 
     def _build_index(self, text: str) -> dict[str, list[dict]]:
-        schema = yaml.safe_load(text) or {}
+        schema = _load_yaml(text) or {}
         if not isinstance(schema, dict):
             raise ValueError("not a LinkML schema")
         classes = schema.get("classes") or {}
@@ -2141,6 +2167,7 @@ class SourceRegistry:
             "query": query,
             "kind": kind,
             "candidates": [c.model_dump(exclude={"prior", "prior_note"}) for c in cands],
+            **({"warning": cands.why} if isinstance(cands, Partial) else {}),
             "note": "Outside answers are suggestions: IDs are verified again when an analysis is recorded.",
         }
 
@@ -2206,6 +2233,9 @@ class SourceRegistry:
                 )
             else:
                 hints += res
+                if isinstance(res, Partial):
+                    notes.append(f"{sid}: {res.missing} ({res.why})")
+                    failed.append({"source": sid, "error": res.why[:200], "missing": res.missing})
         inactive = [s.id for s in self.specs() if s.key and s.key.required and not self.state(s)["active"]]
         out: dict = {"annotators": used, "hints": [h.model_dump() for h in hints]}
         if notes:

@@ -173,6 +173,7 @@ that failed has one too:
 | `start` | The text, BioGrounder's version and the model |
 | `model` | One request to the model: `purpose` (`read`, `choose` or `check`), all that was `sent`, the `reply`, `model_asked`, `model_answered`, `usage` and `seconds`; or the `error` |
 | `lookup` | One question to an outside source: `source`, what was `asked`, whether it `answered`, the number of `hits` and `seconds`; or the `error`. `answer_from` is `the source`, `memory` (asked before) or `a request already on its way` |
+| `model_busy` | An OpenAI-compatible server answered that it is busy (`status` 429 or 503) and is asked again after `asked_again_after_seconds` |
 | `text_scan` | The wait for PubTator3's text scan: `waited_seconds` after the model was done, and `seconds_since_sent`. From `complete`: its `outcome` and `waited_seconds` |
 | `answer`, `end` | The status and how many terms got an ID; whether the run finished, or the error that stopped it |
 
@@ -425,7 +426,8 @@ Each entry in `knowledge/dictionary.yaml` looks like this:
 Only exact, named matches with confidence of at least `learning.min_confidence` (default 0.85) that were not
 flagged for review are learned, and only when the phrase differs from the label. Review them with
 `refine_list_dictionary status=learned` and `refine_review_entry`. `learning.auto_learn: false` turns learning
-off. A correction to one of several phrases that share an ID changes that phrase alone.
+off. A correction to one of several phrases that share an ID changes that phrase alone. A correction whose ID
+cannot be found or checked is not made: the run stays in the review queue and says why.
 
 ## Exports
 
@@ -434,7 +436,8 @@ A saved run can be exported three ways (CLI: `biogrounder export RUN --format kg
 - **Knowledge graph** (`export_run_kgx`): [KGX](https://github.com/biolink/kgx) nodes and edges in
   the [Biolink Model](https://biolink.github.io/biolink-model/). Every edge records where it came
   from: curated (Monarch, MAxO), text-mined (PubTator3) or read by the model (flagged
-  `ai_generated`).
+  `ai_generated`). Two different statements about the same pair of terms are two edges; the second has `#2`
+  after its id.
 - **GA4GH Phenopacket v2** (`export_run_phenopacket`): the phenotypes with their supporting words as
   evidence, diseases, candidate genes, medical actions and the organism. It describes the text, not a
   patient. Anything that can't be exported cleanly is listed in `left_out`.
@@ -477,7 +480,8 @@ REST API, copy the `uniprot` entry and describe its URL and fields.
 
 Each has a rate limit in `sources.yaml`, and the client caches results, limits concurrency and retries. A main
 search or an ID check that still fails is reported, and the run is flagged for review. A helper
-that fails is named in the run's `notes`, with what may be missing.
+that fails is named in the run's `notes`, with what may be missing. One that answers in part gives what it found,
+and the rest is named the same way.
 
 ## API keys
 
@@ -606,7 +610,7 @@ Pass API keys as environment variables, never inside the image. To use a model o
 | `BIOGROUNDER_LLM_URL` | the provider's usual address | Base URL of an OpenAI-compatible server |
 | `BIOGROUNDER_LLM_KEY` | – | Key for an `openai-compatible` server, if it needs one |
 | `BIOGROUNDER_MAX_TOKENS` | – | Output token limit for OpenAI-compatible servers |
-| `BIOGROUNDER_LLM_TIMEOUT` | `300` | Seconds to wait for an OpenAI-compatible server's answer to one request (`0`: no limit). A model that runs past it is reported as slow ("did not answer within 300 s"), not as unreachable; raise it for a slow model. One step can ask twice, when the first answer was not valid |
+| `BIOGROUNDER_LLM_TIMEOUT` | `300` | Seconds to wait for an OpenAI-compatible server's answer to one request (`0`: no limit). A model that runs past it is reported as slow ("did not answer within 300 s"), not as unreachable; raise it for a slow model. One step can ask twice, when the first answer was not valid. A server that says it is busy (429 or 503) is asked up to three times |
 | `BIOGROUNDER_LLM_EXTRA_BODY` | – | A JSON object of further request fields for an OpenAI-compatible server, sent with every request. They differ by server and model, for example `{"reasoning_effort": "low"}`. It is never saved or logged; it cannot set `model`, `messages`, `response_format` or `stream` |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY` | – | Provider keys (or store them with `keys set <provider>`) |
 | `BIOGROUNDER_EFFORT` | `high` | Claude's reasoning effort: `low` / `medium` / `high` / `xhigh` / `max` |

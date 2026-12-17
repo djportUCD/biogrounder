@@ -184,6 +184,8 @@ class OLSClient:
                 if cx not in xrefs:
                     xrefs.append(cx)
         desc = term.get("description") or []
+        if isinstance(desc, str):
+            desc = [desc]
         replaced = term.get("term_replaced_by")
         return TermDetail(
             curie=term.get("obo_id") or curie,

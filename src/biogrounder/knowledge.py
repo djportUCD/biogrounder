@@ -17,16 +17,21 @@ import contextlib
 import copy
 import hashlib
 import json
+import os
 import re
+import sys
 import threading
+import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from .models import AnalysisResult, DictionaryEntry, Example, Guideline
-from .textsim import TfidfIndex, jaccard, normalize
+from .textsim import TfidfIndex, normalize, tokens
 
 DEFAULT_CONFIG: dict = {
     "kind_ontologies": {
@@ -69,12 +74,28 @@ def slugify(text: str) -> str:
     return s[:60] or uuid.uuid4().hex[:8]
 
 
+def _patiently(do: Callable[[], Any]) -> Any:
+    """Windows refuses, for a moment, to open a file that is being replaced, or to replace one being read."""
+    for wait in (0.02, 0.1, 0.3):
+        try:
+            return do()
+        except PermissionError:
+            time.sleep(wait)
+    return do()
+
+
+def _read(path: Path) -> str:
+    return _patiently(lambda: path.read_text(encoding="utf-8"))
+
+
 def _atomic_write(path: Path, content: str) -> None:
+    """Write a file whole or not at all. The copy it is made in is this call's own: two servers on one folder
+    (two AI apps) may write the same file at the same moment."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
-        tmp.replace(path)
+        _patiently(lambda: tmp.replace(path))
     except OSError:  # a file that cannot be replaced: leave no half-written copy beside it
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -94,12 +115,92 @@ def _dump_yaml(data) -> str:
     return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)
 
 
+LOCK_SECONDS = 10.0  # far longer than a change takes
+
+
+def _lock_file(fd: int) -> None:
+    """Lock an open file for this process, or raise OSError when another has it. The system lets go of it when
+    the file is closed, also when the process dies, so a lock is never left behind."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class _FolderLock:
+    """One change at a time to a knowledge folder, also between processes: each change reads a file, edits it
+    and writes it back, and two at once would lose one. Entered again by its holder, it does nothing more. When
+    the folder cannot be locked, the change is tried all the same."""
+
+    def __init__(self, root: Path):
+        self.path = root / ".lock"
+        self._thread = threading.RLock()
+        self._depth = 0
+        self._fd: int | None = None
+
+    def __enter__(self) -> None:
+        self._thread.acquire()
+        self._depth += 1
+        if self._depth > 1:
+            return
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR)
+        except OSError:  # no such folder yet, or one that cannot be written
+            return
+        end = time.monotonic() + LOCK_SECONDS
+        while self._fd is None:
+            try:
+                _lock_file(fd)
+                self._fd = fd
+            except OSError:
+                if time.monotonic() > end:
+                    os.close(fd)
+                    return
+                time.sleep(0.005)
+
+    def __exit__(self, *exc) -> None:
+        self._depth -= 1
+        if not self._depth and self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        self._thread.release()
+
+
+class _Dictionary:
+    """The dictionary's entries, and which of them share a word with a phrase: comparing a phrase with every
+    entry, for every concept of a text, was half the computing of an analysis."""
+
+    def __init__(self, entries: list[DictionaryEntry]):
+        self.rows = [(normalize(e.phrase), e) for e in entries]
+        self._words = [frozenset(tokens(key)) for key, _ in self.rows]
+        self._by_key: dict[str, list[int]] = {}
+        self._by_word: dict[str, list[int]] = {}
+        for n, (key, _) in enumerate(self.rows):
+            self._by_key.setdefault(key, []).append(n)
+            for w in self._words[n]:
+                self._by_word.setdefault(w, []).append(n)
+
+    def near(self, key: str, overlap: float) -> list[DictionaryEntry]:
+        """The entries written the same, or sharing at least this part of their words, in the file's order."""
+        words = frozenset(tokens(key))
+        found = set(self._by_key.get(key, ()))
+        for n in {n for w in words for n in self._by_word.get(w, ())}:
+            theirs = self._words[n]
+            if len(words & theirs) >= overlap * len(words | theirs):
+                found.add(n)
+        return [self.rows[n][1] for n in sorted(found)]
+
+
 class KnowledgeStore:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.examples_dir = self.root / "examples"
         self.runs_dir = self.root / "runs"
-        self._lock = threading.RLock()
+        self._lock = _FolderLock(self.root)
         self._index: TfidfIndex | None = None
         self._index_sig: tuple = ()
         self._examples_sig: tuple = ()
@@ -111,7 +212,7 @@ class KnowledgeStore:
         """The parsed file, re-read only when it changes on disk (so hand edits are still picked up).
         Callers must not modify what they get back."""
         try:
-            st = path.stat()
+            st = _patiently(path.stat)
             sig = (st.st_mtime_ns, st.st_size)
         except FileNotFoundError:
             sig = None
@@ -138,7 +239,7 @@ class KnowledgeStore:
             from . import seeding
 
             # A folder that follows releases takes the settings a newer release added (see seeding.py).
-            loaded = seeding.settings_for(self.root, _load_yaml(path.read_text(encoding="utf-8")) or {})
+            loaded = seeding.settings_for(self.root, _load_yaml(_read(path)) or {})
             for k, v in loaded.items():
                 if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                     cfg[k] = {**cfg[k], **v}
@@ -156,7 +257,7 @@ class KnowledgeStore:
         path = self.root / "sources.yaml"
 
         def entries(p: Path) -> list[dict]:
-            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+            data = (_load_yaml(_read(p)) or {}) if p.exists() else {}
             return [s for s in data.get("sources") or [] if isinstance(s, dict) and s.get("id")]
 
         def read(exists: bool) -> list[dict]:
@@ -182,7 +283,7 @@ class KnowledgeStore:
         """Edit one catalogue entry in place, keeping the file's header comments."""
         path = self.root / "sources.yaml"
         with self._lock:
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = _read(path) if path.exists() else ""
             m = re.search(r"^sources:", text, flags=re.M)
             header = text[: m.start()] if m else ""
             items = copy.deepcopy(self.list_sources_raw())
@@ -198,7 +299,7 @@ class KnowledgeStore:
         def read(exists: bool) -> Example | None:
             if not exists:
                 return None
-            data = _load_yaml(p.read_text(encoding="utf-8")) or {}
+            data = _load_yaml(_read(p)) or {}
             data.setdefault("id", p.stem)
             return Example.model_validate(data)
 
@@ -259,7 +360,7 @@ class KnowledgeStore:
         p = self.root / "guidelines.yaml"
 
         def read(exists: bool) -> list[Guideline]:
-            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if exists else {}
+            data = (_load_yaml(_read(p)) or {}) if exists else {}
             return [Guideline.model_validate(g) for g in data.get("guidelines", [])]
 
         return list(self._cached(p, read))
@@ -281,7 +382,7 @@ class KnowledgeStore:
             items = [g for g in items if g.id not in ids and normalize(g.text) not in texts]
             if not items:
                 return
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = _read(path) if path.exists() else ""
             appended = text.rstrip("\n") + "\n" + _dump_yaml([g.model_dump() for g in items])
             try:  # appending keeps the file's own text, but only if the result still reads as the same rules
                 rules = (_load_yaml(appended) or {}).get("guidelines")
@@ -319,19 +420,18 @@ class KnowledgeStore:
         return [g for g in self.list_guidelines() if not g.kinds or not kinds or set(g.kinds) & kinds]
 
     # ------------------------------------------------------------ the learning dictionary
-    def _dictionary(self) -> list[tuple[str, DictionaryEntry]]:
-        """(normalised phrase, entry) pairs, cached until dictionary.yaml changes."""
+    def _dictionary(self) -> _Dictionary:
+        """The entries, cached until dictionary.yaml changes."""
         p = self.root / "dictionary.yaml"
 
-        def read(exists: bool) -> list[tuple[str, DictionaryEntry]]:
-            data = (_load_yaml(p.read_text(encoding="utf-8")) or {}) if exists else {}
-            items = [DictionaryEntry.model_validate(d) for d in data.get("entries") or []]
-            return [(normalize(e.phrase), e) for e in items]
+        def read(exists: bool) -> _Dictionary:
+            data = (_load_yaml(_read(p)) or {}) if exists else {}
+            return _Dictionary([DictionaryEntry.model_validate(d) for d in data.get("entries") or []])
 
         return self._cached(p, read)
 
     def list_dictionary(self, status: str | None = None) -> list[DictionaryEntry]:
-        return [e for _, e in self._dictionary() if not status or e.status == status]
+        return [e for _, e in self._dictionary().rows if not status or e.status == status]
 
     def _write_dictionary(self, items: list[DictionaryEntry]) -> None:
         items = sorted(items, key=lambda e: (normalize(e.phrase), e.curie))
@@ -378,10 +478,14 @@ class KnowledgeStore:
     def upsert_entries(self, rows: list[dict]) -> list[tuple[DictionaryEntry, bool]]:
         """upsert_entry for several entries, with one write of the file."""
         with self._lock:
-            items = [e.model_copy() for e in self.list_dictionary()]  # never edit the cached ones
+            rows_now = self._dictionary().rows
+            items = [e.model_copy() for _, e in rows_now]  # never edit the cached ones
+            known: dict[tuple[str, str], DictionaryEntry] = {}
+            for (key, _), e in zip(rows_now, items, strict=True):
+                known.setdefault((key, e.curie), e)
             out, changed_any = [], False
             for row in rows:
-                res = self._upsert(items, **row)
+                res = self._upsert(items, known, **row)
                 changed_any = changed_any or res[1]
                 out.append(res)
             if changed_any:
@@ -391,6 +495,7 @@ class KnowledgeStore:
     @staticmethod
     def _upsert(
         items: list[DictionaryEntry],
+        known: dict[tuple[str, str], DictionaryEntry],
         phrase: str,
         curie: str,
         status: str,
@@ -399,10 +504,8 @@ class KnowledgeStore:
         label: str = "",
         note: str = "",
     ) -> tuple[DictionaryEntry, bool]:
-        key = normalize(phrase)
-        for e in items:
-            if normalize(e.phrase) != key or e.curie != curie:
-                continue
+        key = (normalize(phrase), curie)
+        if (e := known.get(key)) is not None:
             if status == "learned":
                 if e.status == "rejected":
                     return e, False
@@ -429,6 +532,7 @@ class KnowledgeStore:
             updated=now(),
         )
         items.append(e)
+        known[key] = e
         return e, True
 
     def remove_entry(self, phrase: str, curie: str) -> bool:
@@ -443,18 +547,12 @@ class KnowledgeStore:
 
     def entries_for_phrase(self, phrase: str, kind: str | None = None) -> list[DictionaryEntry]:
         """Entries for the same or a near-identical phrase (same words, or >= 75% token overlap)."""
-        key = normalize(phrase)
-        out = []
-        for ek, e in self._dictionary():
-            if kind and e.kind and e.kind != kind:
-                continue
-            if ek == key or jaccard(ek, key) >= 0.75:
-                out.append(e)
-        return out
+        near = self._dictionary().near(normalize(phrase), 0.75)
+        return [e for e in near if not (kind and e.kind and e.kind != kind)]
 
     def entries_in_text(self, text: str, limit: int = 40) -> list[DictionaryEntry]:
         body = f" {normalize(text)} "
-        hits = [e for ek, e in self._dictionary() if f" {ek} " in body]
+        hits = [e for ek, e in self._dictionary().rows if f" {ek} " in body]
         order = {"confirmed": 0, "rejected": 1, "learned": 2}
         hits.sort(key=lambda e: (order[e.status], -e.count))
         return hits[:limit]
@@ -496,7 +594,7 @@ class KnowledgeStore:
         p = self.runs_dir / f"{run_id}.json"
         if not p.exists():
             return None
-        return AnalysisResult.model_validate(json.loads(p.read_text(encoding="utf-8")))
+        return AnalysisResult.model_validate(json.loads(_read(p)))
 
     def runs_to_retry(self) -> list[str]:
         """The saved runs with a lookup that got no answer and that a retry can redo, and those marked `auto`
@@ -505,7 +603,7 @@ class KnowledgeStore:
         missed = bool(self.config.get("review_possibly_missed", True))  # off: they are only listed
         for p in sorted(self.runs_dir.glob("*.json")) if self.runs_dir.exists() else []:
             try:
-                r = json.loads(p.read_text(encoding="utf-8"))
+                r = json.loads(_read(p))
             except Exception:
                 continue
             if not isinstance(r, dict):
@@ -522,7 +620,7 @@ class KnowledgeStore:
         out = []
         for p in sorted(self.runs_dir.glob("*.json"), reverse=True):
             try:  # read the few fields listed, without validating the whole run
-                r = json.loads(p.read_text(encoding="utf-8"))
+                r = json.loads(_read(p))
                 if not isinstance(r, dict) or not r.get("run_id"):
                     continue
             except Exception:

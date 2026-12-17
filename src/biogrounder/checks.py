@@ -442,7 +442,11 @@ def list_proposals(root: Path) -> list[dict[str, Any]]:
     folder = root / "proposals"
     out = []
     for p in sorted(folder.glob("*.yaml")) if folder.exists() else []:
-        data = _load_yaml(p.read_text(encoding="utf-8")) or {}
+        problem: list[str] = []
+        data = _load_mapping(p, problem)
+        if problem:  # edited by hand, perhaps: said, and the others are still listed
+            out.append({"file": p.name, "error": problem[0]})
+            continue
         out.append(
             {"file": p.name, "kind": data.get("kind"), "title": data.get("title"), "created": data.get("created")}
         )

@@ -22,6 +22,7 @@ from .models import (
     EntityKind,
     Example,
     ExpectedAnnotation,
+    ForbiddenAnnotation,
     Mention,
     Relation,
     SaidSource,
@@ -73,6 +74,9 @@ class ExampleIn(BaseModel):
     title: str
     text: str
     annotations: list[ExpectedAnnotation]
+    forbidden: list[ForbiddenAnnotation] | None = Field(
+        default=None, description="What must not be in the answer. Left out when editing: what is there stays."
+    )
     summary: str = ""
     function: str = ""
     mechanism: str = ""
@@ -264,7 +268,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @r.get("/crosswalk/{curie}")
         async def crosswalk(curie: str, target: str = "DOID") -> dict:
-            return {"curie": curie, "target": target, "equivalents": await engine().ols.crosswalk(curie, target)}
+            try:
+                equivalents = await engine().ols.crosswalk(curie, target)
+            except httpx.HTTPError as exc:
+                raise HTTPException(503, f"could not look up {curie} ({type(exc).__name__}); try again later") from exc
+            return {"curie": curie, "target": target, "equivalents": equivalents}
 
         @r.post("/runs", response_model=AnalysisResult)
         async def record(body: RecordIn):
@@ -469,14 +477,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @f.post("/examples", response_model=Example)
         def add_example(body: ExampleIn):
             store = engine().store
-            return store.save_example(Example(id=store.new_example_id(body.title), **body.model_dump()))
+            said = body.model_dump() | {"forbidden": body.forbidden or []}
+            return store.save_example(Example(id=store.new_example_id(body.title), **said))
 
         @f.put("/examples/{example_id}", response_model=Example)
         def put_example(example_id: str, body: ExampleIn):
             store = engine().store
-            if store.get_example(example_id) is None:
+            if (old := store.get_example(example_id)) is None:
                 raise HTTPException(404, "example not found")
-            return store.save_example(Example(id=example_id, **body.model_dump()))
+            said = body.model_dump() | {"forbidden": old.forbidden if body.forbidden is None else body.forbidden}
+            return store.save_example(Example(id=example_id, **said))
 
         @f.delete("/examples/{example_id}")
         def delete_example(example_id: str) -> dict:

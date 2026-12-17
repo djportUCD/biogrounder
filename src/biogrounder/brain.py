@@ -15,6 +15,7 @@ itself; that is how a chat subscription (Claude, ChatGPT, ...) is used.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -546,6 +547,10 @@ class OpenAICompatibleBrain(Brain):
     MODES = ("json_schema", "json_object", "prompt")
     # What this class sets, and 'stream', which it cannot read: extra_body cannot set these.
     OWN_FIELDS = ("model", "messages", "response_format", "stream")
+    # A server that is busy (429, 503) has not started on the request: asked again after these many seconds, or
+    # after what it names itself if that is not longer than LONGEST_WAIT. (The Anthropic SDK does the same.)
+    BUSY_WAITS = (2.0, 6.0)
+    LONGEST_WAIT = 30.0
 
     def __init__(
         self,
@@ -574,9 +579,22 @@ class OpenAICompatibleBrain(Brain):
     async def aclose(self) -> None:
         await self.client.aclose()
 
+    async def _ask(self, method: str, path: str, **kw) -> httpx.Response:
+        for usual in self.BUSY_WAITS:
+            r = await self.client.request(method, f"{self.base}{path}", **kw)
+            if r.status_code not in (429, 503):
+                return r
+            named = r.headers.get("retry-after", "")
+            wait = float(named) if named.isdecimal() else usual
+            if wait > self.LONGEST_WAIT:
+                return r
+            record.write("model_busy", status=r.status_code, asked_again_after_seconds=wait)
+            await asyncio.sleep(wait)
+        return await self.client.request(method, f"{self.base}{path}", **kw)
+
     async def _call(self, method: str, path: str, **kw) -> httpx.Response:
         try:
-            r = await self.client.request(method, f"{self.base}{path}", **kw)
+            r = await self._ask(method, path, **kw)
         except httpx.TransportError as exc:
             if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
                 # The server took the request and was still working on it: slow, not unreachable.

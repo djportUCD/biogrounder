@@ -39,6 +39,8 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    synonyms, definition, and any dictionary verdict (confirmed > learned; never pick a rejected one).
    A candidate with `matched_as` was found by a shorter form of your phrase ("hepatocytes" for
    "primary rat hepatocytes"): it is broader than the phrase, so give it `match_type: broader`.
+   A candidate with `by_gene` is a disease that the gene named in the phrase causes ("SLC6A1-related
+   epilepsy"). Several may be offered: pick one only if the text says which, else take the broader term.
 2. Choose by **definition**, not label. Pick the most specific term the text supports, and no more
    specific than that. If nothing fits, choose none.
 3. Nothing fits? `list_sources`, then `ask_source` with a helper suited to the concept, then

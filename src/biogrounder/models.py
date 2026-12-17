@@ -188,6 +188,11 @@ class Candidate(BaseModel):
         description="Set when the whole phrase found nothing and a shorter form of it found this term "
         "('hepatocytes' for 'primary rat hepatocytes'): the shorter form. The term is then broader than the phrase.",
     )
+    by_gene: str = Field(
+        default="",
+        description="Set on a disease no search found by its name, when the phrase names a gene ('SLC6A1-related "
+        "epilepsy') that Monarch records as a cause of it: the gene's symbol.",
+    )
     counterpart_of: list[Counterpart] = Field(
         default_factory=list,
         description="Set on a gene when the text names a species genes are not searched in: the gene of that "
@@ -279,7 +284,8 @@ class Annotation(BaseModel):
     related: list[dict] = Field(
         default_factory=list,
         description="Linked terms from the Monarch Initiative knowledge graph: the MONDO diseases a gene "
-        "causes, or the genes that cause a disease. Each: relation, id, label, source. For a cell line, its "
+        "causes, or the genes that cause a disease. Each: relation, id, label, source. From genesets: the GO terms "
+        "core to the curated gene sets of a disease, cell type, phenotype or chemical. For a cell line, its "
         "origin from Cellosaurus: species of origin, derived from (with `site`, the record's own words, and "
         "`site_type`: 'Metastatic' means the line grew from a metastasis found there, not from that tissue) "
         "and disease of the donor.",

@@ -1,0 +1,36 @@
+genesets.tsv is third-party data. It is NOT under the biogrounder licence.
+
+Source:     genesets, by the genesets-rs contributors, Monarch Initiative
+            https://github.com/monarch-initiative/genesets (curation/genesets)
+            The commit it was made from is on the first line of genesets.tsv.
+Licence:    MIT, as declared in the repository's curation schema (curation/schema/genesets_interpretation.yaml)
+            and Python packages. On 2026-12-17 the repository had no licence file of its own.
+Changed:    Yes. Made by scripts/update_genesets.py, which keeps only the GO terms judged core to each gene set, for
+            gene sets about a disease, cell type, phenotype or chemical. Descriptions, curators' notes and sentences
+            quoted from papers are left out.
+Gene sets:  Most are named and defined by the Molecular Signatures Database (MSigDB), https://www.gsea-msigdb.org.
+            Cite Liberzon A et al. (2015) Cell Syst 1(6):417-425, doi:10.1016/j.cels.2015.12.004. The genes in them
+            are not copied here.
+GO terms:   Gene Ontology, CC BY 4.0, https://geneontology.org.
+
+MIT License
+
+Copyright (c) the genesets-rs contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

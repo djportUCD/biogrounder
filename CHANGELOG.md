@@ -21,6 +21,41 @@ in [docs/METHODS.md](docs/METHODS.md).
   expect somewhat less on new ones.
 - Still missed: "α-SMA", and short forms that only one paper uses.
 
+### Abbreviations the text spells out, diseases named after a gene, animal diseases
+
+- When a text says what an abbreviation stands for ("rheumatoid arthritis (RA)", "RA (rheumatoid arthritis)"), the
+  spelled-out wording is searched too, also inside a longer phrase ("RA biosynthesis"). Before, "RA" gave refractory
+  anemia first and "MS" gave myeloid sarcoma. It is searched after the wordings the concept came with, so it takes no
+  search from them. A misread long form removes no result, though it can change their order.
+- A disease named after its gene ("SLC6A1-related epilepsy", "KCNQ2 encephalopathy") has no term of that name. The
+  diseases Monarch records the gene as causing are now offered, those of the kind the phrase names first (the kinds
+  of epilepsy, here), marked with the new field `by_gene`. The broader term ("epilepsy") is still offered below them,
+  and a chosen one says in its `rationale` which gene it was found through.
+- MONDO also lists the diseases of dogs, pigs, cats and other animals, named like the human ones ("dilated
+  cardiomyopathy, LMNA-related, dog"). Such a term came first for many human diseases. It now goes below the human
+  disease the phrase names. In a text about that animal and not about people it comes first; where the animal is
+  only mentioned, it stays where the search put it. Which terms are animal diseases is read from MONDO.
+- Measured with no AI model. On the 118 answers of the 16 working texts, the right term came first for 94 (was 91) and
+  was offered for 105 (as before). On 45 gene-named diseases that were not used while building, an animal's disease
+  came first for 7 before and for none now (in the first three: 12 before, 1 now), and for 29 the first term is now
+  a disease the gene causes. 25 common disease names ("asthma", "glaucoma") gave the same results as before. The 45
+  were not checked one by one against a key, so read this as what changed, not as a score.
+- Known limits: a gene that causes many diseases of one kind gets up to five of them, in no proven order ("GCK
+  diabetes" puts type 2 diabetes before MODY 2); an abbreviation that is also a gene symbol ("CAD patients") gets that
+  gene's disease offered below what the search found; an animal is recognised in the text by the name MONDO uses
+  ("dog"), not by "canine" or a breed; each such phrase costs a few more lookups the first time.
+
+### What a disease's or a cell type's gene sets are known for
+
+- New source `genesets`, on by default: for a grounded disease, cell type, phenotype or chemical, `related` now also
+  lists the GO processes and cell parts that the curators of the Monarch Initiative's
+  [genesets](https://github.com/monarch-initiative/genesets) judged core to its gene sets, with the gene sets and
+  PubMed IDs behind each. About 360 terms are covered ("hepatocyte": xenobiotic metabolism, gluconeogenesis, urea
+  cycle). They are background on the term, not findings of your text, and are never used to choose a term.
+- The table is a copy of part of genesets (MIT) and comes with BioGrounder, so nothing is downloaded.
+  `scripts/update_genesets.py` makes it again from their repository. Credits are in
+  [docs/SOURCES.md](docs/SOURCES.md).
+
 ## 0.3.12 (2026-12-17)
 
 A read through the whole code, for errors and slow spots, and four fixes for short abbreviations and the second check.

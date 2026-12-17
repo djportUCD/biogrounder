@@ -187,6 +187,24 @@ sources:
       parts of its knowledge base contain LOINC content under LOINC's own terms. Only links,
       summaries and PMIDs are shown here. Downloaded once a day from the latest GitHub release (about 6 MB).
 
+  - id: genesets
+    name: genesets, curated gene set interpretations (Monarch Initiative)
+    adapter: genesets
+    enabled: true
+    url: https://github.com/monarch-initiative/genesets
+    docs: https://github.com/monarch-initiative/genesets/blob/main/curation/README.md
+    helps_with: >-
+      Links a grounded disease, cell type, phenotype or chemical to the GO processes and cell parts that curators
+      judged core to its gene sets (MSigDB collections, and gene sets taken from papers), with the gene sets and
+      PubMed IDs. About 360 terms are covered. It says what the genes of such sets do together, up or down.
+    good_for: [the biology a disease or cell type is known for, GO terms to look at next]
+    not_for: [grounding terms, proof that this text is about the process]
+    kinds: []
+    returns: [GO, gene set names, PMIDs]
+    terms: >-
+      MIT, as its schema and packages declare. A copy of part of it comes with BioGrounder, so nothing is downloaded;
+      scripts/update_genesets.py makes it again. Gene sets: MSigDB (cite Liberzon et al. 2015). GO: CC BY 4.0.
+
   - id: mychem
     name: MyChem.info (BioThings)
     adapter: mychem

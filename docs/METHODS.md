@@ -78,6 +78,32 @@ done by a server-side model or by the AI app you already use (`client` mode). In
   wording. "p38" is a listed synonym of POLDIP2, an unrelated gene, so for "p38" searched as "MAPK14" a term that only the
   abbreviation names is placed below those the wording names. When the wording names none, the abbreviation counts
   in full.
+- **The text's own long form is searched too.** Where a text writes "rheumatoid arthritis (RA)" or "RA (rheumatoid
+  arthritis)", a later "RA" is also searched as "rheumatoid arthritis", and "RA biosynthesis" as the phrase spelled
+  out. The long form is the fewest words before the bracket whose first letters spell the abbreviation, or else the
+  fewest that hold its letters in order (after Schwartz and Hearst, 2003). An abbreviation the text explains in two
+  ways is left alone. The long form is searched after the wordings the concept came with and takes no search from
+  them, so a misread one ("PD (previously described)") removes nothing, though a term it names can move above one
+  that only the abbreviation names. Without it, "RA" alone is refractory anemia and "MS" is myeloid sarcoma.
+- **A disease named after its gene is found through the gene.** "SLC6A1-related epilepsy" and "KCNQ2 encephalopathy"
+  have no term of that name, and a search gives only "epilepsy". When no term is named by the whole phrase and a
+  word of it is the official symbol of a human gene, Monarch is asked which diseases that gene causes. Those that
+  are a kind of what the rest of the phrase names (they descend from "epilepsy") are offered above it, the ones that
+  carry the gene's name and the most specific first, at most five, each marked `by_gene`. If the gene causes the
+  very disease the phrase names and Monarch records no other gene for it ("HTT-related Huntington disease"), that
+  one stays first, above its subtypes; a group many genes cause ("dilated cardiomyopathy") goes after the gene's
+  own kind of it. When
+  the rest names no kind ("LIG1 syndrome"), the gene's disease is offered only if it causes exactly one, and it goes
+  first only if the search found it too: "CAD patients" means coronary artery disease, and CAD is also a gene. Nothing is guessed from a
+  list: the gene, its diseases and their parents all come from MyGene.info, Monarch and MONDO at that moment.
+- **An animal's disease does not outrank the human one.** MONDO holds diseases of dogs, pigs, cats and macaques under
+  "non-human animal disease", named like the human ones, and a search for "LMNA-related dilated cardiomyopathy"
+  gives the dog's first. Each MONDO candidate is checked against that branch, and an animal's disease is placed
+  below the human diseases the phrase names. In a text about that animal and not about people, it goes first. It
+  stays where the search put it when the animal is only mentioned (a text about patients that names a dog, or the
+  marker "DOG-1"), when a person confirmed it, and when no human disease is named by the whole phrase ("feline
+  infectious peritonitis"). The animal is read from the end of the term's label and matched to the words of the
+  text, so "canine" or a breed's name is not recognised as a dog unless the organism was grounded as one.
 - **Describing words are dropped when they hide a term.** OLS needs every word of a query to match, so
   "primary rat hepatocytes" finds nothing. If no term is named by the whole phrase, its leading words are
   dropped ("hepatocytes"), and the match is marked as broader than the phrase, because it is. A negated

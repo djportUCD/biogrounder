@@ -202,9 +202,10 @@ def format_candidates(groundings: list[Grounding], ontologies: list[list[str]]) 
             prior = f" | dictionary: {c.prior} ({c.prior_note})" if c.prior else ""
             definition = f" | def: {c.definition[:280]}" if c.definition else ""
             shorter = f' | found by the shorter phrase "{c.matched_as}"' if c.matched_as else ""
+            by_gene = f" | a disease {c.by_gene} causes (Monarch)" if c.by_gene else ""
             pairs = ", ".join(f"{p.species} {p.symbol} ({p.gene})" for p in c.counterpart_of)
             counterpart = f" | counterpart of {pairs}" if pairs else ""
-            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}{shorter}{counterpart}')
+            lines.append(f'    - {c.curie} "{c.label}"{syn}{definition}{prior}{shorter}{by_gene}{counterpart}')
     return "\n".join(lines)
 
 

@@ -204,7 +204,7 @@ Each annotation is one term with its ID:
 | `text_support` | How the text names the term: `label`, `synonym`, `quote`, `annotator` (an outside annotator found it), `abbreviation` (only a short abbreviation of it, which may stand for something else), `mention` (only the words it was chosen for), `implied` or `none` |
 | `backward_check` | The verdict when the term was read back from its definition |
 | `codes`, `xrefs` | Codes in other systems; equivalent IDs |
-| `related` | Curated links: the genes that cause a disease, a cell line's origin, treatments |
+| `related` | Curated links: the genes that cause a disease, a cell line's origin, treatments, and the GO terms core to the term's curated gene sets (`source: genesets`, with `gene_sets`, `gene_set_count`, `confidence` and `references`) |
 | `counterpart_of` | The text's own species and gene, when the gene shown is its human or mouse counterpart |
 | `other_counterparts` | The text's gene in the other species genes are searched in: as good a stand-in as the one shown, which a model picks between at random. Choose the one you need (the mouse gene for mouse models) |
 | `rationale` | Why it was chosen |
@@ -509,6 +509,7 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 | `quickgo` (EMBL-EBI QuickGO) | Is a gene annotated to a GO function (including curators' NOT)? | none |
 | `maxo_annotations` (Monarch, MAxO) | Curated treatments and diagnostics for a disease, with a PMID | none |
 | `dismech` (Monarch DisMech) | A disease's mechanism page and the papers it cites | none |
+| `genesets` (Monarch genesets) | The GO processes and cell parts core to the curated gene sets of a disease, cell type, phenotype or chemical, with the gene sets and PMIDs. Comes with BioGrounder; nothing is downloaded | none |
 | `namo` (Monarch NAMO) | Non-animal model systems: organoids, organ-on-chip, cell-free assays, in-silico models → `namo:` IDs (downloaded daily, searched locally) | none |
 
 Each entry in [`knowledge/sources.yaml`](../knowledge/sources.yaml) says in plain words what the source

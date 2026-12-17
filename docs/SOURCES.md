@@ -40,6 +40,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **QuickGO** (GO annotations) | is this gene annotated to this function, including curators' "NOT" | Binns D et al. (2009) *Bioinformatics* 25(22):3045–3046. [doi:10.1093/bioinformatics/btp536](https://doi.org/10.1093/bioinformatics/btp536); GO citations above | Annotations CC BY 4.0; [EMBL-EBI terms of use](https://www.ebi.ac.uk/about/terms-of-use) |
 | **maxo-annotations** | curated treatments of a disease's phenotypes, with PMIDs | [github.com/monarch-initiative/maxo-annotations](https://github.com/monarch-initiative/maxo-annotations); Carmody LC et al. (2023) above | CC BY 4.0 |
 | **DisMech** | links from a disease to its mechanism page and cited papers | [dismech.monarchinitiative.org](https://dismech.monarchinitiative.org), [github.com/monarch-initiative/dismech](https://github.com/monarch-initiative/dismech). Entries are drafted by AI agents and reviewed by people; not medical advice | Repository BSD-3-Clause; parts contain LOINC content under LOINC's terms. Only links, summaries and PMIDs are shown |
+| **genesets** (Monarch Initiative; a copy of part of it comes with BioGrounder) | the GO processes and cell parts judged core to the gene sets of a disease, cell type, phenotype or chemical, with the gene sets and PMIDs | genesets-rs contributors, [github.com/monarch-initiative/genesets](https://github.com/monarch-initiative/genesets) (the commit copied is named in the first line of `src/biogrounder/data/genesets.tsv`). Most gene sets are named and defined by MSigDB: Liberzon A et al. (2015) *Cell Syst* 1(6):417–425. [doi:10.1016/j.cels.2015.12.004](https://doi.org/10.1016/j.cels.2015.12.004). Interpretations are drafted with AI and curated; background, not evidence about your text | MIT, as its schema and packages declare (notice in `src/biogrounder/data/genesets.LICENSE`). Changed: only core terms kept; descriptions, notes and quoted sentences left out. GO terms CC BY 4.0 |
 | **Cellosaurus** (SIB) | named cell lines and their origin | Bairoch A (2018) *J Biomol Tech* 29(2):25–38. [doi:10.7171/jbt.18-2902-002](https://doi.org/10.7171/jbt.18-2902-002) | CC BY 4.0 |
 | **Reactome** | pathways | Ragueneau E et al. (2026) *Nucleic Acids Res* 54(D1):D673–D681. [doi:10.1093/nar/gkaf1223](https://doi.org/10.1093/nar/gkaf1223) | CC0 |
 | **NCBI E-utilities** | NCBI Taxonomy queries | Entrez Programming Utilities Help, NCBI, [ncbi.nlm.nih.gov/books/NBK25497](https://www.ncbi.nlm.nih.gov/books/NBK25497/); Sayers EW et al. (2026) Database resources of the NCBI, *Nucleic Acids Res* 54(D1):D20–D27. [doi:10.1093/nar/gkaf1060](https://doi.org/10.1093/nar/gkaf1060) | Public domain; [NCBI usage policies](https://www.ncbi.nlm.nih.gov/home/about/policies/) |
@@ -101,6 +102,13 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
   whole names far above partial ones. [GNorm2](https://github.com/ncbi/GNorm2) (NCBI; Wei CH et al. (2023)
   *Bioinformatics* 39(10):btad599. [doi:10.1093/bioinformatics/btad599](https://doi.org/10.1093/bioinformatics/btad599)):
   the species in the text decides whose gene it is, and antibodies do not count.
+- Finding what a text says an abbreviation stands for follows the idea of Schwartz AS, Hearst MA (2003) *Pac Symp
+  Biocomput* 2003:451–462 ([PMID 12603049](https://pubmed.ncbi.nlm.nih.gov/12603049/)): match the letters of the
+  short form to the words beside the bracket. The rules and code are our own.
+- [Atomic Curator](https://github.com/monarch-initiative/atomic-curator) (Monarch Initiative, BSD-3-Clause) publishes
+  where its own curation goes wrong. Two of its findings, that short abbreviations are often pointed at the wrong
+  disease and that a model chooses better from an offered list than from memory, shaped the long-form search and
+  the offering of a gene's diseases. No code or data of it is used.
 - **Biolink Model**, the schema of the KGX export: Unni DR et al. (2022) *Clin Transl Sci*
   15(8):1848–1855. [doi:10.1111/cts.13302](https://doi.org/10.1111/cts.13302). **KGX**
   ([github.com/biolink/kgx](https://github.com/biolink/kgx)), the exchange format; the Monarch
@@ -129,7 +137,9 @@ formatted with [Ruff](https://docs.astral.sh/ruff/) (MIT) and locked with [uv](h
 ## Data licences
 
 This project's licence covers its own code and knowledge files only. **Everything it fetches stays
-under its source's licence and terms**, as summarised above. In particular: BioThings APIs are
+under its source's licence and terms**, as summarised above. One file in the package is someone else's data:
+`src/biogrounder/data/genesets.tsv`, from the Monarch Initiative's genesets, is under the MIT licence printed
+beside it in `genesets.LICENSE`, not under this project's licence. In particular: BioThings APIs are
 provided under Scripps Research's terms of use; HPO must not be modified and its version should be
 shown; DrugBank, SNOMED CT, UMLS, MedDRA, KEGG and some ICD uses need their own licences. Check
 these before you redistribute results.

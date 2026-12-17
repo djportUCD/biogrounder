@@ -13,9 +13,10 @@ import re
 from .genenames import apart, likeness, parts, spelled, symbol_and_name
 from .genes import GeneClient
 from .knowledge import KnowledgeStore, holds_elsewhere
+from .longforms import long_forms, spelled_out
 from .models import Candidate, Grounding, Mention, SaidSource
 from .ols import OLSClient
-from .sources import Partial, SourceRegistry
+from .sources import MonarchAdapter, Partial, SourceRegistry
 from .species import (
     Concept,
     TextSpecies,
@@ -25,8 +26,9 @@ from .species import (
     searched_taxa,
     species_of,
     taxon_called,
+    taxon_named,
 )
-from .textsim import is_abbreviation, jaccard, normalize, shorter_forms
+from .textsim import is_abbreviation, jaccard, normalize, shorter_forms, tokens
 from .validation import NAMED_SHORT, in_text
 
 CONFIRMED_BOOST = 2.0  # always above any learned boost: a person's word beats usage
@@ -62,11 +64,17 @@ RANK_WEIGHT = 0.5  # weight of a source's own ranking against the name match (_f
 NAMED = 0.65  # a name match at least this good (label, synonym or spelling variant) means the phrase was found
 ABOVE_TWIN = 0.05  # how far the gene of the text's species goes above the same gene of another
 BELOW_WORDING = 0.1  # how far a term only an abbreviation names stays below one the full wording names
+BY_GENE = 0.05  # how far a disease found through its gene goes above the broader ones the phrase names
+HUMAN = 9606
+GENE_DISEASES = 30  # of the diseases a gene causes, how many are compared with the phrase
+ANIMAL_DISEASES = "MONDO:0005583"  # 'non-human animal disease', the branch of MONDO they are in
 SHORTER_FIT = 0.35  # a term that names only the end of the phrase: below a good match on the whole phrase
 # Kinds whose names do not end in the thing named ('A549 cells', 'Lep gene', '22q11.2 deletion').
 NO_SHORTER = frozenset({"gene", "cell_line", "chromosome", "genotype"})
 
 
+# A word that may be a human gene's symbol, as in 'SLC6A1-related epilepsy' or 'C9orf72 disease'.
+_SYMBOL = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]+(?:orf\d+)?(?![\w])")
 _LINE_SPECIES = re.compile(r"\bspecies: ([^;]+)")
 
 
@@ -96,13 +104,77 @@ class Grounder:
         text: str = "",
         sources: list[SaidSource] | None = None,
     ) -> list[Grounding]:
+        known = long_forms(text)
+        mentions = [self._with_long_form(m, known) for m in mentions]
         groundings = list(await asyncio.gather(*(self.ground(m, ontologies) for m in mentions)))
         about = species_of((offered_concept(g) for g in groundings), text, self._source_concepts(sources, groundings))
         # A cell line the method only replaces says nothing of the species, once the source is known.
         lines = set() if about.from_source else {t for g in groundings for t in offered_concept(g).origin}
         await self._put_own_species_first(groundings, about, lines)
         await self._mark_counterparts(groundings, about, lines)
+        await asyncio.gather(*(self._put_animals_below(g, about, text) for g in groundings))
         return groundings
+
+    @staticmethod
+    def _with_long_form(mention: Mention, known: dict[str, str]) -> Mention:
+        """The phrase, searched also as the text itself spells it out: 'rheumatoid arthritis' for 'RA'. It goes
+        after the wordings the mention came with, so it takes no search from them, and is left out when one of
+        them holds the long form already."""
+        full = spelled_out(mention.text, known)
+        if not full:
+            return mention
+        have = [normalize(q) for q in (mention.query, *mention.alt_queries)]
+        longs = [normalize(long) for short, long in known.items() if spelled_out(mention.text, {short: long})]
+        if any(long in q for long in longs for q in have) or normalize(full) in have:
+            return mention
+        return mention.model_copy(update={"alt_queries": [*mention.alt_queries, full]})
+
+    async def _put_animals_below(self, g: Grounding, about: TextSpecies, text: str) -> None:
+        """MONDO also has the diseases of dogs, cats, macaques and other animals, named like the human ones. They
+        go below the human diseases the phrase names. A dictionary entry stands, and where no human disease is
+        named by the whole phrase nothing moves.
+
+        The animal's disease goes first when the text is about that animal and not about people. It is left
+        where the search put it when there is any other sign of the animal: its word in a text about people, or
+        'DOG-1'. Which animal a term is for is read from the end of its label."""
+        if g.mention.kind != "disease" or any(c.prior in ("confirmed", "learned") for c in g.candidates):
+            return
+        wordings = self._wordings(g.mention)
+        whole = {c.curie for c in g.candidates if c.by_gene or self._lexical(c, wordings) >= NAMED}
+        named = [c for c in g.candidates if c.matched_as or c.curie in whole]
+        if not whole:  # at most the end of the phrase names a human one: 'myelopathy' of 'degenerative myelopathy'
+            return
+        subjects = set(about.named) | set(about.in_words)
+        animals_studied = subjects - {HUMAN}
+        # Below the last term the phrase names nothing is put lower; an animal's is looked for there only when
+        # the text is about animals, to bring it up.
+        looked_at = g.candidates if animals_studied else g.candidates[: g.candidates.index(named[-1]) + 1]
+        mondo = [c for c in looked_at if c.ontology == "mondo"]
+        try:
+            lineages = await asyncio.gather(*(self.ols.ancestors(c.curie) for c in mondo))
+        except Exception as exc:
+            why = type(exc).__name__
+            g.helper_notes.append(f"whether a disease offered is an animal's was not checked ({why})")
+            g._failed = list(dict.fromkeys([*g._failed, ("ols", "helper search", why)]))
+            return
+        animals = [c for c, up in zip(mondo, lineages, strict=True) if ANIMAL_DISEASES in up]
+        human = [c for c in named if c not in animals]
+        if not any(c.curie in whole for c in human):
+            return
+        words = set(tokens(" ".join([text, g.mention.text, g.mention.query, g.mention.evidence])))
+        lowest = min(c.score for c in human)
+        # Neither the human term for the end of the phrase nor the human gene's disease is nearer to a dog's.
+        looser = max((c.score for c in named if c.matched_as or c.by_gene), default=0.0)
+        for n, c in enumerate(animals, 1):  # their own order is kept
+            animal = c.label.rsplit(",", 1)[-1].strip()  # 'dilated cardiomyopathy, LMNA-related, dog'
+            taxon = taxon_named(animal)
+            if taxon in animals_studied and HUMAN not in subjects:
+                c.score = round(max(c.score, looser + 0.001 - n * 0.0001), 4)
+            elif taxon in about.evident or (tokens(animal) or [""])[-1] in words:
+                continue
+            else:
+                c.score = round(min(c.score, lowest - n * 0.0001), 4)
+        g.candidates.sort(key=lambda c: -c.score)
 
     @staticmethod
     def _source_concepts(sources: list[SaidSource] | None, groundings: list[Grounding]) -> list[Concept] | None:
@@ -291,6 +363,13 @@ class Grounder:
             unanswered += ["ols (shorter phrases)"] if shorter_failed else []
             failed += [("ols", "shorter-phrase search", "")] if shorter_failed else []
 
+        by_gene = not named and mention.kind == "disease" and "mondo" in ontos
+        if by_gene and (lost := await self._add_by_gene(mention, merged)):
+            note, source, error = lost
+            helper_notes.append(note)
+            unanswered.append(source)
+            failed.append((source, "helper search", error))
+
         self._put_abbreviation_below(mention, queries, merged)
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
@@ -361,6 +440,84 @@ class Grounder:
                     merged[c.curie] = c.model_copy()
             break
         return notes
+
+    async def _add_by_gene(self, mention: Mention, merged: dict[str, Candidate]) -> tuple[str, str, str] | None:
+        """'SLC6A1-related epilepsy': no term has the name, but Monarch records which diseases the gene causes. Those
+        of the kind the rest of the phrase names are offered (the ones under 'epilepsy'). When the rest is one word
+        that names no kind ('LIG1 syndrome'), the gene's disease is offered if it causes only one.
+
+        Returns what could not be asked: the note, the source and the error."""
+        monarch = self.sources.adapter("monarch")
+        if not isinstance(monarch, MonarchAdapter):
+            return None
+        phrase = next((q for q in (mention.text, mention.query) if q and _SYMBOL.search(q)), "")
+        asked = "mygene"
+        symbol = ""
+        try:
+            for symbol in list(dict.fromkeys(_SYMBOL.findall(phrase)))[:2]:
+                asked = "mygene"
+                gene = await self.genes.query_one(f'symbol:"{symbol}" AND taxid:{HUMAN}')
+                if gene is None or symbol_and_name(gene.label)[0] != symbol:
+                    continue
+                hgnc = next((x for x in gene.xrefs if x.startswith("HGNC:")), "")
+                if not hgnc:
+                    continue
+                asked = "monarch"
+                record = await monarch.entity(hgnc) or {}
+                causes = [r for r in record.get("related", []) if r["relation"] == "causes"]
+                diseases = {r["id"]: r["label"] for r in causes if r["id"].startswith("MONDO:")}
+                diseases = dict(list(diseases.items())[:GENE_DISEASES])
+                rest = re.sub(r"^-\w+", "", phrase.split(symbol, 1)[1]).strip()
+                kinds = {c.curie: c for c in merged.values() if c.matched_as}
+                asked = "ols"
+                above: dict[str, set[str]] = {}
+                if kinds:
+                    lineages = await asyncio.gather(*(self.ols.ancestors(d) for d in diseases))
+                    above = dict(zip(diseases, lineages, strict=True))
+                    # The term the phrase names counts too: HTT causes Huntington disease itself.
+                    fits = [d for d in diseases if (above[d] | {d}) & set(kinds)]
+                else:
+                    fits = list(diseases) if len(diseases) == 1 and len(rest.split()) == 1 else []
+                if not fits:
+                    continue
+                # One that names the gene, then the specific ones before those they are kinds of ('maturity-onset
+                # diabetes of the young type 3' before 'monogenic diabetes').
+                general = {d for d in fits if any(d in above.get(x, ()) for x in fits)}
+                # The term the phrase names comes first only when it is this gene's alone (Huntington disease, of
+                # HTT). 'Dilated cardiomyopathy' many genes cause: LMNA's own kind of it is the nearer answer.
+                asked = "monarch"
+                own = set()
+                for d in (d for d in fits if d in kinds):
+                    by = [
+                        r["id"]
+                        for r in (await monarch.entity(d) or {}).get("related", [])
+                        if r["relation"] == "caused by"
+                    ]
+                    own |= {d} if by == [hgnc] else set()
+                fits.sort(
+                    key=lambda d: (d not in own, symbol not in diseases[d], d in general, -jaccard(diseases[d], rest))
+                )
+                fits = fits[:5]
+                terms = await asyncio.gather(*(self.ols.get_term(d) for d in fits))
+                # Above the broader terms the phrase names. With none of those it is the gene's only disease: above
+                # what was found if the search found it too, and else below, since 'CAD patients' has coronary
+                # artery disease, and CAD is also a gene.
+                below = kinds.values() if kinds else merged.values() if fits[0] in merged else ()
+                base = max((c.score for c in below), default=SHORTER_FIT) + BY_GENE
+                if not kinds and fits[0] not in merged:
+                    base = min([base, *(c.score - 2 * BY_GENE for c in merged.values())])
+                for n, term in enumerate(terms):
+                    if term is None or term.obsolete:
+                        continue
+                    found = Candidate(**term.model_dump(include=set(Candidate.model_fields)))
+                    found.source, found.score = "monarch", round(base + 0.01 * (len(terms) - n), 4)
+                    self._merge(merged, found)
+                    merged[found.curie].by_gene = symbol
+                return None
+        except Exception as exc:
+            why = type(exc).__name__
+            return f"whether '{symbol}' is a gene whose diseases fit was not looked up ({asked}: {why})", asked, why
+        return None
 
     @staticmethod
     def _merge(merged: dict[str, Candidate], c: Candidate) -> None:

@@ -20,6 +20,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Collection
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import quote
@@ -1857,6 +1858,51 @@ class DisMechAdapter(CuratedTableAdapter):
         }
 
 
+class GeneSetsAdapter(Adapter):
+    """genesets (Monarch): the GO terms curators judged core to the gene sets of a disease, cell type, phenotype or
+    chemical. A copy of part of it comes with BioGrounder (data/genesets.tsv, made by scripts/update_genesets.py),
+    because its own files are one for each gene set."""
+
+    SHOWN = 8
+    ORDER: ClassVar[dict[str, int]] = {"high": 0, "medium": 1, "low": 2}
+    _index: dict[str, list[dict]] | None = None
+
+    async def search(self, query, kind, limit=5):
+        return []
+
+    @staticmethod
+    def _read() -> str:
+        return (files("biogrounder") / "data" / "genesets.tsv").read_text(encoding="utf-8")
+
+    async def for_term(self, curie: str) -> list[dict]:
+        """The core GO terms of this term's gene sets, those that most of the sets share first."""
+        if self._index is None:
+            index: dict[str, list[dict]] = {}
+            for row in csv.DictReader(
+                io.StringIO(self._read().split("\n", 1)[-1]), delimiter="\t", quoting=csv.QUOTE_NONE
+            ):
+                index.setdefault(row["context_id"], []).append(row)
+            if not index:
+                raise SourceError(f"{self.spec.id}: its table is empty")
+            self._index = index
+        rows = []
+        for r in self._index.get(curie, []):
+            sets = r["gene_sets"].split("|")
+            place = (-len(sets), self.ORDER.get(r["confidence"], 3), r["aspect"] != "biological_process", r["go_id"])
+            link = {
+                "relation": "core to its curated gene sets",
+                "id": r["go_id"],
+                "label": r["go_label"],
+                "source": "genesets",
+                "confidence": r["confidence"],
+                "gene_sets": sets[:5],
+                "gene_set_count": len(sets),
+                "references": [p for p in r["pmids"].split("|") if p][:8],
+            }
+            rows.append((place, link))
+        return [link for _, link in sorted(rows, key=lambda r: r[0])[: self.SHOWN]]
+
+
 def _words(name: str) -> str:
     """'OrganOnChip' -> 'organ on chip', 'QSARModel' -> 'qsar model', 'ThreeDCellCulture' -> '3d cell culture'."""
     parts = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)
@@ -2077,6 +2123,7 @@ ADAPTERS = {
     "quickgo": QuickGOAdapter,
     "maxo_annotations": MaxoAnnotationsAdapter,
     "dismech": DisMechAdapter,
+    "genesets": GeneSetsAdapter,
     "mydisease": MyDiseaseAdapter,
     "monarch": MonarchAdapter,
     "mychem": MyChemAdapter,

@@ -37,7 +37,7 @@ from .models import (
     SupportVerdict,
 )
 from .ols import OLSClient, ontology_for_curie
-from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help, rs_number
+from .sources import GeneSetsAdapter, MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help, rs_number
 from .species import (
     Concept,
     TextSpecies,
@@ -956,6 +956,9 @@ class Engine:
                 if ann.match_type == "exact":
                     ann.match_type = "broader"
                 ann.rationale = f"[found by the shorter phrase '{chosen.matched_as}'] {ann.rationale}"
+            if chosen is not None and chosen.by_gene:
+                # No term has the phrase's name: this is a disease its gene is recorded as causing.
+                ann.rationale = f"[a disease {chosen.by_gene} causes, by Monarch] {ann.rationale}"
             if ann.curie.startswith("NCBIGene:"):  # genes come from MyGene.info, not OLS
                 gene = chosen if chosen is not None and chosen.ontology == "ncbigene" and "(" in chosen.label else None
                 if gene is None:
@@ -1613,9 +1616,14 @@ class Engine:
 
     async def add_curated(self, ann, gaps: list[FailedLookup]) -> None:
         """Curated links for a disease from published Monarch tables: medical actions from MAxO annotations
-        (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page.
+        (treatments and diagnostics, with the phenotype targeted and a PMID) and its DisMech mechanism page. For a
+        disease, cell type, phenotype or chemical, the GO terms core to its curated gene sets (genesets).
         A table that cannot be had is added to `gaps`."""
-        if ann.kind != "disease" or not ann.curie:
+        if not ann.curie:
+            return
+        if ann.kind != "disease":
+            if ann.kind in ("cell_type", "phenotype", "chemical"):
+                await self._add_gene_sets(ann, ann.curie, gaps)
             return
         mondo = (
             ann.curie
@@ -1644,6 +1652,21 @@ class Engine:
             for src in {x["source"] for x in extra}:
                 if src not in ann.sources:
                     ann.sources.append(src)
+        await self._add_gene_sets(ann, mondo, gaps)
+
+    async def _add_gene_sets(self, ann, curie: str, gaps: list[FailedLookup]) -> None:
+        adapter = self.sources.adapter("genesets")
+        if not isinstance(adapter, GeneSetsAdapter):
+            return
+        try:
+            found = await adapter.for_term(curie)
+        except Exception as exc:
+            lost = "the processes of its curated gene sets may be missing"
+            gaps.append(_failed("genesets", "curated links", ann.curie, exc, lost))
+            return
+        ann.related = [*(r for r in ann.related if r.get("source") != "genesets"), *found]
+        if found and "genesets" not in ann.sources:
+            ann.sources.append("genesets")
 
     async def _terms_for_ids(self, curies: list[str]) -> list[dict]:
         """Bare IDs -> the term dicts the literature code needs: label, kind, synonyms and codes."""

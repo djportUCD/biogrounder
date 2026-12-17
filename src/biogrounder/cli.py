@@ -354,7 +354,8 @@ async def _run_command(args, settings: Settings) -> int:
             [g] = await engine.ground([Mention(text=args.text, kind=args.kind, query=args.text)], onts)
             shown = {"curie", "label", "ontology", "score", "prior"}
             # matched_as: the shorter form of the phrase that found the term, which is then broader than it.
-            extra = ("matched_as", "counterpart_of")
+            # by_gene: the gene the phrase names, which Monarch says causes this disease.
+            extra = ("matched_as", "by_gene", "counterpart_of")
             _print([c.model_dump(include=shown | {x for x in extra if getattr(c, x)}) for c in g.candidates])
             return answered(not g.warnings, "; ".join(g.warnings))
         elif args.cmd == "lookup":

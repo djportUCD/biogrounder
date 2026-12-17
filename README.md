@@ -203,7 +203,8 @@ before you analyze them, so they wait once and not one by one.
 ## Teaching it
 
 - **Correct it.** Tell your AI what was wrong, or use `refine_feedback`. The right ID is checked, then
-  remembered, and a wrong one is ranked down.
+  remembered, and a wrong one is ranked down. If the right ID can't be found or checked, the run stays in the
+  review queue and says so.
 - **Confirm it.** `refine_confirm_run` marks a run as right, and its mappings as confirmed.
 - **Work through the queue.** The `review_queue` prompt walks you through flagged runs and newly learned terms.
 

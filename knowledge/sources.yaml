@@ -53,6 +53,23 @@ sources:
     rate_limit: 5
     terms: Free, no key. BioThings (Scripps) terms of use; gene data keep their sources' licences.
 
+  - id: uniprot_names
+    name: UniProt protein names, for the gene
+    adapter: protein_names
+    enabled: true
+    url: https://rest.uniprot.org
+    docs: https://www.uniprot.org/help/api
+    helps_with: >-
+      The gene that makes a protein, by the protein's name or short name ("IFN-gamma" -> IFNG, "beta-catenin" ->
+      CTNNB1), for the species in config.yaml (gene_species). Texts name proteins, and gene databases list few of
+      those names. Only whole names of reviewed proteins that a single gene makes are used.
+    good_for: [protein names, short names of cytokines, receptors and enzymes]
+    not_for: [part of a name, protein families, peptides cut from a protein, diseases, phenotypes]
+    kinds: [gene]
+    returns: [NCBIGene]
+    rate_limit: 2
+    terms: Free, no key. CC BY 4.0.
+
   - id: mydisease
     name: MyDisease.info (BioThings)
     adapter: mydisease
@@ -320,7 +337,8 @@ sources:
     helps_with: >-
       Proteins by name or function, with their gene names. Useful when a text names a protein
       ("thyroid peroxidase") rather than a gene. Off by default because the main pipeline grounds
-      genes, not proteins; turn it on if you want UniProt accessions too.
+      genes, not proteins: uniprot_names finds the gene by the protein's name, and a gene's record gives
+      its UniProt accession. Turned on, it also offers proteins of other species.
     good_for: [protein names, protein function text]
     not_for: [diseases, phenotypes]
     kinds: [gene]

@@ -28,11 +28,13 @@ import httpx
 from pydantic import BaseModel, Field
 
 from . import credentials, record
+from .genenames import OFFICIAL, how_named, likeness, parts, spellings, symbol_and_name
 from .genes import GeneClient
 from .httpcache import RequestCache, client_limits
 from .knowledge import KnowledgeStore, _atomic_write, _load_yaml
 from .models import Candidate, Counterpart, Hint
 from .ols import OLSClient, TermDetail, curie_prefix
+from .species import searched_taxa
 from .textsim import fold, jaccard, normalize
 
 _TAG = re.compile(r"<[^>]+>")
@@ -1981,6 +1983,94 @@ class NCBIOrthologsAdapter(Adapter):
         return out[:5]
 
 
+class ProteinNamesAdapter(Adapter):
+    """UniProt's protein names, for the gene that makes the protein: 'IFN-gamma' is IFNG. Texts name proteins,
+    and gene databases list few of their names. Only a reviewed protein that has the whole name counts (its
+    receptor, 'IFN-gamma receptor 1', does not), and only one that a single gene makes."""
+
+    def __init__(self, spec, timeout, genes: GeneClient, store: KnowledgeStore):
+        super().__init__(spec, timeout)
+        self.genes, self.store = genes, store
+
+    @staticmethod
+    def _names(protein: dict) -> list[str]:
+        """Its recommended and other names, short ones too; not those of the parts it is cut into."""
+        said = protein.get("proteinDescription") or {}
+        out = []
+        for n in [said.get("recommendedName") or {}, *(said.get("alternativeNames") or [])]:
+            out += [x.get("value") for x in (n.get("fullName") or {}, *(n.get("shortNames") or []))]
+        return [x for x in out if x]
+
+    async def _named(self, name: str) -> list[tuple[str, list[str]]]:
+        """(gene, the protein's names) for each protein of this name in the species genes are searched in."""
+        taxa = searched_taxa(str(self.store.config.get("gene_species", "human,mouse")))
+        ways = [w.replace('"', " ").replace("\\", " ") for w in spellings(name)[:4]]
+        asked = " OR ".join(f'protein_name:"{w}"' for w in ways)
+        where = " OR ".join(f"organism_id:{t}" for t in taxa)
+        data = await self._get(
+            "/uniprotkb/search",
+            {
+                "query": f"({asked}) AND reviewed:true" + (f" AND ({where})" if where else ""),
+                "fields": "accession,protein_name,organism_id,xref_geneid",
+                "format": "json",
+                "size": 25,
+            },
+        )
+        out = []
+        for p in (data or {}).get("results") or []:
+            refs = p.get("uniProtKBCrossReferences") or []
+            ids = {str(x.get("id")) for x in refs if x.get("database") == "GeneID"}
+            names = self._names(p)
+            if len(ids) == 1 and how_named((name,), "", "", names):
+                taxon = (p.get("organism") or {}).get("taxonId")
+                out.append((taxa.index(taxon) if taxon in taxa else len(taxa), f"NCBIGene:{ids.pop()}", names))
+        return [(gene, names) for _, gene, names in sorted(out, key=lambda x: x[0])]
+
+    async def search(self, query, kind, limit=5):
+        q = query.strip()
+        if not q:
+            return []
+        # Not asked when the gene search has the answer: UniProt turns away those who ask much.
+        species = str(self.store.config.get("gene_species", "human,mouse"))
+        apart = parts(q)
+        try:
+            known = await self.genes.search(q, species=species)
+        except httpx.HTTPError as exc:
+            raise SourceError(f"{self.spec.id}: the gene search did not answer ({type(exc).__name__})") from exc
+        if known:
+            symbols = [symbol_and_name(c.label)[0] for c in known]
+            if how_named((q,), symbols[0], "", []) == OFFICIAL:
+                return []
+            same = [c for c, s in zip(known, symbols, strict=True) if s.casefold() == symbols[0].casefold()]
+            if len(same) >= len(searched_taxa(species)) and all(
+                likeness(c.label, c.synonyms, (q,)) > 0.5 for c in same
+            ):
+                return []
+            if apart and all(any(likeness(c.label, c.synonyms, (p,)) > 0.5 for c in known) for p in apart):
+                return []
+        wanted = (q,)
+        found = await self._named(q)
+        if not found and apart:
+            wanted = tuple(apart)
+            found = [x for group in await asyncio.gather(*(self._named(p) for p in apart)) for x in group]
+        named = {}
+        for gene, names in found:
+            named.setdefault(gene, names)
+        try:
+            records = await asyncio.gather(*(self.genes.get(g) for g in list(named)[:limit]))
+        except httpx.HTTPError as exc:
+            raise SourceError(f"{self.spec.id}: the gene's record was not read ({type(exc).__name__})") from exc
+        out = []
+        for gene in records:
+            if gene is not None:
+                said = [n for n in named[gene.curie] if how_named(wanted, "", "", [n])]
+                names = list(dict.fromkeys([*said, *gene.synonyms]))[:12]
+                out.append(
+                    gene.model_copy(update={"synonyms": names, "score": 1.0 / (1 + len(out)), "source": self.spec.id})
+                )
+        return out
+
+
 ADAPTERS = {
     "namo": NamoAdapter,
     "ncbi_orthologs": NCBIOrthologsAdapter,
@@ -1999,6 +2089,7 @@ ADAPTERS = {
 }
 ORTHOLOG_SECONDS = 8.0  # the most time an answer waits for its genes' counterpart labels
 ORTHOLOG_REST = 300.0  # after a failure it is not asked again for this long: an outage is waited for once
+OF_GENES = {"protein_names", "pubtator", "pubtator_text"}  # adapters that are also given the gene search
 CORE = {"ols", "mygene"}  # always searched through kind_ontologies; listed so the AI sees them
 
 
@@ -2039,7 +2130,7 @@ class SourceRegistry:
 
     def state(self, spec: SourceSpec) -> dict:
         """Is it usable right now, and if not, why and how to fix it."""
-        known = spec.adapter in ADAPTERS or spec.adapter in CORE or spec.adapter in ("pubtator", "pubtator_text")
+        known = spec.adapter in ADAPTERS or spec.adapter in CORE or spec.adapter in OF_GENES
         key, where = self._key(spec)
         if not known:
             return {"active": False, "reason": f"unknown adapter '{spec.adapter}'"}
@@ -2080,6 +2171,8 @@ class SourceRegistry:
             a: Adapter = OLSAdapter(spec, self.timeout, self.ols, self.store)
         elif spec.adapter == "mygene":
             a = MyGeneAdapter(spec, self.timeout, self.genes, self.store)
+        elif spec.adapter == "protein_names":
+            a = ProteinNamesAdapter(spec, self.timeout, self.genes, self.store)
         elif spec.adapter == "pubtator":
             a = PubTatorAdapter(spec, self.timeout, self.genes, self.store, self.adapter)
         elif spec.adapter == "pubtator_text":

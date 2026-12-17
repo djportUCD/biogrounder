@@ -47,7 +47,7 @@ Any other ontology you add in `config.yaml` keeps its own citation and licence.
 | **PubTator3** | entity names, literature relations, example papers, text annotation | Wei CH et al. (2024) *Nucleic Acids Res* 52(W1):W540–W546. [doi:10.1093/nar/gkae235](https://doi.org/10.1093/nar/gkae235) | Public domain; at most 3 requests/second |
 | **PubMed** | the papers PubTator3 links to (PMIDs) | National Library of Medicine, [pubmed.ncbi.nlm.nih.gov](https://pubmed.ncbi.nlm.nih.gov/) | Citations are public; article text keeps its publisher's copyright |
 | **NCBO BioPortal** and its Annotator (optional, needs a key) | 1,000+ ontologies, text annotation | Vendetti J et al. (2025) *Nucleic Acids Res* 53(W1):W84–W94. [doi:10.1093/nar/gkaf402](https://doi.org/10.1093/nar/gkaf402); Whetzel PL et al. (2011) *Nucleic Acids Res* 39:W541–W545. [doi:10.1093/nar/gkr469](https://doi.org/10.1093/nar/gkr469); Jonquet C, Shah NH, Musen MA (2009) *Summit Transl Bioinform* 2009:56–60 ([PMID 21347171](https://pubmed.ncbi.nlm.nih.gov/21347171/)) | [BioPortal terms](https://bioportal.bioontology.org/); each ontology keeps its own licence |
-| **UniProt** (optional, off by default) | protein names | The UniProt Consortium (2025) *Nucleic Acids Res* 53(D1):D609–D617. [doi:10.1093/nar/gkae1010](https://doi.org/10.1093/nar/gkae1010) | CC BY 4.0 |
+| **UniProt** | protein names, to find the gene that makes a protein; the proteins themselves (optional, off by default) | The UniProt Consortium (2025) *Nucleic Acids Res* 53(D1):D609–D617. [doi:10.1093/nar/gkae1010](https://doi.org/10.1093/nar/gkae1010) | CC BY 4.0 |
 | **NAMO** (Monarch New Approach Methodology Ontology and Schema) | model systems that replace animal testing (`namo:` IDs) | [github.com/monarch-initiative/namo](https://github.com/monarch-initiative/namo) | BSD-3-Clause |
 | **BC5CDR** (BioCreative V CDR corpus; benchmark only, downloaded on request) | expert-annotated chemicals and diseases in 1,500 PubMed abstracts | Li J et al. (2016) *Database* 2016:baw068. [doi:10.1093/database/baw068](https://doi.org/10.1093/database/baw068); Wei CH et al. (2016) *Database* 2016:baw032. [doi:10.1093/database/baw032](https://doi.org/10.1093/database/baw032) | Public domain (NCBI); abstracts keep their publishers' copyright |
 | **CRAFT** (Colorado Richly Annotated Full-Text corpus v5.2.0; benchmark only, downloaded on request) | expert concept annotations in 97 full-text articles | Bada M et al. (2012) *BMC Bioinformatics* 13:161. [doi:10.1186/1471-2105-13-161](https://doi.org/10.1186/1471-2105-13-161); [github.com/lhunter-lab/CRAFT](https://github.com/lhunter-lab/CRAFT) | Annotations CC BY 3.0; articles under their own open-access licences |
@@ -92,6 +92,15 @@ cross-references that MONDO, the Monarch Initiative, MyGene.info and MyChem.info
   [CurateGPT](https://github.com/monarch-initiative/curategpt) (Monarch Initiative), as prior work on
   LLM-assisted, ontology-grounded curation. The ID statuses and the check that each term is
   supported by the text follow OntoGPT's approach.
+- How a gene is matched by its name was worked out after reading how others do it. The code is our own; none of theirs
+  was copied. [Gilda](https://github.com/gyorilab/gilda) (BSD-2-Clause; Gyori BM et al. (2022) *Bioinform Adv*
+  2(1):vbac034. [doi:10.1093/bioadv/vbac034](https://doi.org/10.1093/bioadv/vbac034)): protein names filed under the
+  gene, spelling variants, the kind of name matched. The NCATS Translator's
+  [Babel](https://github.com/NCATSTranslator/Babel) and
+  [Name Resolver](https://github.com/NCATSTranslator/NameResolution) (MIT): one entry for a gene and its protein, and
+  whole names far above partial ones. [GNorm2](https://github.com/ncbi/GNorm2) (NCBI; Wei CH et al. (2023)
+  *Bioinformatics* 39(10):btad599. [doi:10.1093/bioinformatics/btad599](https://doi.org/10.1093/bioinformatics/btad599)):
+  the species in the text decides whose gene it is, and antibodies do not count.
 - **Biolink Model**, the schema of the KGX export: Unni DR et al. (2022) *Clin Transl Sci*
   15(8):1848–1855. [doi:10.1111/cts.13302](https://doi.org/10.1111/cts.13302). **KGX**
   ([github.com/biolink/kgx](https://github.com/biolink/kgx)), the exchange format; the Monarch

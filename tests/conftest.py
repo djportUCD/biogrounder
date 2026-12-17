@@ -757,6 +757,9 @@ def fake_services():
         router.get(url__regex=r"https://api\.ncbi\.nlm\.nih\.gov/datasets/v2/gene/id/.*").mock(
             side_effect=ncbi_orthologs
         )
+        router.get(url__regex=r"https://rest\.uniprot\.org/uniprotkb/search.*").mock(
+            return_value=Response(200, json={"results": []})
+        )
         router.get(url__regex=r"https://mydisease\.info/v1/query.*").mock(side_effect=mydisease)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/search.*").mock(side_effect=monarch)
         router.get(url__regex=r"https://api-v3\.monarchinitiative\.org/v3/api/entity/.*").mock(

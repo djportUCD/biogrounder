@@ -68,6 +68,16 @@ _NOT_THE_SPECIES = re.compile(
     r"|\b(sheep|rabbit|chicken|chick|guinea pig) (red blood cells?|erythrocytes?|rbcs?)\b",
     re.IGNORECASE,
 )
+# What a text's reagents are raised in or against: 'anti-mouse IgG', 'mouse monoclonal antibody', '10% mouse serum';
+# but 'raised in mouse serum' names a sample.
+_RAISED_IN = r"(?:human|mouse|murine|rat|rabbit|goat|donkey|sheep|chicken|hamster|guinea pig|bovine|porcine)"
+_REAGENT = re.compile(
+    rf"\b(?:{_RAISED_IN} )?anti[- ][\w-]+"
+    rf"|\b{_RAISED_IN} (?:(?:monoclonal|polyclonal|primary|secondary) )?(?:antibod(?:y|ies)|antiserum|igg\w*)\b"
+    rf"|(?<!\bin )(?<!\bof )(?<!\bfrom )\b{_RAISED_IN} serum\b"
+    rf"|\b{_RAISED_IN} (?:monoclonal|polyclonal)\b",
+    re.IGNORECASE,
+)
 # Concepts whose own words say which species the material or the gene is from ('primary rat hepatocytes').
 _SAYS_SPECIES = {"cell_type", "anatomy", "gene", "genotype"}
 _IN_LABEL = re.compile(r"\(([^)]+)\)")
@@ -91,6 +101,7 @@ class TextSpecies(NamedTuple):
     named: dict[int, Species]  # the species the text is about, by its organisms and what its material is called
     evident: set[int]  # every species there is any sign of: these, its cell lines', and any species word
     from_source: bool = False  # said by where the method's material comes from, and by nothing else
+    in_words: frozenset[int] = frozenset()  # those the text has a word for ('mice'), its reagents' left out
 
     def shows(self, gene_species: str) -> bool:
         """Whether a gene whose label says this species ('mouse') may be the text's own."""
@@ -139,7 +150,7 @@ def species_of(concepts: Iterable[Concept], text: str = "", sources: Iterable[Co
         for t in {t for c in sources for t in c.origin}:
             named.setdefault(t, _species(t))
         if named:
-            return TextSpecies(named, set(named), from_source=True)
+            return TextSpecies(named, set(named), True, frozenset(named))
     named: dict[int, Species] = {}
     evident = set(_said(text))
     for c in concepts:
@@ -154,7 +165,7 @@ def species_of(concepts: Iterable[Concept], text: str = "", sources: Iterable[Co
         for s in found:
             named.setdefault(s.taxon, s)
         evident |= {*c.origin, *(t for p in c.phrases if p for t in _said(p))}
-    return TextSpecies(named, evident | set(named))
+    return TextSpecies(named, evident | set(named), in_words=frozenset(_said(_REAGENT.sub(" ; ", text))))
 
 
 def is_searched(taxon: int, gene_species: str) -> bool:

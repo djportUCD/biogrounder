@@ -493,6 +493,7 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 |---|---|---|
 | `ols` (EMBL-EBI Ontology Lookup Service) | Every ontology: search, term details, cross-references | none |
 | `mygene` (MyGene.info) | Genes in any species → NCBI Gene, with HGNC / MGI / OMIM / Ensembl / UniProt | none |
+| `uniprot_names` (UniProt) | A protein's name → the gene that makes it ("IFN-gamma" → IFNG), where the gene search has no match | none |
 | `mydisease` (MyDisease.info) | Diseases → MONDO; reverse lookups from OMIM / Orphanet / ICD / MeSH / UMLS | none |
 | `monarch` (Monarch Initiative) | Second opinion on diseases and phenotypes | none |
 | `mychem` (MyChem.info) | Chemicals, drug names and CAS numbers → ChEBI, with PubChem / DrugBank | none |
@@ -500,11 +501,11 @@ lists them all (`source: ols,mydisease,monarch`) and ranks higher.
 | `reactome` | Signalling and metabolic pathways → `Reactome:R-HSA-…` | none |
 | `cellosaurus` (SIB Cellosaurus) | Named cell lines (A549, HepG2, HeLa) → `Cellosaurus:CVCL_…`, with species, tissue and the donor's disease | none |
 | `ncbi_taxonomy` (NCBI E-utilities) | Organisms by common name ("bovine", "zebrafish") → NCBITaxon | optional |
-| `ncbi_orthologs` (NCBI Datasets) | Which human or mouse gene is the counterpart of a rat, pig, dog or zebrafish gene; labels a gene as the counterpart when the text's species is not searched | none |
+| `ncbi_orthologs` (NCBI Datasets) | Which human or mouse gene is the counterpart of a rat, pig, dog or zebrafish gene; labels a gene as the counterpart when the text's species is not searched. Also adds the mouse gene to a text about mice when only the human one has the name, and the other way round | none |
 | `pubtator` (NCBI PubTator3) | How papers name genes, diseases and chemicals; **literature connections**, also of variants (rsIDs) | none |
 | `pubtator_text` (PubTator3 annotator) | Tags genes, diseases, chemicals, species and variants in your text (slow; runs in the background) | none |
 | `bioportal` (NCBO BioPortal) | 1,000+ ontologies, and a fast **text annotator** | **required** (free) |
-| `uniprot` | Proteins by name. Off by default; a template for adding any JSON API | none |
+| `uniprot` | The proteins themselves (`UniProtKB:`), of any species. Off by default; a template for adding any JSON API | none |
 | `quickgo` (EMBL-EBI QuickGO) | Is a gene annotated to a GO function (including curators' NOT)? | none |
 | `maxo_annotations` (Monarch, MAxO) | Curated treatments and diagnostics for a disease, with a PMID | none |
 | `dismech` (Monarch DisMech) | A disease's mechanism page and the papers it cites | none |

@@ -4,6 +4,23 @@ What changed in each version, newest first. Runs and knowledge folders from earl
 every later one; a step you need to take yourself is under **Upgrading**. How things work, and why, is
 in [docs/METHODS.md](docs/METHODS.md).
 
+## Unreleased
+
+### Genes and proteins found by the names papers use
+
+- A gene is now found by the name of its protein, by older names and by other spellings: "IL-1β", "TNFα", "p65", "TARC/CCL17",
+  "μ-opioid receptor". Before, many of these found nothing, or an unrelated gene first.
+- New source `uniprot_names`, on by default: when the gene search has no clear match, reviewed UniProt proteins are
+  searched by their whole name, and the gene that makes the protein is offered.
+- The species the text is about comes first when the human and the mouse gene match equally well. When the text does
+  not say, the first species in `gene_species` does. Reagents such as "anti-mouse IgG" do not count as a species. If
+  the matching gene of that species could not be looked up, the result says so.
+- Measured with no AI model, on 164 names: the right gene came first for 155 (was 66) and was offered for 162 (was
+  117). 89 of them are protein names drawn from UniProt, which the new source searches, so that part favours it. On the
+  other 75, taken from papers, it came first for 68 (was 25). The fixes were made while looking at these names, so
+  expect somewhat less on new ones.
+- Still missed: "α-SMA", and short forms that only one paper uses.
+
 ## 0.3.12 (2026-12-17)
 
 A read through the whole code, for errors and slow spots, and four fixes for short abbreviations and the second check.

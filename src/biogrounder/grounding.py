@@ -10,12 +10,22 @@ from __future__ import annotations
 import asyncio
 import re
 
+from .genenames import apart, likeness, parts, spelled, symbol_and_name
 from .genes import GeneClient
 from .knowledge import KnowledgeStore, holds_elsewhere
 from .models import Candidate, Grounding, Mention, SaidSource
 from .ols import OLSClient
 from .sources import Partial, SourceRegistry
-from .species import Concept, gene_species_of, is_searched, not_searched, species_of, taxon_called
+from .species import (
+    Concept,
+    TextSpecies,
+    gene_species_of,
+    is_searched,
+    not_searched,
+    searched_taxa,
+    species_of,
+    taxon_called,
+)
 from .textsim import is_abbreviation, jaccard, normalize, shorter_forms
 from .validation import NAMED_SHORT, in_text
 
@@ -50,6 +60,7 @@ def _line_key(name: str) -> str:
 
 RANK_WEIGHT = 0.5  # weight of a source's own ranking against the name match (_fit)
 NAMED = 0.65  # a name match at least this good (label, synonym or spelling variant) means the phrase was found
+ABOVE_TWIN = 0.05  # how far the gene of the text's species goes above the same gene of another
 BELOW_WORDING = 0.1  # how far a term only an abbreviation names stays below one the full wording names
 SHORTER_FIT = 0.35  # a term that names only the end of the phrase: below a good match on the whole phrase
 # Kinds whose names do not end in the thing named ('A549 cells', 'Lep gene', '22q11.2 deletion').
@@ -86,7 +97,11 @@ class Grounder:
         sources: list[SaidSource] | None = None,
     ) -> list[Grounding]:
         groundings = list(await asyncio.gather(*(self.ground(m, ontologies) for m in mentions)))
-        await self._mark_counterparts(groundings, text, sources)
+        about = species_of((offered_concept(g) for g in groundings), text, self._source_concepts(sources, groundings))
+        # A cell line the method only replaces says nothing of the species, once the source is known.
+        lines = set() if about.from_source else {t for g in groundings for t in offered_concept(g).origin}
+        await self._put_own_species_first(groundings, about, lines)
+        await self._mark_counterparts(groundings, about, lines)
         return groundings
 
     @staticmethod
@@ -102,16 +117,77 @@ class Grounder:
             out.append(Concept("organism", [s.organism] if s.organism else [], None, None, origin))
         return out
 
-    async def _mark_counterparts(
-        self, groundings: list[Grounding], text: str, sources: list[SaidSource] | None = None
-    ) -> None:
+    async def _put_own_species_first(self, groundings: list[Grounding], about: TextSpecies, lines: set[int]) -> None:
+        """When the text is about one of the species genes are searched in and no other of them (by its concepts,
+        or where they name none of these, by its words: 'rat aorta or human saphenous vein'), its gene goes above
+        the same gene of the others: Casp3 above CASP3 in a text on mice. Where the search found only the other
+        species' gene (a name is often recorded for one of the two), its recorded orthologue is added."""
+        gene_species = str(self.store.config.get("gene_species", "human,mouse"))
+        searched = searched_taxa(gene_species)
+        own = [t for t in searched if t in about.named or t in lines] or [t for t in searched if t in about.in_words]
+        # Nothing says the species, or only that of a virus: the first of gene_species.
+        silent = not own and not not_searched(about.named, gene_species)
+        if silent:
+            own = searched[:1]
+        if len(own) != 1 or len(searched) < 2:
+            return
+        species = species_of([Concept("organism", [], f"NCBITaxon:{own[0]}")]).named[own[0]].name
+
+        def twin(c: Candidate) -> str:
+            return symbol_and_name(c.label)[0].casefold()
+
+        alone: list[tuple[Grounding, Candidate]] = []
+        for g in groundings:
+            # What a person or the dictionary said of a gene stands.
+            genes = [c for c in g.candidates if c.ontology == "ncbigene" and c.prior is None]
+            ours = {twin(c): c for c in reversed(genes) if gene_species_of(c.label) == species}
+            for c in genes:
+                if gene_species_of(c.label) == species:
+                    continue
+                if silent and symbol_and_name(c.label)[0] in (g.mention.text, g.mention.query):
+                    continue  # 'Hoxa1' is how the mouse gene is written
+                if (mine := ours.get(twin(c))) is not None:
+                    mine.score = max(mine.score, round(c.score + ABOVE_TWIN, 4))
+                elif not silent and c is g.candidates[0] and self._lexical(c, self._wordings(g.mention)) >= NAMED:
+                    alone.append((g, c))
+            g.candidates.sort(key=lambda c: -c.score)
+        found, why = await self.sources.counterparts([c.curie for _, c in alone], own) if alone else ({}, "")
+        limit = int(self.store.config.get("candidates_per_mention", 8))
+        for g, c in alone:
+            if why and c.curie not in found:
+                self._not_paired(g, f"the {species} gene that pairs with {c.curie} was not looked up", why)
+            for pair in found.get(c.curie, [])[:1]:
+                have = next((x for x in g.candidates if x.curie == pair.gene), None)
+                if have is None:
+                    try:
+                        have = await self.genes.get(pair.gene)
+                    except Exception as exc:  # the other species' gene is still offered
+                        self._not_paired(g, f"the {species} gene {pair.gene} was not read", type(exc).__name__)
+                        have = None
+                    if have is None:
+                        continue
+                    have = have.model_copy(update={"source": pair.source, "score": 0.0})
+                    g.candidates.append(have)
+                if have.prior is None:
+                    have.score = max(have.score, round(c.score + ABOVE_TWIN, 4))
+            g.candidates.sort(key=lambda c: -c.score)
+            g.candidates = self._shortest(g.candidates, limit)
+
+    @staticmethod
+    def _not_paired(g: Grounding, what: str, why: str) -> None:
+        g.helper_notes.append(f"{what} ({why})")
+        g._failed = list(dict.fromkeys([*g._failed, ("ncbi_orthologs", "counterparts", why)]))
+
+    @staticmethod
+    def _shortest(ranked: list[Candidate], limit: int) -> list[Candidate]:
+        """The best few, and never without a dictionary hit for this phrase."""
+        return ranked[:limit] + [c for c in ranked[limit:] if c.prior in ("confirmed", "learned")]
+
+    async def _mark_counterparts(self, groundings: list[Grounding], about: TextSpecies, lines: set[int]) -> None:
         """When the only species these concepts are about are ones genes are not searched in, mark the genes
         offered that the orthology source pairs with a gene of that species. Beside a searched species (rats and
         mice, or rat hepatocytes and HepG2 cells) nothing is marked: the gene may then be the text's own."""
         gene_species = str(self.store.config.get("gene_species", "human,mouse"))
-        about = species_of((offered_concept(g) for g in groundings), text, self._source_concepts(sources, groundings))
-        # A cell line the method only replaces says nothing either, once the source is known.
-        lines = set() if about.from_source else {t for g in groundings for t in offered_concept(g).origin}
         missing = not_searched(about.named, gene_species)
         if not missing or any(is_searched(t, gene_species) for t in {*about.named, *lines}):
             return
@@ -127,18 +203,14 @@ class Grounder:
                 and not about.shows(species)
             ]
             # The genes the phrase names, all of them: which one the text means is the model's to judge.
-            queries = {normalize(q) for q in (m.query, m.text, *m.alt_queries) if q}
-            by_name = [c for c in genes if self._lexical(c, queries) >= NAMED]
+            by_name = [c for c in genes if self._lexical(c, self._wordings(m)) >= NAMED]
             first_of_each = {gene_species_of(c.label): c for c in reversed(genes)}
             marked += [(g, c) for c in (by_name or list(first_of_each.values()))[:6]]
         found, why = await self.sources.counterparts([c.curie for _, c in marked], [s.taxon for s in missing])
         for g, c in marked:
             c.counterpart_of = found.get(c.curie, [])
             if why and c.curie not in found:
-                g.helper_notes.append(
-                    f"whether {c.curie} is the counterpart of the text's gene was not checked ({why})"
-                )
-                g._failed = list(dict.fromkeys([*g._failed, ("ncbi_orthologs", "counterparts", why)]))
+                self._not_paired(g, f"whether {c.curie} is the counterpart of the text's gene was not checked", why)
 
     async def ground(self, mention: Mention, ontologies: list[str] | None = None) -> Grounding:
         cfg = self.store.config
@@ -204,7 +276,7 @@ class Grounder:
                 hits[c.curie] = hits.get(c.curie, 0) + 1
                 self._merge(merged, c)
 
-        norm_queries = {normalize(q) for q in queries}
+        norm_queries = self._wordings(mention, queries)
         for curie, c in merged.items():
             # The source's own rank counts half: how well the name matches decides between close candidates
             # (an exact synonym beats a partial label match ranked above it; BC5CDR showed salts winning).
@@ -224,9 +296,7 @@ class Grounder:
 
         ranked = sorted(merged.values(), key=lambda c: -c.score)
         limit = int(cfg.get("candidates_per_mention", 8))
-        top = ranked[:limit]
-        # Never drop a dictionary hit for this phrase.
-        top += [c for c in ranked[limit:] if c.prior in ("confirmed", "learned")]
+        top = self._shortest(ranked, limit)
         found = Grounding(mention=mention, candidates=top, warnings=warnings, helper_notes=helper_notes)
         found._unanswered = list(dict.fromkeys(unanswered))
         found._failed = list(dict.fromkeys(failed))
@@ -309,9 +379,21 @@ class Grounder:
             have.source = ",".join([*sources, c.source])
 
     @staticmethod
+    def _wordings(mention: Mention, queries: list[str] | None = None) -> set[str]:
+        """What a phrase was searched as, to compare names with. Of a gene also the names a slash joins."""
+        said = queries if queries is not None else [mention.query, mention.text, *mention.alt_queries]
+        said = [q for q in said if q and q.strip()]
+        if mention.kind != "gene":
+            return {normalize(q) for q in said}
+        names = [x for q in said for x in (q, *parts(q))]
+        return {normalize(way) for x in names for way in (spelled(x), apart(x))}
+
+    @staticmethod
     def _lexical(c: Candidate, norm_queries: set[str]) -> float:
         """How well a candidate's label or synonyms match the searched wording, 0 to 1."""
-        label_n = normalize(c.label.split(":")[0] if c.ontology == "ncbigene" else c.label)
+        if c.ontology == "ncbigene":
+            return likeness(c.label, c.synonyms, norm_queries)
+        label_n = normalize(c.label)
         if c.ontology in ("clo", "cellosaurus"):
             # One cell line is written many ways: 'Hep-G2', 'Hep G2 cell', 'HepG2 cells'.
             wanted = {_line_key(q) for q in norm_queries}

@@ -12,7 +12,7 @@ category, with every ID checked against its source:
 | You read… | You get… |
 |---|---|
 | "boys lose muscle strength in early childhood" | **disease** MONDO:0010679 Duchenne muscular dystrophy · **phenotype** HP:0001324 Muscle weakness |
-| "Nrf2", "DMD", "the leptin gene" | **gene** NCBIGene:4780 NFE2L2 (human), with HGNC, OMIM, Ensembl and UniProt IDs |
+| "Nrf2", "IL-1β", "TARC/CCL17", "the leptin gene" | **gene, or the protein it makes** NCBIGene:4780 NFE2L2 (human), with HGNC, OMIM, Ensembl and UniProt IDs |
 | "chloride transport across the apical membrane" | **function / process** and **cell location**: GO terms |
 | "the Keap1-Nrf2-ARE pathway" | **pathway** Reactome:R-HSA-9755511 KEAP1-NFE2L2 pathway |
 | "primary rat hepatocytes", "bovine cells" | **cell type** CL:0000182 hepatocyte · **organism** NCBITaxon:9913 *Bos taurus* |

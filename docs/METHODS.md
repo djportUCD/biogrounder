@@ -6,6 +6,7 @@ For readers who want to judge, cite or change the method. To use BioGrounder, st
 - [Principles](#principles)
 - [The steps of an analysis](#the-steps-of-an-analysis)
 - [Finding the right term](#finding-the-right-term)
+- [How a gene is found by its name](#how-a-gene-is-found-by-its-name)
 - [Where the material comes from](#where-the-material-comes-from)
 - [Genes of species that are not searched](#genes-of-species-that-are-not-searched)
 - [Confidence, checks and review](#confidence-checks-and-review)
@@ -93,6 +94,33 @@ done by a server-side model or by the AI app you already use (`client` mode). In
   code by a loose name match, so "lipid kinase inhibitor" carries the code of Lipids. A match needs the
   same name, or a curated source with the same code in a record that is not filed under another substance.
   Otherwise the MeSH ID is shown, since no ChEBI ID is better than another compound's.
+
+## How a gene is found by its name
+
+Papers mostly name the protein and write it their own way: "IL-1β", "cPLA2α", "TARC/CCL17", "E-cadherin". Gene
+databases list symbols and aliases, in other spellings. The ID given is the gene's; a protein is filed under the gene
+that makes it, and its UniProt accession is listed with the gene.
+
+- **The whole name has to match.** A gene counts as named when its symbol, its full name or another name on its record
+  is the phrase, whatever the dashes, spaces and capitals, with Greek letters spelled out (β, beta) or as a Latin
+  letter (TNFA). A symbol or full name outranks another name. Matches on some of the words are used only when no gene
+  has the name.
+- **A slash joins two names** ("TARC/CCL17") or two numbers ("ERK1/2"). They are looked up apart, and a gene that both
+  name comes first. "C/EBPβ" and "C57BL/6" are left whole, and an ion is no gene ("Ca2+/CaMKII").
+- **Among genes that share a name, the one more of whose names contain it comes first.** Six human genes have been called
+  "p38"; for MAPK14 it is also "p38 MAP kinase" and "p38alpha". This is a guide and not a proof: "p38" is strictly a
+  family of four genes, and the model still chooses.
+- **UniProt fills the gaps.** Where the gene search has no match, or only in one species, reviewed UniProt proteins of
+  that name are looked up, and the gene is offered. A protein made by several genes is left out, and so are the parts a
+  protein is cut into. Listing the proteins themselves was tried and was worse: those of other species crowded the list.
+- **The gene of the text's species comes first.** In a text about mice and no other searched species, Casp3 is put above
+  CASP3. If the name is on record only for the other species, NCBI's ortholog pairs give the text's own gene. The
+  species is read from the concepts, or else from words such as "mice" and "patients"; what antibodies are raised in or
+  against does not count, nor does serum, except as a sample ("in mouse serum"). If both species are named the order is
+  left alone, and if none is, the first of `gene_species` (human) wins, unless the phrase is written as the other's
+  symbol is ("Hoxa1").
+- **What stays hard:** family names (p38, JNK), an abbreviation the authors made up, and a name that two unrelated genes
+  share.
 
 ## Where the material comes from
 

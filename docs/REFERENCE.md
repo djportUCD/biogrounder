@@ -59,7 +59,8 @@ client knows the shape of each answer in advance.
 | `lookup_term` | `GET /terms/{curie}` | Label, definition, synonyms, cross-references, obsolete status |
 | `crosswalk_term` | `GET /crosswalk/{curie}?target=DOID` | Verified equivalents (MONDO ⇄ DOID, …) |
 | `record_analysis` | `POST /runs` | Save an analysis the calling AI made; IDs verified, codes added |
-| `get_run`, `list_runs` | `GET /runs[/{id}]` | Past runs; `status=needs_review` is the review queue |
+| `record_check` | `POST /runs/{id}/check` | The calling AI's second look at the terms the text does not name; it finishes an `unfinished` run |
+| `get_run`, `list_runs` | `GET /runs[/{id}]` | Past runs; `status=needs_review` is the review queue, `status=unfinished` the runs whose second check was not done |
 | `list_sources` | `GET /sources` | The outside sources and which are on |
 | `ask_source` | `POST /sources/{id}/ask` | Ask one source directly |
 | `scan_text_with_sources` | `POST /sources/scan` | Run the text annotators over the whole text |
@@ -200,7 +201,7 @@ Each annotation is one term with its ID:
 | `match_type` | `exact`, `broader`, `narrower`, `related` or `none` |
 | `confidence`, `model_confidence` | The model's confidence; the second holds its own figure where a failed check lowered the first |
 | `id_check` | `valid`, `replaced` (an obsolete ID gave way to its successor), `obsolete` or `unverified` |
-| `text_support` | How the text names the term: `label`, `synonym`, `quote`, `annotator` (an outside annotator found it), `mention` (only the words it was chosen for), `implied` or `none` |
+| `text_support` | How the text names the term: `label`, `synonym`, `quote`, `annotator` (an outside annotator found it), `abbreviation` (only a short abbreviation of it, which may stand for something else), `mention` (only the words it was chosen for), `implied` or `none` |
 | `backward_check` | The verdict when the term was read back from its definition |
 | `codes`, `xrefs` | Codes in other systems; equivalent IDs |
 | `related` | Curated links: the genes that cause a disease, a cell line's origin, treatments |
@@ -213,6 +214,7 @@ The run around them has a `run_id` and a `status`:
 | Status | Meaning |
 |---|---|
 | `auto` | Nothing needs a look |
+| `unfinished` | Your AI app recorded the answer and has not yet given its second check. `awaiting_check` lists the IDs it is for (see [Finishing an answer](#finishing-an-answer)) |
 | `needs_review` | See `review_reasons`: a doubtful ID, or no term got an ID |
 | `reviewed` | A person confirmed or corrected it |
 
@@ -344,8 +346,8 @@ biogrounder complete RUN_ID              # for a run that went out before its sc
   service does not know after four times `max_wait_seconds` is given up, and its texts go out on the next
   call.
 - `complete` sets `annotator` support on chosen terms the scan found, lists the others as
-  `possibly_missed`, and updates the status. The chosen IDs and their confidence do not change, and nothing
-  is learned. While the scan is running the run is left as it is.
+  `possibly_missed`, and updates the status. The chosen IDs and their confidence do not change. Nothing is
+  learned, except from a term of an `unfinished` run that no longer needs its check. While the scan is running the run is left as it is.
 
 | Setting | Where | Default | Meaning |
 |---|---|---|---|
@@ -364,8 +366,8 @@ biogrounder complete RUN_ID              # for a run that went out before its sc
 | **It may be used** | A term its ontology marks as not for annotation, usually as too general (GO's `gocheck_do_not_annotate`: "cellular process"), goes to review. | automatic |
 | **It is the right kind** | A term must come from its kind's branch: GO's process, function or cell location branch; for a phenotype, HP's Phenotypic abnormality or Clinical modifier (onset, course, severity). A GO term of another branch is listed as the kind it is, with a note; an HP term outside both (a mode of inheritance, a frequency) goes to review. | automatic |
 | **The label fits the ID** | In client mode, a `label` given with an ID in `record_analysis` must be the term's label or a synonym (for a gene, its symbol or name). One that is not goes to review: the ID may have been mistyped into another real one. | automatic |
-| **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, or only the words it was chosen for are there (side by side, or across a list: "Th17 differentiation and response" supports "Th17 response"). A term with none of these goes to review, unless it was implied. | automatic |
-| **The definition fits** | Each term's definition and synonyms are read against the text: exact, broader, narrower, related or unsupported. Every quote must appear word for word. Done during an analysis by a server-side model for the terms the text does not name (`backward_check`); on request for all of them, with their parents. | automatic · `check_support` · `POST /check/support` · `check` |
+| **The text supports it** | Is the term's label, a synonym or the quoted evidence in the text (`text_support`)? Weaker support: an outside annotator found the same ID, only a short abbreviation of the term is there ("p38" is a synonym of POLDIP2 too; a gene's official symbol, or a cell line's name, counts in full), or only the words it was chosen for are there (side by side, or across a list: "Th17 differentiation and response" supports "Th17 response"). A term with none of these goes to review, unless it was implied. | automatic |
+| **The definition fits** | Each term's definition and synonyms are read against the text: exact, broader, narrower, related or unsupported. Every quote must appear word for word. Done for the terms the text does not name, or names only by a short abbreviation (`backward_check`): by a server-side model during the analysis, or by your AI app, whose answer is `unfinished` until then; on request for all of them, with their parents. | automatic · `record_check` · `check_support` · `POST /check/support` · `check` |
 | **The terms agree** | Phenotypes against the disease's or gene's curated profile (Monarch); genes against GO functions (QuickGO); treatments against MAxO annotations. | `check_consistency` · `POST /check/consistency` · `consistency` |
 | **Against a gold answer** | Precision, recall and F1 against the worked examples, which also list forbidden answers. A parent or child of the right term gets half credit. Also says whether the model's confidence told right terms from wrong ones. | `refine_evaluate`, or `get_test_cases` + `score_answer` |
 | **Against expert curators** | Accuracy on BC5CDR and CRAFT, two public corpora annotated by experts | `run_benchmark` · `benchmark` |
@@ -378,11 +380,38 @@ against a term; it may just not be curated yet.
 
 Settings in `config.yaml`: `review_threshold`; `review_ungrounded` (`true` sends a run to review when any
 phrase has no ID); `check_unnamed_terms` (`false` skips the backward check, which costs one model call for a
-text with unnamed terms); `check_timeout_seconds` (a limit for that call; past it the answer stands unchecked
+text with unnamed terms, and no new run is held as `unfinished`; one held before is freed the next time it changes);
+`check_timeout_seconds` (a limit for that call; past it the answer stands unchecked
 and a note says so); `not_for_annotation` (the subsets that mean "do not annotate with this"; `[]` turns the check
 off); `kind_branches` (for each kind and prefix, the term its terms must come under; `{}` turns the check off);
 `review_possibly_missed` (`false`: a term the annotators found and the run does not have is listed, not sent to
 review).
+
+### Finishing an answer
+
+In `client` mode your AI app reads the text and chooses the IDs. When the text does not name some of them,
+`record_analysis` saves the run as `unfinished` and gives those terms in `to_check`, each with its definition. The AI
+judges them again and sends a verdict for each to `record_check`:
+
+```json
+{"run_id": "…", "verdicts": [{"curie": "HP:0001324", "relation": "exact",
+  "evidence_span": "lose muscle strength", "explanation": "Reduced strength is what the term means."}]}
+```
+
+| Verdict | What happens |
+|---|---|
+| `exact` | The term stands |
+| `broader` | The term stands and is marked as broader than the phrase |
+| `narrower`, `related`, `unsupported` | Its confidence is lowered (to at most 0.5, 0.3, 0.3) and the run goes to review |
+
+- `exact` and `broader` need the words of the text that say it, copied exactly, unless the term was marked as implied.
+- A verdict stands once given. `not_taken` lists those that were not accepted, and why.
+- A term whose source did not answer takes no verdict, as there is no definition to judge by. Run
+  `retry_failed_lookups` first.
+- The run is finished when no term is waiting. A person's correction or confirmation finishes it too, and so does a
+  text scan that finds the term. Nothing is learned from a term before that.
+- A run that is already in review stays `needs_review`; `awaiting_check` still lists what was not checked.
+- REST works the same: `POST /runs`, then `POST /check/support` for the definitions, then `POST /runs/{id}/check`.
 
 ### Reading the confidence report
 
@@ -408,12 +437,12 @@ and `--docs` for larger samples. [What the results show](METHODS.md#benchmarks).
 Each entry in `knowledge/dictionary.yaml` looks like this:
 
 ```yaml
-- phrase: Nrf2
-  curie: NCBIGene:4780
+- phrase: leptin gene
+  curie: NCBIGene:16846
   status: learned        # confirmed | learned | rejected
   source: usage          # curator | usage (a confident run) | ai (added with learn_term)
   kind: gene
-  label: NFE2L2 (human): NFE2 like bZIP transcription factor 2
+  label: Lep (mouse): leptin
   count: 3               # times seen; learned entries get stronger as this grows
 ```
 
@@ -426,7 +455,15 @@ Each entry in `knowledge/dictionary.yaml` looks like this:
 Only exact, named matches with confidence of at least `learning.min_confidence` (default 0.85) that were not
 flagged for review are learned, and only when the phrase differs from the label. Review them with
 `refine_list_dictionary status=learned` and `refine_review_entry`. `learning.auto_learn: false` turns learning
-off. A correction to one of several phrases that share an ID changes that phrase alone. A correction whose ID
+off.
+
+**Short abbreviations** ("AD", "p38", "IL-6": one word of up to six letters and digits, with a capital after the first
+letter or with a digit) are learned only from a person, because they mean something else in the next text. So are phrases
+that add nothing to one ("AD patients", "the p38 gene"). Tell your AI what one means
+(`refine_feedback` without a `run_id`), or confirm a run that has it. One learned by an earlier release stays in the
+file and has no effect until a person confirms it. `lookup_dictionary` says so under `effect`. The names of cell lines and chromosome bands are learned as before.
+
+A correction to one of several phrases that share an ID changes that phrase alone. A correction whose ID
 cannot be found or checked is not made: the run stays in the review queue and says why.
 
 ## Exports

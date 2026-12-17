@@ -10,7 +10,7 @@ import json
 from biogrounder import checks
 from biogrounder.config import Settings
 from biogrounder.mcp_server import ChosenAnnotation, ExampleAnnotationIn, TermQuery, build_server
-from biogrounder.models import Correction
+from biogrounder.models import Correction, SupportVerdict
 
 from .conftest import FakeAnthropic
 from .test_core import CHOICE, READING, make_engine
@@ -83,6 +83,11 @@ def test_every_tool_answer_passes_through_its_schema_unchanged(knowledge_dir, fa
         await call("request_api_key", source="bioportal")
         await call("crosswalk_term", curie="MONDO:0010679")
         await call("check_support", run_id=rid)
+        fits = SupportVerdict(
+            curie="MONDO:0010679", relation="exact", evidence_span="Duchenne muscular dystrophy", explanation="e"
+        )
+        await call("record_check", run_id=rid, verdicts=[fits])
+        await call("record_check", run_id="no-such-run", verdicts=[])
         await call("complete_run_from_scan", run_id=rid, wait_seconds=5)
         await call("complete_run_from_scan", run_id="no-such-run")
         await call("retry_failed_lookups", run_id=rid, wait_seconds=0)

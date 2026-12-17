@@ -6,7 +6,20 @@ in [docs/METHODS.md](docs/METHODS.md).
 
 ## 0.3.12 (2026-12-16)
 
-A read through the whole code, for errors and slow spots.
+A read through the whole code, for errors and slow spots, and four fixes for short abbreviations and the second check.
+
+### Abbreviations and the second check
+
+- What a short abbreviation meant in one text carried over to the next: after "AD" was learned from a text on Alzheimer
+  disease, that ranked above atopic eczema in a search for "atopic dermatitis". Short abbreviations are now learned
+  only from a person, and so are phrases that add nothing to one ("AD patients"). Those learned before have no effect until a person confirms them, and are not shared.
+- A term that only a short abbreviation names no longer counts as named in the text ("p38" is a synonym of
+  POLDIP2, an unrelated gene). It gets the second check. New `text_support` value: `abbreviation`.
+- A term the full wording names ranks above one that only the abbreviation names: "p38" searched as "MAPK14" gives
+  MAPK14 first.
+- In an AI app, the second check was a suggestion that could be skipped. The run is now `unfinished` until it is done:
+  `record_analysis` gives the terms with their definitions (`to_check`), and the new tool `record_check`
+  (`POST /runs/{id}/check`) takes the verdicts. Nothing is learned from a term before that.
 
 ### Fixed
 
@@ -41,6 +54,9 @@ A read through the whole code, for errors and slow spots.
 - A run whose correction failed is now `needs_review`, where it was `reviewed`. Runs corrected before this keep
   the old ID's codes; analyze the text again to replace them.
 - The knowledge folder gets an empty `.lock` file. It can be deleted when no server is running.
+- A run can have a fourth status, `unfinished`, and `text_support` a new value, `abbreviation`: check any script that
+  lists them. Runs saved before this keep their status. `check_unnamed_terms: false` turns the check off, as before.
+- `learn_term` refuses short abbreviations. Teach them with `refine_feedback`.
 
 ## 0.3.11 (2026-12-16)
 

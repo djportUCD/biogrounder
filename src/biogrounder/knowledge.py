@@ -32,6 +32,7 @@ import yaml
 
 from .models import AnalysisResult, DictionaryEntry, Example, Guideline
 from .textsim import TfidfIndex, normalize, tokens
+from .validation import needs_a_person
 
 DEFAULT_CONFIG: dict = {
     "kind_ontologies": {
@@ -113,6 +114,11 @@ def _load_yaml(text: str):
 
 def _dump_yaml(data) -> str:
     return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)
+
+
+def holds_elsewhere(e: DictionaryEntry) -> bool:
+    """May this entry say what its phrase means in another text? Not an abbreviation that no person confirmed."""
+    return e.status != "learned" or not needs_a_person(e.phrase, e.kind, e.curie)
 
 
 LOCK_SECONDS = 10.0  # far longer than a change takes
@@ -635,6 +641,7 @@ class KnowledgeStore:
                     "summary": r.get("summary", ""),
                     "text_preview": str(r.get("text", ""))[:160],
                     "review_reasons": r.get("review_reasons", []),
+                    **({"awaiting_check": r["awaiting_check"]} if r.get("awaiting_check") else {}),
                 }
             )
             if len(out) >= limit:

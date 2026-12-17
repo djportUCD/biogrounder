@@ -51,14 +51,16 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
 5. `record_analysis` with everything, each ID with the `label` it has in the `ground_terms` results.
    The server re-checks every ID and that its label is the one given, replaces obsolete ones, adds
    equivalents and medical codes, and flags what needs review.
+   Status `unfinished` means your work is not done: do step 4 before you answer.
    If its answer lists `failed_lookups` with `redo: retry`, a source did not answer: call
    `retry_failed_lookups(run_id)` a little later instead of recording it again.
 
 ## 4. Check it backward
 
 1. Read each term's `id_check` (valid / replaced / obsolete / unverified) and `text_support`
-   (label / synonym / quote / annotator / mention / implied / none; `annotator` is set only when
-   the server's own model did the analysis). `mention` means only the words
+   (label / synonym / quote / annotator / abbreviation / mention / implied / none; `annotator` is set only when
+   the server's own model did the analysis). `abbreviation` means only a short abbreviation of the term is in
+   the text, and it may stand for something else. `mention` means only the words
    you chose it for are in the text, not the term's own names: check the definition. `none` means
    nothing in the text supports it: look again.
    Read `notes` too: phrases left without an ID, two phrases given one ID, a gene shown for another
@@ -69,12 +71,13 @@ If `brain` is `client`, **you** are the reasoning step. Continue with step 2.
    that is searched (mouse Abcb11 for rat Bsep): choose it when it is the gene the text means, and say
    so when you report it. Send the organism to `ground_terms` in the same call as the genes, and
    include it in `record_analysis` too, or the gene is not labelled.
-   One note names the terms the text does not name: those rest on your judgement alone, and your
-   confidence in them is not evidence. Judge exactly those again in the next step. (When the
-   server's own model did the analysis it has already done so: see `backward_check` on each term.)
-2. `check_support(run_id)`: each ID is read back from its ontology (label, definition, synonyms,
-   parents). Judge whether the text really says that: exact, broader, narrower, related or
-   unsupported. With a server-side model it judges for you; still read its verdicts.
+2. `to_check` in the `record_analysis` answer holds the terms the text does not name, each read back from its
+   ontology. Those rest on your judgement alone, and your confidence in them is not evidence. Judge from
+   the definition whether the text really says that: exact, broader, narrower, related or unsupported, and quote
+   the words of the text that say it. Send a verdict for each to `record_check(run_id, verdicts)`. The run is
+   `unfinished` until you do. Be honest: one that does not hold goes to a person, and a verdict cannot be
+   taken back. (When the server's own model did the analysis it has already done this: see `backward_check`.)
+   `check_support(run_id)` reads every term back, with its parents, when you want to look at all of them.
 3. Fix mistakes with `refine_feedback` (needs the refine route), or explain why you kept a term.
 
 ## 5. Answer the person

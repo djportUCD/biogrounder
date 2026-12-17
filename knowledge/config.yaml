@@ -35,9 +35,10 @@ review_threshold: 0.6
 # (A run in which no phrase got an ID goes to review either way.)
 review_ungrounded: false
 # A model's confidence does not reliably tell a right term from a wrong one. So a term the text does not name
-# (neither its label nor a synonym is in the text, and no fast outside annotator found it) is read back from its
-# ontology definition and judged a second time, without the reasoning that chose it. One more model call per
-# analysis, and none when every term is named. Set false to skip it.
+# (neither its label nor a synonym is in the text, or only a short abbreviation is, and no fast outside annotator
+# found it) is read back from its ontology definition and judged a second time, without the reasoning that chose it.
+# One more model call per analysis, and none when every term is named. When an AI app does the reading, it does this
+# check too, and its run is 'unfinished' until then. Set false to skip it.
 check_unnamed_terms: true
 # The most seconds that second look may take. Past it the answer stands unchecked, and the run's notes say
 # so. 0: no limit of its own (the model's time limit applies). Useful with a slow model, where this third
@@ -53,7 +54,7 @@ gene_species: human,mouse
 
 # The "plus": the learning dictionary (knowledge/dictionary.yaml).
 # auto_learn: add confident, exact, verified mappings of new phrasings from every saved analysis,
-#             and allow the learn_term tool. Set false on a server where you only want people to teach it.
+#             and allow the learn_term tool. Short abbreviations are learned only from a person. Set false on a server where you only want people to teach it.
 # min_confidence: how sure the brain must be before a mapping is learned.
 learning:
   auto_learn: true

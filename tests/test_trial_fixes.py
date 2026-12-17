@@ -49,7 +49,7 @@ def test_a_mention_that_is_in_the_text_is_support_of_the_weakest_kind():
 def test_a_short_acronym_is_not_the_plural_of_a_common_word():
     aids = ("acquired immunodeficiency syndrome", ["AIDS"], "", False)
     assert text_support("First aid was given at the scene.", *aids) == "none"
-    assert text_support("Patients with AIDS were enrolled.", *aids) == "synonym"
+    assert text_support("Patients with AIDS were enrolled.", *aids) == "abbreviation"
     assert text_support("Each well held 50 \u00b5l of medium.", "some gene", ["MUL"], "", False) == "none"
     assert text_support("ACHONDROPLASIA was diagnosed.", "achondroplasia", [], "", False) == "label"  # not an acronym
 

@@ -93,6 +93,62 @@ def tokens(text: str) -> list[str]:
     return [singular(t) for t in _TOKEN.findall(fold(text)) if t not in _STOP]
 
 
+def is_abbreviation(phrase: str) -> bool:
+    """Is this one short word written like an abbreviation: 'AD', 'p38', 'IL-6', 'iPSCs'? It may stand for
+    something else in the next text. 'mice' and 'Lep' are not: no capital after the first letter, and no digit.
+    Nor is a strain's name with a slash ('C57BL/6')."""
+    said = phrase.strip()
+    letters = "".join(ch for ch in said if ch.isalnum())
+    if letters[-1:] == "s" and letters[-2:-1].isupper():
+        letters = letters[:-1]  # 'iPSCs'
+    if any(ch.isspace() or ch == "/" for ch in said) or not 1 < len(letters) <= 6:
+        return False
+    digit = any(ch.isdigit() for ch in letters)
+    return any(ch.isupper() for ch in letters[1:]) or (digit and any(ch.isalpha() for ch in letters))
+
+
+# Words that leave an abbreviation as open as it was: 'AD patients', 'the AD model'.
+_WHOSE = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "of",
+        "in",
+        "with",
+        "human",
+        "person",
+        "people",
+        "patient",
+        "subject",
+        "individual",
+        "man",
+        "woman",
+        "child",
+        "control",
+        "case",
+        "group",
+        "cohort",
+        "mouse",
+        "mice",
+        "rat",
+        "animal",
+        "model",
+        "cell",
+        "disease",
+        "gene",
+        "protein",
+    ]
+)
+
+
+def rests_on_abbreviation(phrase: str) -> bool:
+    """Is an abbreviation all this phrase says: 'AD', 'AD patients', 'the p38 gene'? Not 'ER stress'."""
+    words = [w.strip(",;:()") for w in phrase.split()]
+    telling = [w for w in words if normalize(w) not in _WHOSE and singular(w.lower()) not in _WHOSE]
+    return bool(telling) and all(is_abbreviation(w) for w in telling)
+
+
 # Words that join two noun phrases. In 'cancer of the lung' the head is not the last word, so such a
 # phrase is never shortened.
 _JOINERS = frozenset(

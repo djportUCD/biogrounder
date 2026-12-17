@@ -73,6 +73,10 @@ done by a server-side model or by the AI app you already use (`client` mode). In
 
 ## Finding the right term
 
+- **The full wording outranks an abbreviation.** Each concept is searched by the words of the text and by its expanded
+  wording. "p38" is a listed synonym of POLDIP2, an unrelated gene, so for "p38" searched as "MAPK14" a term that only the
+  abbreviation names is placed below those the wording names. When the wording names none, the abbreviation counts
+  in full.
 - **Describing words are dropped when they hide a term.** OLS needs every word of a query to match, so
   "primary rat hepatocytes" finds nothing. If no term is named by the whole phrase, its leading words are
   dropped ("hepatocytes"), and the match is marked as broader than the phrase, because it is. A negated
@@ -143,12 +147,16 @@ right IDs had about the same confidence. So an answer also rests on two signals 
 opinion of its own choice:
 
 - **Text support.** Is the term's label, a synonym or the quoted evidence in the text, word for word? No
-  model is involved, so it cannot be talked round.
+  model is involved, so it cannot be talked round. A short abbreviation alone is not enough: it is often a synonym of
+  several terms. A gene's official symbol is, as that is its name.
 - **The backward check.** A term the text does not name rests on judgement alone. It is read back from its
   ontology definition and judged again, in a new call that does not see the reasoning that chose it. A
   verdict of narrower, related or unsupported sends the run to review and caps the confidence. This second
   look is a model's judgement too: it catches many wrong terms, not all. It runs by itself when the server has
-  a model. In `client` mode the saved run's notes tell your AI which terms to judge again with `check_support`.
+  a model. In `client` mode your AI does it, and the run is `unfinished` until it has
+  ([how](REFERENCE.md#finishing-an-answer)). It was a suggestion in the run's notes before 0.3.12, and nothing showed
+  when it was skipped. The AI judges its own choice here, so this is weaker than a separate call: the server
+  checks that the words it quotes are in the text, and does not let a verdict be taken back.
 
 - **Checks that need no model.** The ontologies themselves say more than whether an ID exists. GO marks some
   terms as too general to annotate with, and keeps processes, functions and cell locations in separate
@@ -244,6 +252,9 @@ Only exact, named matches with high confidence that were not flagged for review 
 the phrase differs from the term's label (otherwise there is nothing to learn). Every ID is verified first.
 Learned entries grow stronger as they recur, and a curator can confirm or reject them. A rejection is never
 overwritten by learning.
+
+A short abbreviation is learned only from a person. After "AD" was learned once from a text on Alzheimer disease, it
+ranked Alzheimer disease above atopic eczema in a search for "atopic dermatitis".
 
 ## Knowledge folders and new releases
 

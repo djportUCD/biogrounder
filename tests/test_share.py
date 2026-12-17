@@ -42,7 +42,7 @@ def test_local_improvements_become_one_proposal(knowledge_dir):
 def test_a_learned_entry_seen_twice_is_shared(knowledge_dir):
     store = KnowledgeStore(knowledge_dir)
     for _ in range(2):
-        store.upsert_entry("IVM", "OBI:0000001", "learned", kind="assay", source="usage")
+        store.upsert_entry("in vitro mix", "OBI:0000001", "learned", kind="assay", source="usage")
     out = checks.share_improvements(knowledge_dir)
     assert out["counts"]["dictionary"] == 1
     assert (

@@ -26,6 +26,7 @@ from .models import (
     Mention,
     Relation,
     SaidSource,
+    SupportVerdict,
 )
 from .pipeline import BrainUnavailable, Engine
 from .security import HostGuard, TokenGuard, bearer_ok, quiet_http_logs
@@ -94,6 +95,10 @@ class CheckIn(BaseModel):
     run_id: str | None = None
     text: str | None = None
     curies: list[str] | None = None
+
+
+class VerdictsIn(BaseModel):
+    verdicts: list[SupportVerdict]
 
 
 class ScoreIn(BaseModel):
@@ -301,6 +306,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "run not found")
             return res
 
+        @r.post("/runs/{run_id}/check")
+        def record_check(run_id: str, body: VerdictsIn) -> dict:
+            """Finish a run the caller recorded: its second look at the terms the text does not name
+            (awaiting_check). POST /check/support gives their definitions."""
+            try:
+                return engine().record_check(run_id, body.verdicts)
+            except KeyError as exc:
+                raise HTTPException(404, "run not found") from exc
+
         @r.post("/runs/{run_id}/scan")
         async def complete_run(run_id: str, wait_seconds: float = 30) -> dict:
             """Take the finished outside text scan into a saved run: support, possibly missed terms and
@@ -360,7 +374,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @r.get("/dictionary/lookup")
         def dictionary_lookup(phrase: str) -> dict:
-            return {"entries": [e.model_dump() for e in engine().store.entries_for_phrase(phrase)]}
+            return {"entries": engine().lookup_phrase(phrase)}
 
         @r.get("/sources")
         def sources() -> dict:

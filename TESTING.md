@@ -43,6 +43,7 @@ sometimes go down. When a service returns a 5xx error, the test is skipped rathe
 | `test_confidence.py` | The backward check of terms a text does not name, the confidence report, and a knowledge folder that follows a newer release without losing its owner's changes. |
 | `test_scan_and_merge.py` | Two phrases given one ID are each learned, shown, checked and confirmed; a text is sent to PubTator's queue once, a job an earlier run sent is collected, and a passing error does not end the scan; odd states of the record a release-following folder keeps. |
 | `test_rerun_fixes.py` | What a second trial of the same 20 texts turned up, on a slow hosted model: a phrase said across a list ("Th17 differentiation and response"), a cell line's metastatic site, a slow model reported as unreachable, a time limit for the backward check, a shorter-form hit on the command line, and a gene left ungrounded for a species that is not searched. Also: a saved run takes in a scan that finished after it, without the model (still running, finished, asked twice, a failed annotator, a reviewed run). Many texts go to the queue in one job, each a document with its own ID, and each text's rows are filed as a single scan files them; a job still running is not sent again; jobs are split by size; an analysis can leave the scan to a step of its own (`scan_in_analysis: false`); a text is sent on one line, so positions fit it. A job that was refused is said to have failed; calls that overlap send a text once; texts queued alone long ago join the job; a job the service forgot is given up; an answer is used even when it could not be filed; the command line refuses what is not a text and names the file; a refused job is said at once though another is still out; a text whose own job has finished is collected, not sent again |
+| `test_abbreviations.py` | Short abbreviations: learned only from a person, checked again when nothing else names the term, ranked below the full wording. An answer an AI app recorded is `unfinished` until its second check is recorded. |
 | `test_counterparts.py` | A text about a species genes are not searched in (rat, pig): the mouse or human gene NCBI pairs with the text's own is marked among the candidates and labelled in the answer, the notes and the exports, and is not learned; which words name a species and which do not (serum, viruses, antibodies); signs that the gene is the text's own after all (HepG2 cells, patients), human genes named like an animal (PIG-A), several genes of one name, a searched species beside it, no recorded pair, NCBI down or slow (waited for once), the source turned off, a model that leaves the gene out, a person's correction |
 | `test_live.py` | The same against the real services, plus the downloaded files (MAxO annotations, DisMech, NAMO) and the benchmark corpora still parsing. Run weekly by the upstream watch, which opens an `upstream` issue when one fails. |
 
@@ -57,9 +58,10 @@ checkout.
   `unverified` (the ontology service did not answer). An ID that does not exist is dropped. So is
   an ID the model chose that was not among the search results. These follow OntoGPT's term validation.
 - **`text_support`** on each term: is its `label`, a `synonym`, or the model's `quote` really in the
-  text, word for word (plurals, accents and Greek letters folded)? Two weaker levels follow:
+  text, word for word (plurals, accents and Greek letters folded)? Three weaker levels follow:
   `annotator` (an outside text annotator found the same ID in the text; set when the server's own
-  model does the analysis, which is when the annotators run) and `mention` (only the
+  model does the analysis, which is when the annotators run), `abbreviation` (only a short abbreviation of the
+  term is in the text, which may stand for something else) and `mention` (only the
   words the term was chosen for are in the text, as with "mice" for *Mus musculus*; words shared
   across a list count, so "Th17 differentiation and response" supports "Th17 response"). `implied`
   concepts are not named, by design. `none` means the text holds none of these, and the run goes
@@ -70,7 +72,8 @@ checkout.
   `narrower`, `related` and `unsupported` send the run to review and cap the confidence (0.5, 0.3,
   0.3; the model's own figure is kept in `model_confidence`). A term a fast outside annotator found
   in the text is not checked. A model's confidence in its own choice does not tell right from wrong; this is the check
-  that does not depend on it. It needs a server-side model, and `check_unnamed_terms: false` in
+  that does not depend on it. Without a server-side model the AI app does it with
+  `record_check`, and the run is `unfinished` until then. `check_unnamed_terms: false` in
   `config.yaml` turns it off.
 
 ## The backward check

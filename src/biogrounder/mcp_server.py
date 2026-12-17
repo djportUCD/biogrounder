@@ -31,6 +31,7 @@ from .models import (
     Mention,
     Relation,
     SaidSource,
+    SupportVerdict,
 )
 from .outputs import (
     AskSourceOut,
@@ -61,6 +62,7 @@ from .outputs import (
     ProposalOut,
     ProposalsOut,
     ReadTestOut,
+    RecordCheckOut,
     ReferToOut,
     RemovedOut,
     RetryOut,
@@ -121,8 +123,9 @@ PubMed (treat, cause, associate, inhibit, ...), with paper counts and example pa
 PLUS: the learning dictionary (it learns while you use it)
 - Every saved analysis adds its confident, exact, verified mappings of new phrasings to the \
 dictionary as 'learned' entries; they rank higher next time and grow stronger each time they recur.
-- learn_term: when you work out that a phrase means a specific ID (for example a lab's jargon or \
-an abbreviation), add it yourself. lookup_dictionary: see what it has learned for a phrase.
+- learn_term: when you work out that a phrase means a specific ID (for example a lab's jargon), add it \
+yourself. Not a short abbreviation, which means something else in another text: when a person tells you what one \
+means, use refine_feedback (mention and correct_curie, no run_id). lookup_dictionary: see what it has learned for a phrase.
 - Learned entries are hints until a person confirms or rejects them (refine route).
 
 REFINE route (a person teaches it; nothing is hard-coded, everything is an editable file)
@@ -133,7 +136,7 @@ REFINE route (a person teaches it; nothing is hard-coded, everything is an edita
 - refine_evaluate: score the brain against the examples.
 
 CHECK (is an answer right? both directions)
-- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / annotator / mention / implied / none) per term, checked without any model. A model's confidence does not tell a right term from a wrong one: a term the text does not name (text_support other than label, synonym or annotator) rests on judgement alone. With a server-side model such terms are judged a second time during the analysis (backward_check per term); without one, record_analysis names them in `notes` and you should judge them again with check_support. A run's `notes` list what is worth knowing but is no reason for review, such as phrases left without an ID.
+- check_support(run_id): the backward check. Each chosen ID is read back from its ontology (label, definition, synonyms, parents) and judged against the text: exact, broader, narrower, related or unsupported. Every run also carries id_check (valid / replaced / obsolete / unverified) and text_support (label / synonym / quote / annotator / abbreviation / mention / implied / none) per term, checked without any model. A model's confidence does not tell a right term from a wrong one: a term the text does not name (text_support other than label, synonym or annotator) rests on judgement alone. With a server-side model such terms are judged a second time during the analysis (backward_check per term); without one, the run is 'unfinished' until you have judged them again: record_analysis gives them in `to_check`, and record_check takes your verdicts. A run's `notes` list what is worth knowing but is no reason for review, such as phrases left without an ID.
 - check_consistency(run_id): do the terms agree with curated knowledge? Phenotypes vs disease and gene \
 (Monarch semantic similarity), gene vs GO function (QuickGO), disease vs treatment (MAxO annotations).
 - get_test_cases + score_answer: the worked examples as questions; answer one (record_analysis), then score your run: what must be found, what must NOT be found, and how near the misses were.
@@ -243,6 +246,7 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
             "retry_failed_lookups",
             "scan_many_texts",
             "learn_term",
+            "record_check",
             "refine_feedback",
             "refine_evaluate",
             "run_benchmark",
@@ -530,8 +534,9 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         ) -> RunOut:
             """Save an analysis you reasoned out yourself (client-brain mode). Every ID is re-checked against
             the ontology service, equivalents are added, low-confidence items are flagged for review.
-            Returns the saved run with run_id. Its `notes` name the terms the text does not name: judge those
-            again with check_support, since your confidence in them is not evidence.
+            Returns the saved run with run_id. Status 'unfinished': the text does not name some of the terms, and
+            your confidence in them is not evidence. Judge those in `to_check` again from their definitions, then
+            call record_check; the answer is not finished before that.
 
             source_organisms: where the method's own cells, tissue or other material come from, each with the
             words of the text that say so; [] when the text does not say. Not an organism the method replaces
@@ -546,9 +551,21 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
                 [a.model_dump() for a in annotations],
                 source_organisms=None if source_organisms is None else [s.model_dump() for s in source_organisms],
             )
-            return {"references": res.references(), **res.model_dump()}
+            return {**await engine().to_check(res), "references": res.references(), **res.model_dump()}
 
         # ------------------------------------------------------------ checking answers, both ways
+        @tool()
+        def record_check(run_id: str, verdicts: list[SupportVerdict]) -> RecordCheckOut:
+            """Finish an answer: your second look at the terms of a run you recorded that the text does not name
+            (awaiting_check). One verdict per ID, from its definition: exact, broader, narrower, related or
+            unsupported, with the words of the text that say it in evidence_span (checked word for word; needed
+            for exact and broader unless the term is implied). exact and broader let a term stand; the others send
+            the run to a person. A verdict stands once given."""
+            try:
+                return engine().record_check(run_id, verdicts)
+            except KeyError as exc:
+                return _err(exc)
+
         @tool()
         async def check_support(
             run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
@@ -650,14 +667,16 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
 
         @tool()
         def list_runs(status: str | None = None, limit: int = 20) -> RunsOut:
-            """Recent analyses. status: 'needs_review' (the review queue), 'auto' or 'reviewed'."""
+            """Recent analyses. status: 'needs_review' (the review queue), 'unfinished' (recorded by an AI that has
+            not done its second check: see record_check), 'auto' or 'reviewed'."""
             return {"runs": engine().store.list_runs(status, limit)}
 
         # ------------------------------------------------------------ the plus: learning dictionary
         @tool()
         async def learn_term(phrase: str, curie: str, kind: EntityKind | None = None, note: str = "") -> EntryOut:
             """Teach the dictionary that `phrase` means `curie` (e.g. 'ob/ob' -> MP:0001261, or a lab's
-            shorthand). The ID is checked against the ontology service first. It is stored as 'learned'
+            jargon). Not for a short abbreviation ('AD', 'IVM'), which means something else in another text:
+            only a person can teach that, through refine_feedback without a run_id. The ID is checked against the ontology service first. It is stored as 'learned'
             (a hint that ranks it higher next time) until a person confirms or rejects it.
             Say why in `note`."""
             if not engine().store.config.get("learning", {}).get("auto_learn", True):
@@ -670,8 +689,8 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
         @tool()
         def lookup_dictionary(phrase: str) -> EntriesOut:
             """What the dictionary has for a phrase (exact or near-identical wording): confirmed, learned
-            and rejected IDs, with how often each was seen."""
-            return {"entries": [e.model_dump() for e in engine().store.entries_for_phrase(phrase)]}
+            and rejected IDs, with how often each was seen. One with an `effect` of none does not count."""
+            return {"entries": engine().lookup_phrase(phrase)}
 
     # ================================================================ refine route
     if "refine" in settings.routes:
@@ -904,10 +923,11 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             "again with a better query.\n"
             "5. Call record_analysis with your result. Confident mappings are added to the learning "
             "dictionary automatically.\n"
-            "6. Check it backward: call check_support with the run_id and judge each term against its definition. "
-            "Fix anything broader, narrower, related or unsupported with refine_feedback, or say why you kept it. "
+            "6. Check it backward: judge each term in to_check (or all of them: check_support with the run_id) against "
+            "its definition, and give the verdicts to record_check. The run is unfinished until you do. Show me any "
+            "that is narrower, related or unsupported, and correct it with refine_feedback once I agree. "
             "Look at each term's text_support and id_check too.\n"
-            "7. If you worked out that an unusual phrase (jargon, abbreviation, strain name) means a specific ID "
+            "7. If you worked out that an unusual phrase (jargon or a strain name, not a short abbreviation) means a specific ID "
             "that search did not surface directly, call learn_term so it is found next time.\n"
             "8. Show me the result, what was learned, and anything flagged for review.\n\n"
             f"Text:\n{text}"
@@ -921,6 +941,8 @@ def build_server(settings: Settings | None = None, engine: Callable[[], Engine] 
             "1. list_runs(status='needs_review'): for each run, read its review_reasons, then check_support(run_id). "
             "If no term was given an ID, read the text yourself and propose the terms that were missed. "
             "Propose a verdict per flagged term; after I agree, call refine_feedback or refine_confirm_run.\n"
+            "Then list_runs(status='unfinished'): an AI recorded these and did not do its second check. For each, "
+            "check_support(run_id), then record_check with your verdicts.\n"
             "2. refine_list_dictionary(status='learned'): for each entry, lookup_term the ID and say whether the "
             "phrase really means it. After I agree, call refine_review_entry with confirmed or rejected and a note.\n"
             "3. If a run is a good teaching case, suggest refine_promote_to_example, with forbidden look-alikes.\n"

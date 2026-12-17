@@ -47,7 +47,7 @@ def test_an_outage_keeps_the_id_unverified_for_review(knowledge_dir, fake_servic
                 {"mention": "DMD", "kind": "gene", "curie": "NCBIGene:1756"},
             ],
         )
-        learned = await engine.learn_term("DMD", "MONDO:0010679")
+        learned = await engine.learn_term("Duchenne", "MONDO:0010679")
         await engine.aclose()
         return res, learned
 

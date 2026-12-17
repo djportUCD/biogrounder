@@ -516,7 +516,7 @@ def local_improvements(root: Path, baseline: Path, include_drafted: bool = False
     (`.shipped`), so a newer release changing a shipped file is not mistaken for a local improvement. Items
     already drafted by share_improvements are left out unless include_drafted."""
     from .config import SHIPPED
-    from .knowledge import KnowledgeStore
+    from .knowledge import KnowledgeStore, holds_elsewhere
     from .textsim import normalize
 
     mine = KnowledgeStore(root)
@@ -527,7 +527,8 @@ def local_improvements(root: Path, baseline: Path, include_drafted: bool = False
     entries = [
         e
         for e in mine.list_dictionary()
-        if (normalize(e.phrase), e.curie, e.status) not in known and (e.status != "learned" or e.count >= 2)
+        if (normalize(e.phrase), e.curie, e.status) not in known
+        and (e.status != "learned" or (e.count >= 2 and holds_elsewhere(e)))
     ]
     theirs = [{ex.id: ex.model_dump() for ex in s.list_examples()} for s in shared]
     examples = [ex for ex in mine.list_examples() if all(t.get(ex.id) != ex.model_dump() for t in theirs)]

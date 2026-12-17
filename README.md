@@ -33,7 +33,8 @@ Orphanet and more), and the findings with **how papers connect them**.
   quoting the words that say so, or "not stated".
 - **It checks its own answers** and sends doubtful ones to a review queue. When a source does not answer, it says
   which, and `biogrounder retry` asks it again later without asking the model again.
-- **It learns** from confident answers and from your corrections. A person's verdict always wins.
+- **It learns** from confident answers and from your corrections. A person's verdict always wins, and only a person
+  can teach it what a short abbreviation means.
 - **It runs where you work:** in Claude or any other AI app that takes MCP servers (MCP, the Model Context
   Protocol, is how AI apps connect to tools), as a REST API, or on the command line.
 
@@ -129,7 +130,8 @@ literature  Lep -associate-> obesity (number of papers, example PMIDs)
 ```
 
 The answer is saved as a **run** with a status: `auto` (nothing needs a look), `needs_review` (with the
-reasons) or `reviewed`.
+reasons), `reviewed`, or `unfinished`: your AI app has not yet done its second check of the terms the text does not
+name. If it stops there, ask it to finish the check.
 
 ## What you can ask
 

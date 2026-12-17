@@ -7,7 +7,7 @@ import contextlib
 import itertools
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import ClassVar
 
@@ -18,7 +18,7 @@ from .genes import GeneClient
 from .grounding import NAMED as NAME_MATCH
 from .grounding import NO_SHORTER, Grounder, offered_concept
 from .identifiers import IdentifierFinder, codes_from_xrefs
-from .knowledge import KnowledgeStore, now
+from .knowledge import KnowledgeStore, holds_elsewhere, now
 from .models import (
     AnalysisResult,
     Annotation,
@@ -34,6 +34,7 @@ from .models import (
     Relation,
     SaidSource,
     SourceOrganism,
+    SupportVerdict,
 )
 from .ols import OLSClient, ontology_for_curie
 from .sources import MyChemAdapter, MyDiseaseAdapter, SourceError, SourceRegistry, key_help, rs_number
@@ -50,12 +51,14 @@ from .species import (
 )
 from .textsim import named_by_end, normalize
 from .validation import (
+    BELOW_ANNOTATOR,
     NAMED,
     SCORING_NOTE,
     SIMILAR,
     SUPPORT_ORDER,
     across_a_list,
     in_text,
+    needs_a_person,
     norm,
     score_example,
     spans_not_in,
@@ -171,7 +174,7 @@ class Engine:
         return {
             "examples": [e.model_dump() for e in examples],
             "guidelines": [g.model_dump() for g in self.store.list_guidelines()],
-            "dictionary": [e.model_dump() for e in self.store.entries_in_text(text)],
+            "dictionary": [e.model_dump() for e in self.store.entries_in_text(text) if holds_elsewhere(e)],
             "kind_ontologies": self.store.config["kind_ontologies"],
             "outside_sources": self.sources.catalogue(brief=True),
         }
@@ -254,7 +257,8 @@ class Engine:
         remembered, so this collects it: the terms it found that the run chose get the support 'annotator'
         (and lose the review reason that nothing in the text supported them), the ones the run did not choose
         are listed as possibly_missed, and the run's status follows its review reasons. The reading, the chosen
-        IDs, their confidence and the backward check stay as they were, and nothing is learned from it.
+        IDs, their confidence and the backward check stay as they were. Nothing is learned from it, except from a
+        term that waited for its second check and that the scan found.
 
         If the scan is still running after wait_seconds, the run is left untouched and the answer says so:
         ask again a little later. Asking twice changes nothing more."""
@@ -319,13 +323,10 @@ class Engine:
         _replace_failures(
             run, SCAN_STEPS, [*_scan_failures(fast, "text annotator"), *_scan_failures(slow, "text scan")]
         )
-        if any(UNNAMED_NOTE in n for n in run.notes):  # said of a run the calling AI recorded: say it as it is now
-            run.notes = [n for n in run.notes if UNNAMED_NOTE not in n]
-            run.notes += [n for n in [_unnamed_note(run)] if n]
         status_was = run.status
         if run.status != "reviewed":  # a person's review is not undone by a scan
             _flag_no_ids(run)
-            run.status = "needs_review" if run.review_reasons else "auto"
+            run.learned += self._settle_check(run)
         self.store.save_run(run)
         every = [*fast.get("warnings", []), *warnings]
         return out | {
@@ -392,7 +393,7 @@ class Engine:
         made_with = self.store.fingerprint()  # now: what this run learns, or a person changes meanwhile, came later
         examples = self.store.similar_examples(text, exclude=exclude_examples)
         guidelines = self.store.list_guidelines()
-        dictionary = self.store.entries_in_text(text)
+        dictionary = [e for e in self.store.entries_in_text(text) if holds_elsewhere(e)]
 
         # Slow annotators (PubTator, a queue) are sent first and run alongside everything else; fast ones
         # (e.g. BioPortal) inform the reading.
@@ -592,7 +593,8 @@ class Engine:
             sources_said=None if source_organisms is None else [SaidSource.model_validate(s) for s in source_organisms],
         )
         if self.store.config.get("check_unnamed_terms", True):
-            result.notes += [n for n in [_unnamed_note(result)] if n]
+            result.awaiting_check = []
+            self._settle_check(result)
         result.learned = self.learn_from(result, source="ai")
         self.store.save_run(result)
         return result
@@ -752,8 +754,11 @@ class Engine:
                     continue
                 checked = old.model_copy(update={k: getattr(new, k) for k in _CHECKED})
                 checked.sources = list(dict.fromkeys([*old.sources, *new.sources]))
-                if old.text_support == "annotator" and new.text_support == "none":
-                    checked.text_support = "annotator"  # the outside scan found it, as before
+                support = [a.text_support for a in (old, new) if a.text_support]
+                if new.curie != old.curie:
+                    checked.text_support, checked.backward_check = new.text_support, None  # said of another term
+                elif support:  # not looked up the first time, it could not be compared with the text
+                    checked.text_support = min(support, key=SUPPORT_ORDER.index)
                 run.annotations[run.annotations.index(old)] = checked
                 run.review_reasons = [r for r in run.review_reasons if not _made_by_check(r, old.mention)]
                 said = f"'{old.mention}' was read as "
@@ -837,12 +842,12 @@ class Engine:
         Asks nothing outside. Says whether the run changed."""
         if run.status == "reviewed":
             return False
-        before = (run.status, list(run.review_reasons), list(run.possibly_missed))
+        before = (run.status, list(run.review_reasons), list(run.possibly_missed), run.awaiting_check)
         rejected = {e.curie for e in self.store.entries_in_text(run.text) if e.status == "rejected"}
         _take_in_scan(run, run.outside_annotations, rejected, self._review_missed(), self._code_systems())
         _flag_no_ids(run)
-        run.status = "needs_review" if run.review_reasons else "auto"
-        return (run.status, run.review_reasons, run.possibly_missed) != before
+        run.learned += self._settle_check(run)
+        return (run.status, run.review_reasons, run.possibly_missed, run.awaiting_check) != before
 
     async def _other_counterparts(self, genes: list[Annotation], gaps: list[FailedLookup] | None) -> None:
         """The text's gene has a counterpart in each species genes are searched in: name them all, so that the
@@ -913,7 +918,7 @@ class Engine:
             if chosen is not None:
                 ann.label, ann.ontology = chosen.label, chosen.ontology
                 ann.text_support = text_support(
-                    text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention
+                    text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention, ann.kind
                 )
             reasons.append(
                 f"'{ann.mention}': {ann.curie} could not be verified ({type(exc).__name__}; the service may be "
@@ -968,7 +973,9 @@ class Engine:
                 ann.id_check = "valid"
                 symbol, _, name = gene.label.partition(":")
                 names = [symbol.split("(")[0].strip(), name.strip(), *gene.synonyms]
-                ann.text_support = text_support(text, None, names, ann.evidence, ann.implied, ann.mention)
+                ann.text_support = text_support(
+                    text, None, names, ann.evidence, ann.implied, ann.mention, own=names[:1]
+                )
                 ann.codes = codes_from_xrefs([ann.curie, *gene.xrefs], systems)
                 ann.sources = chosen.source.split(",") if chosen is not None else []
                 await self.add_monarch(ann, systems, gaps)
@@ -982,7 +989,7 @@ class Engine:
                 if chosen is not None:  # the search found it, the lookup did not (an ID quirk); trust the hit
                     ann.label, ann.ontology, ann.id_check = chosen.label, chosen.ontology, "unverified"
                     ann.text_support = text_support(
-                        text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention
+                        text, chosen.label, chosen.synonyms, ann.evidence, ann.implied, ann.mention, ann.kind
                     )
                     return ann
                 reasons.append(f"'{ann.mention}': {ann.curie} not found at its source; dropped")
@@ -1043,6 +1050,7 @@ class Engine:
                 ann.evidence,
                 ann.implied,
                 ann.mention,
+                ann.kind,
             )
             ann.sources = chosen.source.split(",") if chosen is not None else []
             ann.related = [dict(r) for r in term.related]  # e.g. what a cell line was derived from
@@ -1731,18 +1739,21 @@ class Engine:
                 "named or clearly implied.",
                 "3. ground_terms with them; choose IDs only from the candidates. Use ask_source for hard ones.",
                 "4. record_analysis: IDs are verified, medical codes (OMIM, ICD, MeSH, UMLS, SNOMED CT, ...) are added, "
-                "and the answer comes back grouped by category under 'references'.",
+                "and the answer comes back grouped by category under 'references'. When its status is 'unfinished', "
+                "judge the terms in to_check again from their definitions and call record_check: the answer is not "
+                "finished before that.",
                 "5. Optionally find_literature_connections(run_id) for how the findings connect in PubMed.",
             ],
         }
 
     # ================================================================ the "plus": learning from use
-    def learn_from(self, result: AnalysisResult, source: str) -> list[str]:
-        """Add confident mappings from an analysis to the learning dictionary.
+    def learn_from(self, result: AnalysisResult, source: str, only: set[str] | None = None) -> list[str]:
+        """Add confident mappings from an analysis to the learning dictionary (of these IDs only, if given).
 
         Only exact, high-confidence, verified mappings of phrases actually in the text are learned,
         and only when the phrase is a new way of saying the term (not just its label, which search
         already finds). Learned entries are weak priors until a person confirms or rejects them.
+        An abbreviation is not learned: it means something else in the next text (see holds_elsewhere).
         """
         learning = self.store.config.get("learning", {}) or {}
         if not learning.get("auto_learn", True):
@@ -1754,6 +1765,8 @@ class Engine:
         for a in result.annotations:
             if not a.curie or f"'{a.mention}'" in flagged:  # anything flagged for review is not learned
                 continue
+            if a.curie in (result.awaiting_check or []) or (only is not None and a.curie not in only):
+                continue  # not checked yet: learned when it is
             if a.counterpart_of or a._of_another_species:
                 # The phrase means the text's species' gene. Learned for another species', it would come back
                 # without the words that say so.
@@ -1779,6 +1792,8 @@ class Engine:
                 if implied or match_type != "exact" or confidence < min_conf or not in_the_text:
                     continue
                 if label and label == normalize(phrase):
+                    continue
+                if needs_a_person(phrase, a.kind, a.curie):
                     continue
                 if (normalize(phrase), a.curie) in seen:  # the same words twice in one text count once
                     continue
@@ -1810,6 +1825,12 @@ class Engine:
         source: str = "ai",
     ) -> dict:
         """Add one phrase -> ID entry to the dictionary after checking the ID exists."""
+        if status == "learned" and needs_a_person(phrase, kind, curie):
+            return {
+                "error": f"'{phrase}' says only a short abbreviation, which can mean something else in another text, so only a "
+                "person can teach it: if a person told you what it means, use refine_feedback (mention and "
+                "correct_curie, no run_id); nothing learned"
+            }
         try:
             term = await self.sources.resolve(curie)
         except Exception as exc:
@@ -1827,6 +1848,13 @@ class Engine:
             phrase, curie, status, source=source, kind=kind, label=label, note=note
         )
         return {"entry": entry.model_dump(), "changed": changed}
+
+    def lookup_phrase(self, phrase: str) -> list[dict]:
+        """What the dictionary has for a phrase, saying of an entry that does not count why it does not."""
+        none = {
+            "effect": "none until a person confirms it: a short abbreviation can mean something else in another text"
+        }
+        return [e.model_dump() | ({} if holds_elsewhere(e) else none) for e in self.store.entries_for_phrase(phrase)]
 
     # ================================================================ refine route
     async def feedback(self, run_id: str | None, corrections: list[Correction]) -> dict:
@@ -1929,6 +1957,7 @@ class Engine:
                 run.review_reasons = list(dict.fromkeys([*run.review_reasons, *undone]))
             else:
                 run.status, run.review_reasons = "reviewed", []
+            run.learned += self._settle_check(run)
         return {"recorded": recorded, "problems": problems, "run_status": run.status if run else None}
 
     async def _give_id(self, run: AnalysisResult, ann: Annotation, curie: str, kind: str | None) -> None:
@@ -1949,7 +1978,7 @@ class Engine:
         ann.sources = list(dict.fromkeys([*(same.sources if same else []), *new.sources]))
         ann.text_support = new.text_support
         found_outside = any(h.get("curie") == curie for h in run.outside_annotations)
-        if new.text_support in ("none", "mention") and (
+        if new.text_support in BELOW_ANNOTATOR and (
             found_outside or (same is not None and same.text_support == "annotator")
         ):
             ann.text_support = "annotator"
@@ -2010,6 +2039,7 @@ class Engine:
         self.store.upsert_entries(rows)
         n = len(rows)
         run.status, run.review_reasons = "reviewed", []
+        self._settle_check(run)
         self.store.save_run(run)
         return {"run_id": run_id, "confirmed": n}
 
@@ -2388,7 +2418,7 @@ class Engine:
         out = []
         for v in report.verdicts:
             row = v.model_dump()
-            quoted = f" {norm(v.evidence_span)} " in f" {t} " or across_a_list(text, v.evidence_span)
+            quoted = _quoted(text, t, v.evidence_span)
             if v.evidence_span and not quoted:
                 row["relation"], row["explanation"] = (
                     "unsupported",
@@ -2396,6 +2426,96 @@ class Engine:
                 )
             out.append(row)
         return out
+
+    def _not_named(self, result: AnalysisResult, found_outside: Collection[str] = ()) -> list[Annotation]:
+        """The chosen terms that rest on judgement alone: the text does not name them, no outside annotator
+        found them, and no person has said that the phrase means the term."""
+
+        def confirmed(a: Annotation) -> bool:
+            entries = self.store.entries_for_phrase(a.mention, a.kind)
+            return any(e.curie == a.curie and e.status == "confirmed" for e in entries)
+
+        return [
+            a
+            for a in result.annotations
+            if a.curie and a.text_support not in NAMED and a.curie not in found_outside and not confirmed(a)
+        ]
+
+    def _settle_check(self, run: AnalysisResult) -> list[str]:
+        """What of a run the calling AI recorded still waits for its second check, as the run is now, and the
+        status that follows. A term that no longer waits may be learned from; gives what was learned. Not in a run
+        whose check was never asked for."""
+        learned: list[str] = []
+        if run.awaiting_check is not None:
+            waited = set(run.awaiting_check)
+            found_outside = {h.get("curie") for h in run.outside_annotations}
+            asked = run.status != "reviewed" and self.store.config.get("check_unnamed_terms", True)
+            unnamed = self._not_named(run, found_outside) if asked else []
+            run.awaiting_check = _ids(a for a in unnamed if a.backward_check is None)
+            run.notes = [n for n in run.notes if UNNAMED_NOTE not in n]
+            run.notes += _unnamed_note(run.awaiting_check, held=True)
+            if run.status != "reviewed" and (done := waited - set(run.awaiting_check)):
+                learned = self.learn_from(run, source="ai", only=done)
+        elif any(UNNAMED_NOTE in n for n in run.notes):  # recorded before 0.3.12: said as it is now, and not held
+            run.notes = [n for n in run.notes if UNNAMED_NOTE not in n]
+            run.notes += _unnamed_note(_ids(a for a in run.annotations if a.text_support not in NAMED), held=False)
+        if run.status != "reviewed":
+            run.status = "needs_review" if run.review_reasons else "unfinished" if run.awaiting_check else "auto"
+        return learned
+
+    async def to_check(self, run: AnalysisResult) -> dict:
+        """What the calling AI needs to finish a run it recorded: the terms that wait for their check, read back
+        from their ontology. Empty when none does. A term whose source did not answer is left out: there is no
+        definition to judge it by until the lookup is asked again."""
+        awaited = run.awaiting_check or []
+        waiting = [a for a in run.annotations if a.curie in awaited and a.id_check != "unverified"]
+        if not waiting:
+            return {}
+        return {"next": CHECK_NEXT, "to_check": await self._read_back(waiting, parents=False)}
+
+    def record_check(self, run_id: str, verdicts: list[SupportVerdict]) -> dict:
+        """The calling AI's verdicts on terms of a run it recorded. One that fails lowers the confidence and sends
+        the run to review, as the server's own check does, and stands: a later one does not replace it. A verdict
+        in favour of a term that is not implied must quote the text. The run is finished when none is missing."""
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"run {run_id} not found")
+        folded = norm(run.text)
+        taken: list[str] = []
+        not_taken: list[dict] = []
+        for v in verdicts:
+            curie = v.curie.strip()
+            terms = [a for a in run.annotations if (a.curie or "").casefold() == curie.casefold()]
+            for_it = v.relation in ("exact", "broader")
+            why = ""
+            if run.status == "reviewed":
+                why = "a person has reviewed this run"
+            elif not terms:
+                why = "the run does not have this ID"
+            elif any(a.backward_check for a in terms):
+                why = f"it has a verdict already ({terms[0].backward_check})"
+            elif any(a.id_check == "unverified" for a in terms):
+                why = "its source did not answer, so there is no definition to judge by: retry_failed_lookups first"
+            elif v.evidence_span and not _quoted(run.text, folded, v.evidence_span):
+                why = "the words in evidence_span are not in the text"
+            elif for_it and not v.evidence_span and not all(a.implied for a in terms):
+                why = "give the words of the text that say it in evidence_span, or answer unsupported"
+            if why:
+                not_taken.append({"curie": curie, "why": why})
+                continue
+            for a in terms:
+                _take_verdict(run, a, v.relation, v.explanation)
+                taken.append(a.curie or "")
+        run.learned += self._settle_check(run)
+        self.store.save_run(run)
+        return {
+            "run_id": run_id,
+            "status": run.status,
+            "taken": taken,
+            "not_taken": not_taken,
+            "awaiting_check": run.awaiting_check or [],
+            "review_reasons": run.review_reasons,
+        }
 
     async def _check_unnamed(self, result: AnalysisResult, found_outside: set[str] = frozenset()) -> None:
         """A second, independent look at the terms that rest on the model's judgement alone.
@@ -2413,19 +2533,7 @@ class Engine:
         if self.brain is None or not self.store.config.get("check_unnamed_terms", True):
             return
 
-        def confirmed(a: Annotation) -> bool:  # a person already said this phrase means this term
-            entries = self.store.entries_for_phrase(a.mention, a.kind)
-            return any(e.curie == a.curie and e.status == "confirmed" for e in entries)
-
-        unnamed = [
-            a
-            for a in result.annotations
-            if a.curie
-            and a.text_support not in NAMED
-            and a.curie not in found_outside
-            and a.id_check != "unverified"
-            and not confirmed(a)
-        ]
+        unnamed = [a for a in self._not_named(result, found_outside) if a.id_check != "unverified"]
         if not unnamed:
             return
         if len(unnamed) > CHECK_LIMIT:
@@ -2462,23 +2570,25 @@ class Engine:
             if v is None:
                 skipped.append(a.curie)
                 continue
-            a.backward_check = v["relation"]
-            if a.backward_check == "broader" and a.match_type == "exact":
-                a.match_type = "broader"
-            if a.backward_check in CHECK_FLAGS:
-                words, cap = CHECK_FLAGS[a.backward_check]
-                if a.confidence > cap:
-                    a.model_confidence = a.confidence if a.model_confidence is None else a.model_confidence
-                    a.confidence = cap
-                result.review_reasons.append(
-                    f"'{a.mention}' -> {a.curie}: read back from its definition, the term {words} "
-                    f"({v['explanation'].strip().rstrip('.')})"
-                )
+            _take_verdict(result, a, v["relation"], v["explanation"])
         if skipped:
             result.notes.append(
                 f"the backward check gave no verdict for {len(skipped)} term(s) ({', '.join(skipped[:8])}); "
                 "their confidence is the model's own and was not checked"
             )
+
+    def _take_judged(self, run_id: str, verdicts: list[SupportVerdict]) -> None:
+        """The server model's verdicts (its quotes are checked already), into the run as it is now."""
+        run = self.store.get_run(run_id)
+        if run is None or run.status == "reviewed":
+            return
+        for v in verdicts:
+            for a in run.annotations:
+                same = (a.curie or "").casefold() == v.curie.strip().casefold()
+                if same and a.backward_check is None and a.id_check != "unverified":
+                    _take_verdict(run, a, v.relation, v.explanation)
+        run.learned += self._settle_check(run)
+        self.store.save_run(run)
 
     async def check_support(
         self, run_id: str | None = None, text: str | None = None, curies: list[str] | None = None
@@ -2486,6 +2596,7 @@ class Engine:
         """The backward check: read each chosen term back from its ontology (label, definition, synonyms,
         parents) and ask whether the text really says that. A server-side model judges it; in client mode the
         terms come back for the calling AI to judge."""
+        run = None
         if run_id:
             run = self.store.get_run(run_id)
             if run is None:
@@ -2508,16 +2619,27 @@ class Engine:
             chosen = [Annotation(mention="", kind="other", curie=c) for c in dict.fromkeys(curies)]
 
         terms = await self._read_back(chosen)
+        waiting = (run.awaiting_check or []) if run else []
         if self.brain is None:
             return {
                 "text": text,
                 "terms": terms,
                 "checked_by": None,
+                **({"awaiting_check": waiting} if waiting else {}),
                 "instructions": "Judge each term yourself: does the text say this, given the definition? Answer exact, "
-                "broader, narrower, related or unsupported, quoting the words that support it. Send "
-                "any wrong one back with refine_feedback (or propose_change).",
+                "broader, narrower, related or unsupported, quoting the words that support it. "
+                + (
+                    "Then give the verdicts of those in awaiting_check to record_check (run_id, verdicts): the run is "
+                    "unfinished until you do."
+                    if waiting
+                    else "Send any wrong one back with refine_feedback (or propose_change)."
+                ),
             }
         out = await self._judge(text or "", terms)
+        if run_id and waiting:
+            asked = {w.casefold() for w in waiting}
+            mine = [SupportVerdict.model_validate(v) for v in out if v["curie"].strip().casefold() in asked]
+            self._take_judged(run_id, mine)
         flagged = [r for r in out if r["relation"] != "exact"]
         return {
             "text": text,
@@ -2528,6 +2650,27 @@ class Engine:
             "note": "A model's judgement: treat 'flagged' as things to look at, not as errors. Quoted evidence "
             "is checked word for word against the text.",
         }
+
+
+def _quoted(text: str, folded: str, words: str) -> bool:
+    """Are these words in the text, side by side or across a list? `folded`: norm(text)."""
+    return f" {norm(words)} " in f" {folded} " or across_a_list(text, words)
+
+
+def _take_verdict(run: AnalysisResult, a: Annotation, relation: str, explanation: str) -> None:
+    """What the second look at a term said: 'exact' lets it stand, 'broader' is recorded as that, and any other
+    lowers its confidence and is a reason for review."""
+    a.backward_check = relation
+    if relation == "broader" and a.match_type == "exact":
+        a.match_type = "broader"
+    if relation in CHECK_FLAGS:
+        words, cap = CHECK_FLAGS[relation]
+        if a.confidence > cap:
+            a.model_confidence = a.confidence if a.model_confidence is None else a.model_confidence
+            a.confidence = cap
+        run.review_reasons.append(
+            f"'{a.mention}' -> {a.curie}: {READ_BACK}, the term {words} ({explanation.strip().rstrip('.')})"
+        )
 
 
 def _as_itself(host: Annotation, mention: str) -> dict:
@@ -2801,6 +2944,7 @@ _CHECKED = (
     "confidence",
     "rationale",
 )
+READ_BACK = "read back from its definition"
 _CHECK_SAYS = (
     "not for annotation",
     "is not under",
@@ -2863,6 +3007,8 @@ def _check_label(ann: Annotation, names: list[str], reasons: list[str]) -> None:
 
 def _made_by_check(reason: str, mention: str) -> bool:
     """A review reason the check of a term's ID gave, and that checking it again replaces."""
+    if READ_BACK in reason:  # what the second look said, whatever words it used
+        return False
     return reason.startswith(f"'{mention}'") and any(s in reason for s in _CHECK_SAYS)
 
 
@@ -2893,6 +3039,7 @@ def _retry_answer(run: AnalysisResult, todo: list[FailedLookup], gone: list[Fail
     listed = run.failed_lookups or []
     return {
         "status": run.status,
+        **({"awaiting_check": run.awaiting_check} if run.awaiting_check else {}),
         "incomplete": run.incomplete,
         "retried": len(todo) - len(gone),
         "answered": [f.model_dump() for f in todo if _key(f) not in now and f not in gone],
@@ -2959,6 +3106,13 @@ def _hint_key(h: dict) -> tuple:
     return (h.get("source"), h.get("curie"), h.get("text"), h.get("start"), h.get("end"))
 
 
+CHECK_NEXT = (
+    "This answer is not finished. The text does not name the terms in to_check, so they rest on your judgement alone, "
+    "and your confidence in them is not evidence. Read each definition there, and judge again whether the text says "
+    "that: exact, broader, narrower, related or unsupported, with the words of the text that say it. Then call "
+    "record_check(run_id, verdicts). Say so honestly when a term does not hold: it goes to a person for review. "
+    "Until then tell the person that these terms are unchecked."
+)
 UNNAMED_NOTE = "chosen term(s) are not named in the text"
 MISSED_NOTE = "possibly missed"  # how a review reason speaks of terms the annotators found and the run has not
 
@@ -2991,16 +3145,23 @@ def _kind_of_id(curie: str) -> str:
     }.get(curie.split(":")[0].upper(), "other")
 
 
-def _unnamed_note(result: AnalysisResult) -> str | None:
-    """What a run the calling AI recorded is told of the terms it chose that the text does not name."""
-    unnamed = [a.curie for a in result.annotations if a.curie and a.text_support not in NAMED]
+def _ids(annotations: Iterable[Annotation]) -> list[str]:
+    return list(dict.fromkeys(a.curie for a in annotations if a.curie))
+
+
+def _unnamed_note(unnamed: list[str], held: bool) -> list[str]:
+    """What a run the calling AI recorded is told of the terms it chose that the text does not name. `held`: the
+    run is unfinished until they are checked."""
     if not unnamed:
-        return None
+        return []
     shown = ", ".join(unnamed[:8]) + (", ..." if len(unnamed) > 8 else "")
-    return (
-        f"{len(unnamed)} {UNNAMED_NOTE} ({shown}), so they rest on judgement "
-        "alone. check_support with this run_id reads each back from its definition: judge them again."
+    then = (
+        "The run is unfinished until each is judged again from its definition: check_support with this "
+        "run_id reads them back, and record_check takes the verdicts."
+        if held
+        else "check_support with this run_id reads each back from its definition: judge them again."
     )
+    return [f"{len(unnamed)} {UNNAMED_NOTE} ({shown}), so they rest on judgement alone. {then}"]
 
 
 def _flag_no_ids(result: AnalysisResult) -> None:
@@ -3058,7 +3219,7 @@ def _take_in_scan(
         )
     found_outside = {h["curie"] for h in hints}
     for a in result.annotations:
-        if a.curie in found_outside and a.text_support in ("none", "mention"):
+        if a.curie in found_outside and a.text_support in BELOW_ANNOTATOR:
             if a.text_support == "none":
                 gone = unsupported_reason(a)
                 result.review_reasons = [r for r in result.review_reasons if r != gone]

@@ -43,7 +43,7 @@ IdCheck = Literal["valid", "replaced", "obsolete", "unverified"]
 #   mention    only the words it was chosen for are in the text ('mice' for Mus musculus)
 #   implied    an implied concept: not named in the text, by design
 #   none       nothing found in the text: neither the words, the term's names nor the model's quote
-TextSupport = Literal["label", "synonym", "quote", "annotator", "mention", "implied", "none"]
+TextSupport = Literal["label", "synonym", "quote", "annotator", "abbreviation", "mention", "implied", "none"]
 # What reading a chosen term back from its ontology definition says of it, against the text.
 SupportRelation = Literal["exact", "broader", "narrower", "related", "unsupported"]
 
@@ -304,7 +304,8 @@ class Annotation(BaseModel):
     text_support: TextSupport | None = Field(
         default=None,
         description="Where the text supports the term, checked word for word: its label, a synonym, the quoted "
-        "evidence, an outside annotator that found the same ID, the mention only (the words it was chosen for "
+        "evidence, an outside annotator that found the same ID, a short abbreviation only (which may stand for "
+        "something else), the mention only (the words it was chosen for "
         "are in the text, the term's own names are not), implied (not named, by design) or none.",
     )
     other_mention_choices: list[ListedPhrase] = Field(
@@ -339,7 +340,13 @@ class AnalysisResult(BaseModel):
     why: str = ""
     relations: list[Relation] = Field(default_factory=list)
     annotations: list[Annotation] = Field(default_factory=list)
-    status: Literal["needs_review", "auto", "reviewed"] = "auto"
+    status: Literal["needs_review", "unfinished", "auto", "reviewed"] = "auto"
+    awaiting_check: list[str] | None = Field(
+        default=None,
+        description="In an analysis the calling AI made: the chosen IDs the text does not name that have not been "
+        "checked a second time. The run is 'unfinished' until each has its verdict (record_check). None: not asked "
+        "for (a server-side model checked them itself, or the run is from before 0.3.12).",
+    )
     review_reasons: list[str] = Field(default_factory=list)
     notes: list[str] = Field(
         default_factory=list,
@@ -454,6 +461,8 @@ class AnalysisResult(BaseModel):
                 "codes": a.codes,
                 "confidence": a.confidence,
             }
+            if a.curie in (self.awaiting_check or []):
+                entry["unchecked"] = True
             if a.other_mentions:  # other words of the text that mean this same term
                 entry["other_mentions"] = a.other_mentions
             if a.related:

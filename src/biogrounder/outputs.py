@@ -114,6 +114,7 @@ class RunSummary(TypedDict, total=False):
     summary: str | None
     text_preview: str | None
     review_reasons: list[str]
+    awaiting_check: list[str]
 
 
 @_open
@@ -141,6 +142,8 @@ RunOut = _from_model(
     "A saved analysis: the reading, every grounded term with its checks (id_check, text_support), and why it "
     "needs review, if it does (`notes` are worth knowing but no reason for review). `references` groups the terms by category.",
     references=dict[str, list[dict[str, Any]]],
+    next=str,
+    to_check=list[dict[str, Any]],
     source_organism=str,
     failed_sources=list[str],
 )
@@ -342,7 +345,20 @@ class SupportOut(Out, total=False):
     terms: list[dict[str, Any]]
     verdicts: list[dict[str, Any]]
     checked_by: str | None
+    awaiting_check: list[str]
     instructions: str
+
+
+@_open
+class RecordCheckOut(Out, total=False):
+    """What was taken of the verdicts, what was not and why, and whether the run is finished."""
+
+    run_id: str
+    status: str
+    taken: list[str]
+    not_taken: list[dict[str, str]]
+    awaiting_check: list[str]
+    review_reasons: list[str]
 
 
 @_open
@@ -495,9 +511,14 @@ class EntryOut(Out, total=False):
     share_hint: str  # improvements on this machine that could be shared with the project (share_improvements)
 
 
+EntryFound = _from_model(
+    DictionaryEntry, "EntryFound", "A dictionary entry; `effect` is set when it does not count, saying why.", effect=str
+)
+
+
 @_open
 class EntriesOut(Out, total=False):
-    entries: list[DictionaryEntry]
+    entries: list[EntryFound]
 
 
 @_open

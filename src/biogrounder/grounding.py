@@ -11,13 +11,13 @@ import asyncio
 import re
 
 from .genes import GeneClient
-from .knowledge import KnowledgeStore
+from .knowledge import KnowledgeStore, holds_elsewhere
 from .models import Candidate, Grounding, Mention, SaidSource
 from .ols import OLSClient
 from .sources import Partial, SourceRegistry
 from .species import Concept, gene_species_of, is_searched, not_searched, species_of, taxon_called
-from .textsim import jaccard, normalize, shorter_forms
-from .validation import in_text
+from .textsim import is_abbreviation, jaccard, normalize, shorter_forms
+from .validation import NAMED_SHORT, in_text
 
 CONFIRMED_BOOST = 2.0  # always above any learned boost: a person's word beats usage
 LEARNED_BOOST = 0.3  # similar wording
@@ -50,6 +50,7 @@ def _line_key(name: str) -> str:
 
 RANK_WEIGHT = 0.5  # weight of a source's own ranking against the name match (_fit)
 NAMED = 0.65  # a name match at least this good (label, synonym or spelling variant) means the phrase was found
+BELOW_WORDING = 0.1  # how far a term only an abbreviation names stays below one the full wording names
 SHORTER_FIT = 0.35  # a term that names only the end of the phrase: below a good match on the whole phrase
 # Kinds whose names do not end in the thing named ('A549 cells', 'Lep gene', '22q11.2 deletion').
 NO_SHORTER = frozenset({"gene", "cell_line", "chromosome", "genotype"})
@@ -218,6 +219,7 @@ class Grounder:
             unanswered += ["ols (shorter phrases)"] if shorter_failed else []
             failed += [("ols", "shorter-phrase search", "")] if shorter_failed else []
 
+        self._put_abbreviation_below(mention, queries, merged)
         await self._apply_priors(mention, merged, norm_queries, ontos)
 
         ranked = sorted(merged.values(), key=lambda c: -c.score)
@@ -229,6 +231,36 @@ class Grounder:
         found._unanswered = list(dict.fromkeys(unanswered))
         found._failed = list(dict.fromkeys(failed))
         return found
+
+    def _put_abbreviation_below(self, mention: Mention, queries: list[str], merged: dict[str, Candidate]) -> None:
+        """When the full wording names a candidate, the ones that only an abbreviation names go below it: POLDIP2
+        for 'p38' searched as 'MAPK14'. The wording is the better witness of what is meant. When it names none,
+        the abbreviation is all there is, and counts in full."""
+        if mention.kind in NAMED_SHORT:
+            return
+        short = {normalize(q) for q in queries if is_abbreviation(q)}
+        if normalize(mention.query or "") != normalize(mention.text):
+            short.discard(normalize(mention.query or ""))  # what to search for, said instead of the text's words
+        full = {normalize(q) for q in queries} - short
+        # A gene's official symbol, given as another wording for the text's abbreviation, is no abbreviation.
+        symbols = {normalize(q) for q in queries} - {normalize(mention.text)}
+
+        def own(c: Candidate) -> tuple[str, str]:  # 'IL6 (human): interleukin 6'
+            symbol, _, name = c.label.partition(":") if c.ontology == "ncbigene" else ("", "", "")
+            return normalize(symbol.split("(")[0]), normalize(name)
+
+        def named_by(c: Candidate, phrases: set[str]) -> bool:
+            return bool(({*own(c)} - {""}) & phrases) or self._lexical(c, phrases) >= NAMED
+
+        by_wording = {curie for curie, c in merged.items() if named_by(c, full) or own(c)[0] in symbols - {""}}
+        best = max((merged[curie].score for curie in by_wording), default=None)
+        if not short or best is None:
+            return
+        others = [c for curie, c in merged.items() if curie not in by_wording and named_by(c, short)]
+        over = max((c.score for c in others), default=0.0) - (best - BELOW_WORDING)
+        if over > 0:  # all by the same amount: their own order is kept
+            for c in others:
+                c.score = round(c.score - over, 4)
 
     async def _add_shorter(
         self, mention: Mention, queries: list[str], ols_ontos: list[str], ontos: list[str], merged: dict[str, Candidate]
@@ -320,7 +352,7 @@ class Grounder:
             entries += self.store.entries_for_phrase(mention.query, mention.kind)
         seen: set[tuple[str, str]] = set()
         for e in entries:
-            if (e.curie, e.status) in seen:
+            if (e.curie, e.status) in seen or not holds_elsewhere(e):
                 continue
             seen.add((e.curie, e.status))
             if e.status == "rejected":

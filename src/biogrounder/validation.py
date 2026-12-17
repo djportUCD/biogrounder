@@ -14,7 +14,7 @@ import re
 from collections.abc import Iterable, Mapping
 
 from .models import Annotation, Example, TextSupport
-from .textsim import _NEGATORS, fold, normalize, plain, singular
+from .textsim import _NEGATORS, fold, is_abbreviation, normalize, plain, rests_on_abbreviation, singular
 
 
 def norm(text: str) -> str:
@@ -140,8 +140,26 @@ def _is_a_list(gap: list[str], after: list[str]) -> bool:
     return True
 
 
+# Kinds whose names are written like abbreviations and are names all the same: 'HepG2', '22q11.2'.
+NAMED_SHORT = frozenset({"cell_line", "chromosome"})
+
+
+def needs_a_person(phrase: str, kind: str | None, curie: str) -> bool:
+    """May only a person teach what this phrase means? Yes when all it says is a short abbreviation: 'AD', learned
+    from a text on Alzheimer disease, is atopic dermatitis in the next."""
+    named = kind in NAMED_SHORT or curie.split(":")[0].upper() in ("CELLOSAURUS", "CLO")
+    return not named and rests_on_abbreviation(phrase)
+
+
 def text_support(
-    text: str, label: str | None, synonyms: Iterable[str], evidence: str, implied: bool, mention: str = ""
+    text: str,
+    label: str | None,
+    synonyms: Iterable[str],
+    evidence: str,
+    implied: bool,
+    mention: str = "",
+    kind: str = "",
+    own: Iterable[str] = (),
 ) -> TextSupport:
     """Where the text supports a chosen term, word for word. No model is involved, so this can't be fooled
     by a confident rationale: a quote the model gave that is not in the text counts for nothing.
@@ -149,12 +167,19 @@ def text_support(
     'mention' is the weakest support: the words the term was chosen for are in the text, but the term's own
     names are not ('mice' for Mus musculus). It shows the concept was not made up; whether the term is the
     right one for those words is for the choosing step and check_support to say. Words said across a list
-    count too: 'Th17 differentiation and response' supports the mention 'Th17 response'."""
+    count too: 'Th17 differentiation and response' supports the mention 'Th17 response'.
+
+    'abbreviation': of the term's names, only a short abbreviation is in the text. 'p38' is a synonym of
+    POLDIP2 too, so it does not say which is meant. `own` are names that count however short they are (a gene's
+    official symbol)."""
     t = norm(text)
     if label and _names(text, t, label):
         return "label"
-    if any(_names(text, t, s) for s in synonyms if len(norm(s)) > 2):
+    said = [s for s in synonyms if len(norm(s)) > 2 and _names(text, t, s)]
+    if any(kind in NAMED_SHORT or s in own or not is_abbreviation(s) for s in said):
         return "synonym"
+    if said:
+        return "abbreviation"
     if evidence and spans_of(evidence) and all(_contains(t, s) for s in spans_of(evidence)):
         return "quote"
     if implied:
@@ -183,7 +208,9 @@ def spans_not_in(text: str, quote: str) -> list[str]:
 
 
 # Strongest first. 'annotator' is set by the pipeline when an outside text annotator found the same ID.
-SUPPORT_ORDER = ("label", "synonym", "quote", "annotator", "mention", "implied", "none")
+SUPPORT_ORDER = ("label", "synonym", "quote", "annotator", "abbreviation", "mention", "implied", "none")
+# Weaker than an annotator that found the same ID in the text.
+BELOW_ANNOTATOR = ("abbreviation", "mention", "none")
 # The text names the term, or an outside annotator found it there. With any other support the choice rests
 # on the model's judgement alone, and its confidence is not evidence: such terms get a backward check.
 NAMED = ("label", "synonym", "annotator")
